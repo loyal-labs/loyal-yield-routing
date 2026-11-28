@@ -160,10 +160,16 @@ func decodeFeeEvent(e chain.Execution, p FeePoint, treasury solana.PublicKey) (f
 		return len(payload) >= pos+32 && bytes.Equal(payload[pos:pos+32], want[:])
 	}
 	u := func(offset int) uint64 { return binary.LittleEndian.Uint64(payload[offset:]) }
+	isDepositStrategy := feeDisc(c.data, "global:deposit_strategy") && feeDisc(payload, "event:DepositStrategyEvent")
+	isWithdrawStrategy := feeDisc(c.data, "global:withdraw_strategy") && feeDisc(payload, "event:WithdrawStrategyEvent")
 	switch {
-	case feeDisc(c.data, "global:deposit_strategy") && feeDisc(payload, "event:DepositStrategyEvent"),
-		feeDisc(c.data, "global:withdraw_strategy") && feeDisc(payload, "event:WithdrawStrategyEvent"):
-		if len(payload) != 312 || !key(2, earnmax.Vault) || !key(9, earnmax.LPMint) || !field(40, earnmax.Vault) || !field(168, earnmax.AssetMint) {
+	case isDepositStrategy, isWithdrawStrategy:
+		// Voltr withdraw_strategy places adaptor_program at account 6, shifting vault_lp_mint from 9 to 10.
+		lpMintPos := 9
+		if isWithdrawStrategy {
+			lpMintPos = 10
+		}
+		if len(payload) != 312 || !key(2, earnmax.Vault) || !key(lpMintPos, earnmax.LPMint) || !field(40, earnmax.Vault) || !field(168, earnmax.AssetMint) {
 			return out, errors.New("strategy event identity mismatch")
 		}
 		out.kind = "strategy"

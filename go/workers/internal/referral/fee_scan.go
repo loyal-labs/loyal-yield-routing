@@ -161,6 +161,11 @@ func feeOpeningMarker(ctx context.Context, c *chain.Client, at uint64) (string, 
 	return "", errors.New("no finalized vault history marker at opening checkpoint")
 }
 
+const (
+	feeHistoryPageSize = 64
+	feeHistoryMaxPages = 16
+)
+
 // Enumerate all signatures mentioning the exact vault across a bounded retained
 // finalized interval. A page budget or missing block stops progress at the last
 // verified cursor. No current snapshot is substituted for missing evidence.
@@ -182,7 +187,7 @@ func feeRange(ctx context.Context, c *chain.Client, from, to uint64, oldHead str
 	seen := map[solana.Signature]bool{}
 	last := ^uint64(0)
 	for page := 0; ; page++ {
-		found, err := c.History(ctx, earnmax.Vault, 64, before, rpc.CommitmentFinalized, to)
+		found, err := c.History(ctx, earnmax.Vault, feeHistoryPageSize, before, rpc.CommitmentFinalized, to)
 		if err != nil {
 			return nil, nil, "", err
 		}
@@ -205,10 +210,10 @@ func feeRange(ctx context.Context, c *chain.Client, from, to uint64, oldHead str
 				rows = append(rows, x)
 			}
 		}
-		if matched || len(found) < 64 || last < from {
+		if matched || len(found) < feeHistoryPageSize || last < from {
 			break
 		}
-		if page >= 3 {
+		if page+1 >= feeHistoryMaxPages {
 			return nil, nil, "", errors.New("vault history page limit")
 		}
 		before = found[len(found)-1].Signature
