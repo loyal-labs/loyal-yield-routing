@@ -4,68 +4,96 @@ import { ThemedIcon } from "@/components/wallet-workspace/facelift/themed-icon";
 
 const ASSET_BASE = "/wallet-workspace/facelift";
 
-// Mobile-only bottom tab bar: Quests · mascot pill (wallet home) · Activity. Earn and Earn MAX are
-// subscreens behind the home's product cards, not tabs. Input screens
+// Mobile-only bottom tab bar (Figma 6652:55181): Referrals · Quests · Wallet · Activity · Settings.
+// Earn, Earn MAX, and Assets are subscreens behind the home's product cards, not tabs. Input screens
 // (deposit/withdraw/autodeposit, send/swap) hide the bar under the keyboard.
 export function MobileTabBar({
   activeTab,
+  isSettingsOpen = false,
+  onOpenSettings,
   onSelect,
   showActivityBadge = false,
+  showReferrals = true,
+  showSettingsBadge = false,
 }: {
-  activeTab: "activity" | "wallet" | "quests";
-  onSelect: (tab: "activity" | "wallet") => void;
+  activeTab: "activity" | "invite" | "wallet" | "quests";
+  isSettingsOpen?: boolean;
+  onOpenSettings: () => void;
+  onSelect: (tab: "activity" | "invite" | "wallet") => void;
   showActivityBadge?: boolean;
+  showReferrals?: boolean;
+  showSettingsBadge?: boolean;
 }) {
   return (
-    <div className="cherry-mobile-tab-bar w-full shrink-0 bg-card px-4 min-[796px]:hidden">
+    <nav
+      aria-label="Primary navigation"
+      className="cherry-mobile-tab-bar w-full shrink-0 bg-card px-4 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] min-[796px]:hidden"
+    >
       <div className="flex w-full items-center gap-4">
+        {showReferrals ? (
+          <button
+            aria-current={
+              !isSettingsOpen && activeTab === "invite" ? "page" : undefined
+            }
+            aria-label="Referral Program"
+            className="t-hover flex flex-1 items-center justify-center rounded-2xl py-4"
+            onClick={() => onSelect("invite")}
+            type="button"
+          >
+            <ThemedIcon
+              className={`size-7 ${
+                !isSettingsOpen && activeTab === "invite"
+                  ? "text-foreground"
+                  : "text-tertiary"
+              }`}
+              src={`${ASSET_BASE}/icon-tab-referrals.svg`}
+            />
+          </button>
+        ) : null}
         <button
           aria-label="Quests — Coming soon"
+          className="flex flex-1 cursor-default items-center justify-center py-4 text-tertiary"
           disabled
-          className="flex flex-1 flex-col items-center justify-center gap-1 py-2 text-tertiary"
+          title="Quests — Coming soon"
           type="button"
         >
           <ThemedIcon className="size-7" src={`${ASSET_BASE}/icon-bone.svg`} />
-          <span className="text-[11px] leading-[13px]">Coming soon</span>
         </button>
         <button
-          aria-current={activeTab === "wallet" ? "page" : undefined}
+          aria-current={
+            !isSettingsOpen && activeTab === "wallet" ? "page" : undefined
+          }
           aria-label="Wallet"
-          className="flex-1 py-2"
+          className="t-hover flex flex-1 items-center justify-center rounded-2xl py-4"
           onClick={() => onSelect("wallet")}
           type="button"
         >
-          <span
-            className={`relative mx-auto block h-11 w-full max-w-16 overflow-hidden rounded-full ${
-              activeTab === "wallet" ? "bg-foreground" : "bg-primary/[0.14]"
+          <ThemedIcon
+            className={`size-7 ${
+              !isSettingsOpen && activeTab === "wallet"
+                ? "text-foreground"
+                : "text-tertiary"
             }`}
-          >
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              alt=""
-              aria-hidden="true"
-              className="-translate-x-1/2 absolute bottom-0 left-[calc(50%+4px)] h-9 w-11 max-w-none"
-              src={`${ASSET_BASE}/tab-mascot.svg`}
-            />
-          </span>
+            src={`${ASSET_BASE}/icon-tab-wallet.svg`}
+          />
         </button>
         <button
-          aria-current={activeTab === "activity" ? "page" : undefined}
+          aria-current={
+            !isSettingsOpen && activeTab === "activity" ? "page" : undefined
+          }
           aria-label="Activity"
-          className="flex flex-1 flex-col items-center justify-center py-4"
+          className="t-hover flex flex-1 items-center justify-center rounded-2xl py-4"
           onClick={() => onSelect("activity")}
           type="button"
         >
           <span className="relative">
             <ThemedIcon
               className={`size-7 ${
-                activeTab === "activity" ? "text-foreground" : "text-tertiary"
+                !isSettingsOpen && activeTab === "activity"
+                  ? "text-foreground"
+                  : "text-tertiary"
               }`}
-              src={`${ASSET_BASE}/${
-                activeTab === "activity"
-                  ? "icon-tab-clock-black.svg"
-                  : "icon-clock-history.svg"
-              }`}
+              src={`${ASSET_BASE}/icon-clock-history.svg`}
             />
             <span
               className="t-badge t-badge-tab"
@@ -75,7 +103,29 @@ export function MobileTabBar({
             </span>
           </span>
         </button>
+        <button
+          aria-label="Settings"
+          aria-pressed={isSettingsOpen}
+          className="t-hover flex flex-1 items-center justify-center rounded-2xl py-4"
+          onClick={onOpenSettings}
+          type="button"
+        >
+          <span className="relative">
+            <ThemedIcon
+              className={`size-7 ${
+                isSettingsOpen ? "text-foreground" : "text-tertiary"
+              }`}
+              src={`${ASSET_BASE}/icon-tab-gear.svg`}
+            />
+            <span
+              className="t-badge t-badge-tab"
+              data-open={showSettingsBadge ? "true" : "false"}
+            >
+              <span className="t-badge-dot size-1.5 rounded-full bg-primary" />
+            </span>
+          </span>
+        </button>
       </div>
-    </div>
+    </nav>
   );
 }

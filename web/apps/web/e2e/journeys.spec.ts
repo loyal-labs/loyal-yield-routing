@@ -44,7 +44,7 @@ test.afterEach(async ({ page }) => {
 });
 
 for (const [rewardsActive, headline] of [
-  [true, "Earn $300"],
+  [true, "Refer friends and earn rewards"],
   [false, "Invite friends"],
 ] as const) {
   test(`invite page waits for referral status before revealing "${headline}"`, async ({ page }) => {

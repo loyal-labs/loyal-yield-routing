@@ -54,15 +54,23 @@ function entryAt(value: string | null | undefined): number {
 
 export function ActivityPage({
   earnMaxActivity,
+  isSettingsOpen = false,
+  onOpenSettings,
   onSelectPage,
   refreshKey,
   settingsPda,
+  showReferrals = true,
+  showSettingsBadge = false,
   walletAddress,
 }: {
   earnMaxActivity: EarnMaxActivityItem[];
+  isSettingsOpen?: boolean;
+  onOpenSettings: () => void;
   onSelectPage: (page: WorkspacePage) => void;
   refreshKey: number;
   settingsPda: string | null | undefined;
+  showReferrals?: boolean;
+  showSettingsBadge?: boolean;
   walletAddress: string | null;
 }) {
   const publicEnv = usePublicEnv();
@@ -321,7 +329,14 @@ export function ActivityPage({
           </aside>
         )}
       </div>
-      <MobileTabBar activeTab="activity" onSelect={onSelectPage} />
+      <MobileTabBar
+        activeTab="activity"
+        isSettingsOpen={isSettingsOpen}
+        onOpenSettings={onOpenSettings}
+        onSelect={onSelectPage}
+        showReferrals={showReferrals}
+        showSettingsBadge={showSettingsBadge}
+      />
       {/* Below 1204px the right pane is gone, so the same selection opens the
           detail as a sheet: a 400px right-pinned card on the dark scrim, a
           full bottom sheet on the white one below 796px. On desktop the scrim

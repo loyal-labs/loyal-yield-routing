@@ -236,18 +236,27 @@ export function SettingsSheet({
           <div className="flex items-center pr-4">
             <SettingsRow
               icon="icon-user-add.svg"
-              title="Invite a friend"
+              title="Referral Program"
               subtitle="View referrals and rewards"
               onClick={onOpenInvites}
             />
             <button
               aria-label={!invite.link && invite.error ? "Retry loading invitation link" : "Copy invitation link"}
-              className={smallButton}
+              className={`${smallButton} inline-grid place-items-center whitespace-nowrap`}
               disabled={!invite.link && !invite.error}
               onClick={invite.link ? invite.copy : invite.retry}
               type="button"
             >
-              <span aria-live="polite">
+              <span aria-hidden="true" className="invisible col-start-1 row-start-1">
+                Copy link
+              </span>
+              <span aria-hidden="true" className="invisible col-start-1 row-start-1">
+                Try again
+              </span>
+              <span aria-hidden="true" className="invisible col-start-1 row-start-1">
+                Copied!
+              </span>
+              <span aria-live="polite" className="col-start-1 row-start-1">
                 <TextSwap text={invite.copied ? "Copied!" : !invite.link && invite.error ? "Try again" : "Copy link"} />
               </span>
             </button>

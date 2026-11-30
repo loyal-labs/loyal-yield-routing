@@ -620,20 +620,29 @@ export function FaceliftSidebar({
           </span>
         </button>
 
+        {isSignedOutNav || !launched ? null : (
+          <button
+            aria-current={activePage === "invite" ? "page" : undefined}
+            className={`t-hover mt-2 flex min-h-[60px] w-full items-center rounded-2xl px-4 text-left text-foreground ${
+              activePage === "invite" ? "bg-accent-selected" : "hover:bg-accent"
+            }`}
+            onClick={() => onSelectPage("invite")}
+            type="button"
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              alt=""
+              aria-hidden="true"
+              className="mr-3 size-11 shrink-0"
+              src={`${ASSET_BASE}/sidebar/referrals.svg`}
+            />
+            <span className="min-w-0 flex-1 py-2 font-medium text-[16px] leading-5">
+              Referral Program
+            </span>
+          </button>
+        )}
+
         <div className="w-full py-2">
-          {isSignedOutNav || !launched ? null : (
-            <button
-              aria-current={activePage === "invite" ? "page" : undefined}
-              className={`t-hover flex min-h-11 w-full items-center rounded-2xl px-4 text-left hover:bg-accent ${activePage === "invite" ? "bg-accent text-foreground" : "text-muted-foreground"}`}
-              onClick={() => onSelectPage("invite")}
-              type="button"
-            >
-              <span className="mr-3 flex size-11 shrink-0 items-center justify-center">
-                <ThemedIcon className="size-6 text-tertiary" src={`${ASSET_BASE}/icon-user-add.svg`} />
-              </span>
-              <span className="py-2 font-medium text-[16px] leading-5">Invite a friend</span>
-            </button>
-          )}
           <div className="[@media(max-height:899px)]:hidden">
             <SidebarResourceLinks />
           </div>

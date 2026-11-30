@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="44" height="44" viewBox="0 0 44 44" fill="none">
+  <g id="Frame 2147238114">
+    <g id="Image">
+      <g clip-path="url(#clip0_6501_136038)">
+        <rect x="22.3936" y="18" width="22" height="22" rx="5.5" transform="rotate(11.52 22.3936 18)" fill="#51B2F9" />
+        <g id="Mascot">
+          <g id="Mascot_2">
+            <path id="Vector" d="M24.2551 39.9009L22.4818 31.3218L32.6259 33.3894L34.234 25.4994L37.1345 34.3083L39.8697 26.6481L42.9568 46.0605L24.2551 39.9009Z" fill="#4F49FF" />
+            <g id="Eye">
+              <path id="Vector_2" d="M34.5775 35.7251C36.4225 36.2029 37.5825 37.8865 37.1684 39.4855L30.487 37.7551C30.9011 36.1561 32.7325 35.2472 34.5775 35.7251Z" fill="white" />
+              <g id="Eye Mask">
+                <mask id="mask0_6501_136038" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="30" y="35" width="8" height="5">
+                  <path id="Mask" d="M34.577 35.7234C36.422 36.2012 37.582 37.8848 37.1679 39.4838L30.4865 37.7534C30.9006 36.1544 32.732 35.2455 34.577 35.7234Z" fill="white" />
+                </mask>
+                <g mask="url(#mask0_6501_136038)">
+                  <circle id="Vector_3" cx="34.8352" cy="38.3514" r="1.55291" fill="black" />
+                </g>
+              </g>
+            </g>
+          </g>
+        </g>
+      </g>
+    </g>
+    <g id="Image_2">
+      <g clip-path="url(#clip1_6501_136038)">
+        <rect y="21.8301" width="22" height="22" rx="5.5" transform="rotate(-12.6828 0 21.8301)" fill="#4E49FF" />
+        <g id="Mascot_3">
+          <g id="Mascot_4">
+            <path id="Tongue" d="M22.1531 36.9106C22.1531 36.9106 20.2774 36.6943 19.0239 36.8734C17.5663 37.0815 16.9834 37.9543 15.5351 38.0262C14.6975 38.0677 13.5417 37.7974 13.5417 37.7974" stroke-width="1.31463" stroke="#4AB87F" />
+            <path id="Subtract" d="M30.5874 38.9306L11.0047 40.9792L10.0847 39.6578L21.6468 38.0908L20.1926 35.5302L8.14565 36.8729L5.27707 32.7508L15.377 30.4779L13.6092 22.6226L19.8663 29.4676L19.2208 21.3597L30.5874 38.9306Z" fill="#4AB87F" />
+            <g id="Mask group">
+              <path id="Subtract_2" d="M18.4545 38.4037L18.7527 38.4748L19.0122 38.3113L21.0414 37.0268L21.6494 38.0961L13.9884 39.1345L14.2911 38.8652L15.5812 37.717L18.4545 38.4037ZM13.5938 39.0181L13.9805 39.1353L10.0835 39.664L9.84683 39.3238L11.2553 38.3012L13.5938 39.0181ZM20.1944 35.5357L20.322 35.7603L18.4929 36.9156L15.5502 36.2135L15.181 36.1254L14.8974 36.3775L13.6288 37.5058L11.3345 36.8029L10.9873 36.6968L10.693 36.9102L9.01456 38.1298L8.14453 36.8792L20.1944 35.5357Z" fill="white" />
+            </g>
+            <g id="Eye_2">
+              <path id="Vector_4" d="M18.1024 31.1107C19.9812 30.7902 21.7294 31.8503 22.0072 33.4785L15.2037 34.6393C14.9259 33.0111 16.2237 31.4313 18.1024 31.1107Z" fill="white" />
+              <g id="Eye Mask_2">
+                <mask id="mask1_6501_136038" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="15" y="31" width="8" height="4">
+                  <path id="Mask_2" d="M18.1019 31.111C19.9807 30.7904 21.7289 31.8505 22.0067 33.4787L15.2032 34.6396C14.9254 33.0114 16.2232 31.4315 18.1019 31.111Z" fill="white" />
+                </mask>
+                <g mask="url(#mask1_6501_136038)">
+                  <circle id="Vector_5" cx="18.4687" cy="33.2008" r="1.55291" fill="black" />
+                </g>
+              </g>
+            </g>
+          </g>
+        </g>
+      </g>
+    </g>
+    <g id="Image_3">
+      <g clip-path="url(#clip2_6501_136038)">
+        <rect x="13.0649" y="1" width="22" height="22" rx="5.5" transform="rotate(5.3859 13.0649 1)" fill="#FFD41B" />
+        <g id="Mascot_5">
+          <g id="Mascot_6">
+            <path id="Vector_6" d="M17.584 22.6146L14.691 13.0161L24.998 13.9878L25.7538 5.97126L29.5789 14.4197L31.4799 6.51111L36.8369 26.7406L17.584 22.6146Z" fill="#F9363C" />
+            <path id="Teeth BG" d="M28.0135 20.2826L28.6022 23.1677L17.1208 21.0709L16.1416 17.822L28.0135 20.2826Z" fill="white" />
+            <g id="Mask group_2">
+              <mask id="mask2_6501_136038" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="16" y="17" width="13" height="7">
+                <path id="Teeth Mask" d="M28.0101 20.2843L28.5987 23.1694L17.1174 21.0726L16.1382 17.8237L28.0101 20.2843Z" fill="white" />
+              </mask>
+              <g mask="url(#mask2_6501_136038)">
+                <path id="Teeth" d="M16.7141 20.0015L18.7741 19.3346L21.0716 20.9783L22.924 20.2795L25.9007 21.9474L28.5986 21.1497" stroke-width="0.690183" stroke="black" />
+              </g>
+            </g>
+            <g id="Eye_3">
+              <path id="Vector_7" d="M27.3935 15.4344C29.279 15.7124 30.6122 17.2624 30.3714 18.8965L23.5433 17.89C23.7842 16.2559 25.508 15.1565 27.3935 15.4344Z" fill="white" />
+              <g id="Eye Mask_3">
+                <mask id="mask3_6501_136038" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="23" y="15" width="8" height="4">
+                  <path id="Mask_3" d="M27.3969 15.433C29.2824 15.7109 30.6157 17.261 30.3748 18.8951L23.5467 17.8885C23.7876 16.2544 25.5114 15.155 27.3969 15.433Z" fill="white" />
+                </mask>
+                <g mask="url(#mask3_6501_136038)">
+                  <circle id="Vector_8" cx="27.5701" cy="18.0782" r="1.55291" fill="black" />
+                </g>
+              </g>
+            </g>
+          </g>
+        </g>
+      </g>
+    </g>
+  </g>
+  <defs>
+    <clipPath id="clip0_6501_136038">
+      <rect x="22.3936" y="18" width="22" height="22" rx="5.5" transform="rotate(11.52 22.3936 18)" fill="white" />
+    </clipPath>
+    <clipPath id="clip1_6501_136038">
+      <rect y="21.8301" width="22" height="22" rx="5.5" transform="rotate(-12.6828 0 21.8301)" fill="white" />
+    </clipPath>
+    <clipPath id="clip2_6501_136038">
+      <rect x="13.0649" y="1" width="22" height="22" rx="5.5" transform="rotate(5.3859 13.0649 1)" fill="white" />
+    </clipPath>
+  </defs>
+</svg>

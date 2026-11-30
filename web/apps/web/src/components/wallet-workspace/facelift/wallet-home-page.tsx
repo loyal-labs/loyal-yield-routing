@@ -208,12 +208,15 @@ export function WalletHomePage({
   earnMaxForecastApyBps,
   isEarnBalanceLoading,
   isEarnMaxBalanceLoading,
+  isSettingsOpen = false,
   onOpenSettings,
   onSelectPage,
   onSetUpAutodeposit,
   showActivityBadge,
   showEarnMax,
+  showSettingsBadge = false,
 }: {
+  isSettingsOpen?: boolean;
   onOpenSettings: () => void;
   earnBalanceUsd: number;
   earnEarned30dUsd: number | null;
@@ -226,6 +229,7 @@ export function WalletHomePage({
   onSetUpAutodeposit: () => void;
   showActivityBadge: boolean;
   showEarnMax: boolean;
+  showSettingsBadge?: boolean;
 }) {
   const data = useWalletDesktopData({});
   const publicEnv = usePublicEnv();
@@ -373,31 +377,10 @@ export function WalletHomePage({
                   </span>
                 </div>
               )}
-              <div className="flex min-w-0 flex-1 items-center justify-end gap-1 pl-3">
-                {isSignedIn && launched ? (
-                  <button
-                    aria-label="Invite a friend"
-                    className="t-hover hidden size-11 shrink-0 items-center justify-center rounded-3xl hover:bg-accent max-[795px]:flex"
-                    onClick={() => onSelectPage("invite")}
-                    type="button"
-                  >
-                    <ThemedIcon className="size-6 text-tertiary" src={`${ASSET_BASE}/icon-user-add.svg`} />
-                  </button>
-                ) : null}
-                <button
-                  aria-label="Open settings"
-                  className="t-hover hidden size-11 items-center justify-center rounded-3xl hover:bg-accent max-[795px]:flex"
-                  onClick={onOpenSettings}
-                  type="button"
-                >
-                  <ThemedIcon
-                    className="size-6 text-tertiary"
-                    src={`${ASSET_BASE}/icon-gear.svg`}
-                  />
-                </button>
+              <div className="flex min-w-0 flex-1 items-center justify-end gap-1 pl-3 max-[795px]:hidden">
                 <a
                   aria-label="Visit askloyal.com"
-                  className="t-hover flex size-11 items-center justify-center rounded-3xl hover:bg-accent max-[795px]:hidden"
+                  className="t-hover flex size-11 items-center justify-center rounded-3xl hover:bg-accent"
                   href="https://askloyal.com"
                 >
                   <ThemedIcon
@@ -408,7 +391,7 @@ export function WalletHomePage({
                 {publicEnv.privyAppId && isAuthenticated ? (
                   <button
                     aria-label="Account settings"
-                    className="t-hover flex size-11 items-center justify-center rounded-3xl hover:bg-accent max-[795px]:hidden"
+                    className="t-hover flex size-11 items-center justify-center rounded-3xl hover:bg-accent"
                     onClick={openAccount}
                     type="button"
                   >
@@ -421,7 +404,7 @@ export function WalletHomePage({
                 {cherryRuntime.mode === "standalone" ? (
                   <button
                     aria-label="Disconnect wallet"
-                    className="t-hover flex size-11 items-center justify-center rounded-3xl enabled:hover:bg-accent disabled:opacity-40 max-[795px]:hidden"
+                    className="t-hover flex size-11 items-center justify-center rounded-3xl enabled:hover:bg-accent disabled:opacity-40"
                     disabled={!canDisconnect}
                     onClick={handleDisconnect}
                     type="button"
@@ -691,8 +674,12 @@ export function WalletHomePage({
       </div>
       <MobileTabBar
         activeTab="wallet"
+        isSettingsOpen={isSettingsOpen}
+        onOpenSettings={onOpenSettings}
         onSelect={onSelectPage}
         showActivityBadge={showActivityBadge}
+        showReferrals={isSignedIn && launched}
+        showSettingsBadge={showSettingsBadge}
       />
     </>
   );

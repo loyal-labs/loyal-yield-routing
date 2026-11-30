@@ -123,7 +123,6 @@ export function WorkspaceFaceliftShell() {
   const router = useRouter();
   const pathname = usePathname();
   const inviteRoute = pathname === "/app/invite" || pathname === "/app/invite/";
-  const openedInviteHere = useRef(false);
   const [settingsView, setSettingsView] = useState<"settings" | "policies">("settings");
   const openSettings = () => { setSettingsView("settings"); setIsSettingsOpen(true); };
   const openPolicies = () => { setSettingsView("policies"); setIsSettingsOpen(true); };
@@ -271,7 +270,6 @@ export function WorkspaceFaceliftShell() {
     }
     if (page === "invite") {
       if (launched && !inviteRoute) {
-        openedInviteHere.current = true;
         router.push("/app/invite");
       }
       return;
@@ -502,10 +500,13 @@ export function WorkspaceFaceliftShell() {
           ) : null}
           {activePage === "invite" ? (
             <InvitePage
-              onBack={() => {
-                if (openedInviteHere.current) router.back();
-                else router.replace("/app");
-              }}
+              isSettingsOpen={isSettingsOpen}
+              onOpenSettings={openSettings}
+              onSelectPage={handleSelectPage}
+              showActivityBadge={hasUnseenActivity}
+              showSettingsBadge={
+                policyUpdates.earnCount + policyUpdates.earnMaxCount > 0
+              }
             />
           ) : activePage === "wallet" ? (
             <WalletHomePage
@@ -516,6 +517,7 @@ export function WorkspaceFaceliftShell() {
               earnMaxForecastApyBps={earnMax.view.forecastApyBps}
               isEarnBalanceLoading={isPositionLoading}
               isEarnMaxBalanceLoading={earnMax.view.isLoading}
+              isSettingsOpen={isSettingsOpen}
               onSelectPage={handleSelectPage}
               onSetUpAutodeposit={() => {
                 setActivePage("earn");
@@ -524,13 +526,22 @@ export function WorkspaceFaceliftShell() {
               onOpenSettings={openSettings}
               showActivityBadge={hasUnseenActivity}
               showEarnMax={EARN_MAX_VISIBLE}
+              showSettingsBadge={
+                policyUpdates.earnCount + policyUpdates.earnMaxCount > 0
+              }
             />
           ) : activePage === "activity" ? (
             <ActivityPage
               earnMaxActivity={earnMax.view.activity}
+              isSettingsOpen={isSettingsOpen}
+              onOpenSettings={openSettings}
               onSelectPage={handleSelectPage}
               refreshKey={earnData.actions.earnTransactionsRefreshKey}
               settingsPda={earnData.settingsPda}
+              showReferrals={isSignedIn && launched}
+              showSettingsBadge={
+                policyUpdates.earnCount + policyUpdates.earnMaxCount > 0
+              }
               walletAddress={earnData.walletAddress}
             />
           ) : EARN_MAX_VISIBLE && activePage === "earnmax" ? (
