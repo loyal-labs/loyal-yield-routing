@@ -86,7 +86,9 @@ createRoot(document.getElementById("auth")!).render(
         </SignInModalProvider>
       )}
       {window.location.pathname === "/swap" && <SwapProbe />}
-      {window.location.pathname === "/app/invite" && <InvitePage onBack={() => history.back()} />}
+      {window.location.pathname === "/app/invite" && (
+        <InvitePage onOpenSettings={() => {}} onSelectPage={() => {}} />
+      )}
     </AuthSessionProvider>
   </PublicEnvProvider>
 );

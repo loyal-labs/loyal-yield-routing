@@ -1,14 +1,51 @@
 "use client";
 
-import { StaggerLine, StaggerReveal } from "@/components/wallet-workspace/facelift/stagger-reveal";
+import { useState, type ReactNode } from "react";
+
+import {
+  ScrambledPopDigits,
+  useBalanceVisibility,
+} from "@/components/wallet-workspace/facelift/balance-visibility";
+import { useEscapeOverlay } from "@/components/wallet-workspace/facelift/escape-owner";
+import { MobileTabBar } from "@/components/wallet-workspace/facelift/mobile-tab-bar";
+import { PaneReveal } from "@/components/wallet-workspace/facelift/pane-transitions";
+import { SheetReveal } from "@/components/wallet-workspace/facelift/sheet-reveal";
+import type { WorkspacePage } from "@/components/wallet-workspace/facelift/shell";
+import {
+  StaggerLine,
+  StaggerReveal,
+} from "@/components/wallet-workspace/facelift/stagger-reveal";
 import { TextSwap } from "@/components/wallet-workspace/facelift/text-swap";
 import { ThemedIcon } from "@/components/wallet-workspace/facelift/themed-icon";
+import {
+  displayReferralLink,
+  splitMicroUsdcUsd,
+  sumFriendEarnedMicro,
+} from "./format";
 import { InvitedFriends } from "./invited-friends";
 import { useInviteLink } from "./use-invite-link";
 
 const ASSET_BASE = "/wallet-workspace/facelift";
 
-/* eslint-disable @next/next/no-img-element -- Use the original Loyal invite illustrations at their designed dimensions. */
+const REFERRAL_STEPS = [
+  {
+    icon: `${ASSET_BASE}/referrals/step-share.svg`,
+    title: "Share your referral link",
+    body: "Copy your link and share it with friends.",
+  },
+  {
+    icon: `${ASSET_BASE}/referrals/step-deposit.svg`,
+    title: "Your friends deposit into Earn MAX",
+    body: "They join through your link and deposit funds. Your rewards are calculated on their deposits after the entry fee.",
+  },
+  {
+    icon: `${ASSET_BASE}/referrals/step-rewards.svg`,
+    title: "Earn rewards in Earn MAX shares",
+    body: "Your friends’ performance fees fund your payouts. Any unpaid rewards carry over for each friend.",
+  },
+] as const;
+
+/* eslint-disable @next/next/no-img-element -- Original Loyal mascot tile illustrations at exact Figma coordinates. */
 function InviteArtwork() {
   return (
     <div
@@ -46,112 +83,403 @@ function InviteArtwork() {
     </div>
   );
 }
+/* eslint-enable @next/next/no-img-element */
 
-export function InvitePage({ onBack }: { onBack: () => void }) {
-  const { link, rewardsActive, friends, error, copied, copy, retry } = useInviteLink(true);
-  const codeStart = (link?.lastIndexOf("/") ?? -1) + 1;
-  const isLoading = !link && !error;
-  const inviteTitle = link ? "Invite friends" : "Your invite";
-  const inviteDescription = link ? "Share your link to invite someone to Loyal." : error;
+function ReferralLinkCard({
+  copied,
+  copy,
+  error,
+  link,
+  retry,
+}: {
+  copied: boolean;
+  copy: () => void;
+  error: string | null;
+  link: string | undefined;
+  retry: () => void;
+}) {
+  return (
+    <div className="w-full px-2 pb-2">
+      <div className="flex w-full items-center overflow-clip rounded-2xl bg-accent px-4">
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5 py-[11px]">
+          <span
+            className="text-[13px] text-muted-foreground leading-4"
+            id="invite-link-title"
+          >
+            Your referral link
+          </span>
+          <p
+            className="truncate select-all text-[16px] text-foreground leading-5 tracking-[-0.176px]"
+            data-invite-link
+          >
+            {link ? displayReferralLink(link) : "Link unavailable"}
+          </p>
+        </div>
+        <div className="flex shrink-0 items-center pl-3">
+          <button
+            className="t-hover inline-grid min-w-16 place-items-center rounded-full bg-foreground px-4 py-2.5 text-center font-medium text-[13px] text-background leading-4 whitespace-nowrap enabled:hover:bg-foreground/90 disabled:opacity-40"
+            onClick={link ? copy : retry}
+            type="button"
+          >
+            <span
+              aria-hidden="true"
+              className="invisible col-start-1 row-start-1"
+            >
+              Copy link
+            </span>
+            <span
+              aria-hidden="true"
+              className="invisible col-start-1 row-start-1"
+            >
+              Try again
+            </span>
+            <span
+              aria-hidden="true"
+              className="invisible col-start-1 row-start-1"
+            >
+              Copied!
+            </span>
+            <span aria-live="polite" className="col-start-1 row-start-1">
+              <TextSwap
+                text={copied ? "Copied!" : link ? "Copy link" : "Try again"}
+              />
+            </span>
+          </button>
+        </div>
+      </div>
+      {error ? (
+        <p
+          className="px-4 pt-2 text-[13px] text-destructive leading-4"
+          role="alert"
+        >
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function ReferralExplainer({
+  headingAs = "h2",
+  headingId,
+  linkSlot,
+  rewardsActive,
+  stagger = false,
+}: {
+  headingAs?: "h1" | "h2";
+  headingId?: string;
+  linkSlot?: ReactNode;
+  rewardsActive: boolean;
+  stagger?: boolean;
+}) {
+  const Heading = headingAs;
+  const title = rewardsActive
+    ? "Refer friends and earn rewards"
+    : "Invite friends";
+  const subtitle = rewardsActive
+    ? "Earn 0.3% a year on your friends’ Earn MAX deposits after the entry fee. Get paid in Earn MAX shares."
+    : "Share your link to invite someone to Loyal.";
+
+  const headerBlock = (
+    <div className="flex w-full flex-col items-center gap-5 px-6 pt-6 pb-5">
+      <InviteArtwork />
+      <div className="flex w-full flex-col items-center gap-3 px-4 text-center">
+        <Heading
+          className="font-bold text-[28px] text-foreground leading-8 uppercase"
+          id={headingId}
+        >
+          {title}
+        </Heading>
+        <p className="text-balance text-[16px] text-muted-foreground leading-5">
+          {subtitle}
+        </p>
+      </div>
+    </div>
+  );
+
+  const stepsBlock = rewardsActive ? (
+    <ol className="flex w-full flex-col items-start p-2">
+      {REFERRAL_STEPS.map((step) => (
+        <li
+          className="flex w-full items-start rounded-2xl px-4"
+          key={step.title}
+        >
+          <span className="flex shrink-0 items-start py-[9px] pr-3">
+            <ThemedIcon className="size-6 text-primary" src={step.icon} />
+          </span>
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5 py-[11px]">
+            <p className="font-medium text-[16px] text-foreground leading-5">
+              {step.title}
+            </p>
+            <p className="text-balance text-[13px] text-muted-foreground leading-4">
+              {step.body}
+            </p>
+          </div>
+        </li>
+      ))}
+    </ol>
+  ) : null;
+
+  if (stagger) {
+    return (
+      <StaggerReveal className="flex w-full flex-col items-stretch">
+        <StaggerLine index={0}>{headerBlock}</StaggerLine>
+        {linkSlot ? <StaggerLine index={1}>{linkSlot}</StaggerLine> : null}
+        {stepsBlock ? <StaggerLine index={2}>{stepsBlock}</StaggerLine> : null}
+      </StaggerReveal>
+    );
+  }
 
   return (
-    <main aria-labelledby="invite-title" className="h-full min-h-0 flex-1 overflow-y-auto bg-card text-foreground">
-      <div className="@container mx-auto w-full max-w-[900px] px-4 pt-4 pb-12 sm:px-8 sm:pt-6 lg:px-12">
-        <button
-          className="t-hover -ml-2 mb-4 inline-flex min-h-11 items-center gap-1.5 rounded-full px-2.5 text-sm font-medium hover:bg-accent"
-          onClick={onBack}
-          type="button"
-        >
-          <ThemedIcon className="size-5" src={`${ASSET_BASE}/icon-arrow-left.svg`} />
-          Back
-        </button>
+    <div className="flex w-full flex-col items-center">
+      {headerBlock}
+      {linkSlot}
+      {stepsBlock}
+    </div>
+  );
+}
 
-        {isLoading ? (
-          <div aria-busy="true" role="status">
-            <span className="sr-only" id="invite-title">Loading invitation</span>
-            <div aria-hidden="true" className="space-y-6">
-              <div className="rounded-3xl bg-[#51031b] bg-cover bg-center px-5 py-7 @xl:px-8 @xl:py-9" style={{ backgroundImage: `url(${ASSET_BASE}/banner-dark-bg.png)` }}>
-                <div className="h-[clamp(2rem,12cqi,3rem)] w-2/5 rounded-lg bg-white/10 motion-safe:animate-pulse @xl:h-[clamp(3rem,9cqi,4.5rem)]" />
-                <div className="mt-3 h-12 w-3/4 max-w-[30rem] rounded-lg bg-white/10 motion-safe:animate-pulse @xl:h-14" />
-              </div>
-              <div className="h-32 rounded-3xl bg-secondary @xl:h-[88px]" />
-            </div>
-          </div>
-        ) : (
-          <StaggerReveal>
-            <header
-              className="relative isolate overflow-hidden rounded-3xl bg-[#51031b] bg-cover bg-center px-5 py-7 text-white @xl:px-8 @xl:py-9"
-              style={{ backgroundImage: `url(${ASSET_BASE}/banner-dark-bg.png)` }}
+export function InvitePage({
+  isSettingsOpen = false,
+  onOpenSettings,
+  onSelectPage,
+  showActivityBadge = false,
+  showSettingsBadge = false,
+}: {
+  isSettingsOpen?: boolean;
+  onOpenSettings: () => void;
+  onSelectPage: (page: WorkspacePage) => void;
+  showActivityBadge?: boolean;
+  showSettingsBadge?: boolean;
+}) {
+  const { link, rewardsActive, friends, error, copied, copy, retry } =
+    useInviteLink(true);
+  const { isBalanceHidden } = useBalanceVisibility();
+  const [isHowItWorksOpen, setIsHowItWorksOpen] = useState(false);
+
+  useEscapeOverlay(isHowItWorksOpen, () => setIsHowItWorksOpen(false));
+
+  const isLoading = !link && !error;
+  const hasFriends = Boolean(friends && friends.length > 0);
+  const totals = sumFriendEarnedMicro(friends ?? []);
+  const totalEarned = splitMicroUsdcUsd(totals.totalMicro);
+  const showRewardsSummary = rewardsActive || totals.hasEarnings;
+  const totalPrefix =
+    totals.hasHistoryGap && totals.totalMicro > BigInt(0) ? "≥ " : "";
+
+  const mobileBar = (
+    <MobileTabBar
+      activeTab="invite"
+      isSettingsOpen={isSettingsOpen}
+      onOpenSettings={onOpenSettings}
+      onSelect={onSelectPage}
+      showActivityBadge={showActivityBadge}
+      showReferrals
+      showSettingsBadge={showSettingsBadge}
+    />
+  );
+
+  if (isLoading) {
+    return (
+      <>
+        <div className="flex h-full min-h-0 min-w-0 flex-1 gap-2 p-2 max-[795px]:gap-0 max-[795px]:p-0">
+          <main
+            aria-labelledby="invite-title"
+            className="flex min-h-0 min-w-0 flex-1 flex-col items-center overflow-y-auto rounded-3xl bg-card max-[795px]:rounded-none"
+          >
+            <div
+              aria-busy="true"
+              className="flex w-full max-w-[400px] flex-col items-center px-6 pt-6 pb-8"
+              role="status"
             >
-              <StaggerLine index={0}>
+              <span className="sr-only" id="invite-title">
+                Loading Referral Program
+              </span>
+              <div
+                aria-hidden="true"
+                className="flex w-full flex-col items-center"
+              >
+                <div className="h-32 w-48 rounded-3xl bg-accent motion-safe:animate-pulse" />
+                <div className="mt-5 h-8 w-64 rounded-lg bg-accent motion-safe:animate-pulse" />
+                <div className="mt-3 h-10 w-72 rounded-lg bg-accent motion-safe:animate-pulse" />
+                <div className="mt-6 h-[64px] w-full rounded-2xl bg-accent motion-safe:animate-pulse" />
+                <div className="mt-4 flex w-full flex-col gap-3">
+                  {[0, 1, 2].map((index) => (
+                    <div
+                      className="h-14 w-full rounded-2xl bg-accent motion-safe:animate-pulse"
+                      key={index}
+                    />
+                  ))}
+                </div>
+              </div>
+            </div>
+          </main>
+          <div
+            aria-hidden="true"
+            className="hidden h-full w-[400px] shrink-0 min-[1204px]:block"
+          />
+        </div>
+        {mobileBar}
+      </>
+    );
+  }
+
+  if (!hasFriends) {
+    return (
+      <>
+        <div className="flex h-full min-h-0 min-w-0 flex-1 gap-2 p-2 max-[795px]:gap-0 max-[795px]:p-0">
+          <PaneReveal>
+            <main
+              aria-labelledby="invite-title"
+              className="flex min-h-0 min-w-0 flex-1 flex-col items-center overflow-y-auto rounded-3xl bg-card max-[795px]:rounded-none"
+            >
+              <div className="flex w-full max-w-[400px] flex-1 flex-col items-start pb-6">
+                <ReferralExplainer
+                  headingAs="h1"
+                  headingId="invite-title"
+                  linkSlot={
+                    <ReferralLinkCard
+                      copied={copied}
+                      copy={copy}
+                      error={error}
+                      link={link}
+                      retry={retry}
+                    />
+                  }
+                  rewardsActive={rewardsActive}
+                  stagger
+                />
+              </div>
+            </main>
+          </PaneReveal>
+          <div
+            aria-hidden="true"
+            className="hidden h-full w-[400px] shrink-0 min-[1204px]:block"
+          />
+        </div>
+        {mobileBar}
+      </>
+    );
+  }
+
+  return (
+    <>
+      <div className="flex h-full min-h-0 min-w-0 flex-1 gap-2 p-2 max-[795px]:gap-0 max-[795px]:p-0">
+        <PaneReveal>
+          <main
+            aria-labelledby="invite-title"
+            className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto rounded-3xl bg-card max-[795px]:rounded-none"
+          >
+            <header className="flex w-full shrink-0 items-center p-2">
+              <div className="flex min-w-0 flex-1 items-center py-2 pl-4">
                 <h1
-                  aria-describedby="invite-example-condition"
-                  className="pr-16 text-[clamp(2rem,12cqi,3rem)] leading-none font-bold tracking-[-0.045em] whitespace-nowrap @xl:pr-48 @xl:text-[clamp(3rem,9cqi,4.5rem)]"
+                  className="truncate whitespace-nowrap font-semibold text-[24px] text-foreground leading-7"
                   id="invite-title"
                 >
-                  {rewardsActive ? <>Earn <span className="text-[#ffd41b]">$300</span></> : inviteTitle}
+                  Referral Program
                 </h1>
-              </StaggerLine>
-              <StaggerLine index={1}>
-                <p id="invite-example-condition" role={link ? undefined : "alert"} className="mt-3 max-w-[30rem] text-pretty text-lg leading-6 @xl:mr-48 @xl:text-[22px] @xl:leading-7">
-                  {rewardsActive ? <>when your friends keep <strong>$100,000</strong> in Earn MAX for a full year.</> : inviteDescription}
-                </p>
-              </StaggerLine>
-              <div className="pointer-events-none absolute top-6 right-4 origin-top-right scale-[0.42] @xl:top-1/2 @xl:right-6 @xl:-translate-y-1/2 @xl:scale-100" aria-hidden="true">
-                <StaggerLine index={2}>
-                  <InviteArtwork />
-                </StaggerLine>
               </div>
+              <button
+                aria-label="How referrals work"
+                className="t-hover flex size-11 shrink-0 items-center justify-center rounded-3xl hover:bg-accent min-[1204px]:hidden"
+                onClick={() => setIsHowItWorksOpen(true)}
+                type="button"
+              >
+                <ThemedIcon
+                  className="size-6 text-tertiary"
+                  src={`${ASSET_BASE}/icon-circle-info.svg`}
+                />
+              </button>
             </header>
 
-            <section aria-labelledby="invite-link-title" className="mt-6">
-              <div className="grid items-center gap-4 rounded-3xl bg-secondary p-4 @xl:grid-cols-[minmax(0,1fr)_12rem] @xl:px-6 @xl:py-5">
-                <div className="min-w-0">
-                  <StaggerLine index={3}>
-                    <h2 id="invite-link-title" className="text-sm leading-5 text-foreground/70">Your invite link</h2>
-                  </StaggerLine>
-                  <StaggerLine index={4}>
-                    <p className="mt-1 w-fit max-w-full select-all text-base leading-5 font-medium [overflow-wrap:anywhere]" data-invite-link>
-                      {link ? (
-                        <>
-                          {link.slice(0, codeStart)}
-                          <wbr />
-                          <span className="whitespace-nowrap">{link.slice(codeStart)}</span>
-                        </>
-                      ) : "Link unavailable"}
-                    </p>
-                  </StaggerLine>
-                </div>
-                <StaggerLine index={5}>
-                  <button
-                    className="t-hover flex h-12 w-full items-center justify-center rounded-full bg-foreground px-4 text-base leading-5 font-medium whitespace-nowrap text-background enabled:hover:bg-foreground/90 disabled:opacity-40"
-                    onClick={link ? copy : retry}
-                    type="button"
-                  >
-                    <span aria-live="polite">
-                      <TextSwap text={copied ? "Copied!" : link ? "Copy invitation link" : "Try again"} />
-                    </span>
-                  </button>
+            <StaggerReveal className="flex w-full flex-col pb-4">
+              {showRewardsSummary ? (
+                <StaggerLine index={0}>
+                  <div className="w-full p-2">
+                    <div className="flex w-full flex-col gap-0.5 rounded-[20px] px-4 py-2">
+                      <p className="whitespace-nowrap text-[16px] text-muted-foreground leading-5">
+                        Total earned
+                      </p>
+                      <p className="whitespace-nowrap font-semibold text-[40px] text-foreground leading-[48px] tabular-nums">
+                        {totals.hasEarnings ? (
+                          <ScrambledPopDigits
+                            isHidden={isBalanceHidden}
+                            segments={[
+                              { text: `${totalPrefix}${totalEarned.whole}` },
+                              {
+                                color: "var(--tertiary)",
+                                text: totalEarned.fraction,
+                              },
+                            ]}
+                          />
+                        ) : (
+                          <span className="text-tertiary">–</span>
+                        )}
+                      </p>
+                    </div>
+                  </div>
                 </StaggerLine>
-              </div>
-              {link && error && <p className="mt-2 text-sm text-destructive" role="alert">{error}</p>}
-              {rewardsActive && <StaggerLine index={6}>
-                <p className="mt-3 max-w-2xl text-sm leading-5 text-foreground/70">
-                  You earn 0.3% a year on each friend’s deposits after the entry fee. Their performance fees fund your payouts in Earn MAX shares. Unpaid rewards carry over for that friend.
-                </p>
-              </StaggerLine>}
-            </section>
-          </StaggerReveal>
-        )}
+              ) : null}
 
-        {friends && (
-          <StaggerReveal>
-            <StaggerLine index={7}>
-              <InvitedFriends friends={friends} rewardsActive={rewardsActive} />
-            </StaggerLine>
-          </StaggerReveal>
-        )}
+              <StaggerLine index={1}>
+                <ReferralLinkCard
+                  copied={copied}
+                  copy={copy}
+                  error={error}
+                  link={link}
+                  retry={retry}
+                />
+              </StaggerLine>
+
+              <StaggerLine index={2}>
+                <InvitedFriends
+                  friends={friends ?? []}
+                  rewardsActive={rewardsActive}
+                />
+              </StaggerLine>
+            </StaggerReveal>
+          </main>
+        </PaneReveal>
+
+        <aside className="hidden h-full w-[400px] shrink-0 flex-col items-center min-[1204px]:flex">
+          <div className="flex max-h-full w-full flex-col items-center overflow-y-auto rounded-3xl bg-card pb-2">
+            <ReferralExplainer
+              headingAs="h2"
+              rewardsActive={rewardsActive}
+            />
+          </div>
+        </aside>
       </div>
-    </main>
+
+      {mobileBar}
+
+      <SheetReveal
+        isOpen={isHowItWorksOpen}
+        label="How referrals work"
+        onClose={() => setIsHowItWorksOpen(false)}
+        scrimClassName="fixed inset-0 z-50 flex bg-black/20 p-2 backdrop-blur-[4px] max-[795px]:items-end max-[795px]:p-0 min-[1204px]:hidden"
+        sheetClassName="ml-auto flex h-full w-[400px] min-w-0 flex-col overflow-clip rounded-3xl bg-card max-[795px]:h-auto max-[795px]:max-h-[90dvh] max-[795px]:w-full max-[795px]:rounded-b-none max-[795px]:shadow-[0px_-10px_40px_-10px_rgba(0,0,0,0.2)]"
+      >
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <button
+            aria-label="Close"
+            className="t-hover absolute top-2 right-2 z-10 flex size-11 shrink-0 items-center justify-center rounded-full hover:bg-accent"
+            onClick={() => setIsHowItWorksOpen(false)}
+            type="button"
+          >
+            <ThemedIcon
+              className="size-6 text-muted-foreground"
+              src={`${ASSET_BASE}/icon-cross.svg`}
+            />
+          </button>
+          <div className="min-h-0 flex-1 overflow-y-auto pt-2 pb-4">
+            <ReferralExplainer
+              headingAs="h2"
+              rewardsActive={rewardsActive}
+            />
+          </div>
+        </div>
+      </SheetReveal>
+    </>
   );
 }
