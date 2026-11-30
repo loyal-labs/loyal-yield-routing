@@ -35,7 +35,7 @@ const metrics = [
     label: "Earn AUM",
     value: (stats: EarnStats) => usd.format(stats.aumUsd),
     detail: "Current normalized Earn AUM.",
-    tooltip: "Current value held in our active Earn routing policies.",
+    tooltip: "Current value held in Loyal Earn, Earn MAX and the Loyal Looping vault.",
   },
   {
     label: "Optimization Volume",

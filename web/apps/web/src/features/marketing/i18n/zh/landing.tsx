@@ -37,7 +37,7 @@ export const zhLanding: LandingDict = {
     stats: {
       aum: {
         label: "Earn 管理资产",
-        tooltip: "存入当前生效的 Earn 分配策略的累计资金总额。",
+        tooltip: "Loyal Earn、Earn MAX 与 Loyal Looping 金库当前持有的资金总值。",
       },
       volume: {
         label: "优化总量",

@@ -12,7 +12,7 @@ const MIN_BAR_HEIGHT_PX = 8;
 // Tooltip copy mirrors dashboard/src/lib/performance-snapshot.ts — the public
 // dashboard describing the same metrics.
 const AUM_TOOLTIP =
-  "Cumulative value deposited into our active Earn routing policies.";
+  "Current value held in Loyal Earn, Earn MAX and the Loyal Looping vault.";
 const VOLUME_TOOLTIP =
   "Total USDC reallocated by confirmed Earn optimizations. This measures routing throughput across reserves, so the same deposited dollar can add to volume again when it is moved by a later optimization.";
 const USERS_TOOLTIP = "Total wallet-based user accounts registered with Loyal.";
