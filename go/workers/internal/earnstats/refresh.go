@@ -21,6 +21,7 @@ import (
 
 const (
 	earnMaxValuationURL     = "https://api.voltr.xyz/vault/HXtk15EA5pBg3rSKxBm8sWPExScPkTknSRp37fXNHgNA/share-price"
+	loopingValuationURL     = "https://api.voltr.xyz/vault/GrHZD15bMiUwrVPsmBwz8GRoQeDZN6wNEQVdW8k8SxV1/share-price"
 	valuationTimeout        = 3 * time.Second
 	statsQueryTimeout       = "SET LOCAL statement_timeout = '50000ms'"
 	slackTimeout            = 5 * time.Second
@@ -73,15 +74,19 @@ type RefreshResult struct {
 }
 
 type Refresher struct {
-	App          *pgxpool.Pool
-	Yield        *pgxpool.Pool
-	HTTP         *http.Client
-	ValuationURL string
-	SlackURL     string
+	App   *pgxpool.Pool
+	Yield *pgxpool.Pool
+	HTTP  *http.Client
+	// ValuationURLs are the Voltr vaults Loyal manages (Earn MAX and the Loyal
+	// Looping vault Backyard distributes). Each vault's totalValue is added to
+	// the Earn AUM.
+	ValuationURLs []string
+	SlackURL      string
 }
 
 func NewRefresher(app, yield *pgxpool.Pool, slackURL string) *Refresher {
-	return &Refresher{App: app, Yield: yield, HTTP: &http.Client{}, ValuationURL: earnMaxValuationURL, SlackURL: slackURL}
+	return &Refresher{App: app, Yield: yield, HTTP: &http.Client{},
+		ValuationURLs: []string{earnMaxValuationURL, loopingValuationURL}, SlackURL: slackURL}
 }
 
 func (r *Refresher) Run(ctx context.Context) {
@@ -287,10 +292,27 @@ func preserveCompletedWeeks(current, previous []AumPoint) []AumPoint {
 	return out
 }
 
+// loadValuation sums the Voltr vaults' totalValue. Any failed vault fails the
+// refresh, so the AUM never drops a vault silently.
 func (r *Refresher) loadValuation(ctx context.Context) (int64, error) {
+	var total int64
+	for _, url := range r.ValuationURLs {
+		value, err := r.loadVaultValue(ctx, url)
+		if err != nil {
+			return 0, err
+		}
+		if total > math.MaxInt64-value {
+			return 0, errors.New("Voltr valuation overflows int64")
+		}
+		total += value
+	}
+	return total, nil
+}
+
+func (r *Refresher) loadVaultValue(ctx context.Context, url string) (int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, valuationTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.ValuationURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -300,7 +322,7 @@ func (r *Refresher) loadValuation(ctx context.Context) (int64, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return 0, fmt.Errorf("Earn MAX valuation failed: HTTP %d", resp.StatusCode)
+		return 0, fmt.Errorf("Voltr valuation failed for %s: HTTP %d", url, resp.StatusCode)
 	}
 	var body struct {
 		Success any `json:"success"`
@@ -319,7 +341,7 @@ func (r *Refresher) loadValuation(ctx context.Context) (int64, error) {
 	}
 	f, err := value.Float64()
 	if body.Success != true || value == "" || err != nil || f < 0 || f > maxSafeInteger || f != math.Trunc(f) {
-		return 0, errors.New("invalid Earn MAX valuation returned by Voltr")
+		return 0, fmt.Errorf("invalid Voltr valuation for %s", url)
 	}
 	return int64(f), nil
 }

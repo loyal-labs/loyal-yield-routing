@@ -39,7 +39,7 @@ export const ruLanding: LandingDict = {
       aum: {
         label: "Активы в Earn",
         tooltip:
-          "Совокупная сумма средств, внесённых в активные политики маршрутизации Earn.",
+          "Текущая стоимость средств в Loyal Earn, Earn MAX и хранилище Loyal Looping.",
       },
       volume: {
         label: "Объём оптимизаций",

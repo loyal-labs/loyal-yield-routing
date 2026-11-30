@@ -40,7 +40,7 @@ export const enLanding = {
       aum: {
         label: "Earn AUM",
         tooltip:
-          "Cumulative value deposited into our active Earn routing policies.",
+          "Current value held in Loyal Earn, Earn MAX and the Loyal Looping vault.",
       },
       volume: {
         label: "Optimization Volume",
