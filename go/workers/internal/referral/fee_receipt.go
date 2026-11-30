@@ -178,7 +178,12 @@ func decodeFeeEvent(e chain.Execution, p FeePoint, treasury solana.PublicKey) (f
 			return out, errors.New("unexpected strategy supply decrease")
 		}
 		out.fee = out.supplyAfter - out.supplyBefore
-		if out.fee > 0 && (u(200) != 0 || u(216) <= u(208) || (u(264) < u(248) || (u(264) == u(248) && u(256) <= u(240)))) {
+		// Internal strategy deposits/withdrawals move assets between the vault's idle ATA
+		// and a strategy without changing user LP supply (minted == 0, burned == 0 below);
+		// under the pinned 0% management/manager/protocol/redemption fee configuration,
+		// any supply increase with rising vault value and high-water mark is pure admin
+		// performance fee even when strategy capital amount u(200) is non-zero.
+		if out.fee > 0 && (u(216) <= u(208) || (u(264) < u(248) || (u(264) == u(248) && u(256) <= u(240)))) {
 			return out, errors.New("performance assessment not isolated above high water mark")
 		}
 	case feeDisc(c.data, "global:deposit_vault") && feeDisc(payload, "event:DepositVaultEvent"):
