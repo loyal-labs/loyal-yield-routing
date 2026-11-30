@@ -110,7 +110,7 @@ func TestFeeReceiptFinalizedWithdrawStrategyWire(t *testing.T) {
 		t.Fatalf("withdraw_strategy builder layout drifted")
 	}
 
-	// Non-zero capital withdrawal with a fee increase must still be held.
+	// A fee increase without a corresponding vault value increase must still be held.
 	var eventIx int
 	for i, line := range e.Logs {
 		if strings.HasPrefix(line, "Program data: ") {
@@ -125,11 +125,13 @@ func TestFeeReceiptFinalizedWithdrawStrategyWire(t *testing.T) {
 	withFee := append([]byte(nil), raw...)
 	binary.LittleEndian.PutUint64(withFee[232:], 215085314)
 	binary.LittleEndian.PutUint64(withFee[256:], binary.LittleEndian.Uint64(withFee[240:])+5)
+	// Force vault value non-increasing (valAfter == valBefore) so fee is not isolated above HWM.
+	binary.LittleEndian.PutUint64(withFee[216:], binary.LittleEndian.Uint64(withFee[208:]))
 	badFeeExec := e
 	badFeeExec.Logs = append([]string(nil), e.Logs...)
 	badFeeExec.Logs[eventIx] = "Program data: " + base64.StdEncoding.EncodeToString(withFee)
 	if _, err := decodeFeeEvent(badFeeExec, point, treasury); err == nil {
-		t.Fatal("non-zero withdraw_strategy with fee increase accepted")
+		t.Fatal("withdraw_strategy with fee increase and non-rising vault value accepted")
 	}
 
 	// Wrong LP mint at withdraw_strategy account 10 must be rejected.
@@ -142,6 +144,41 @@ func TestFeeReceiptFinalizedWithdrawStrategyWire(t *testing.T) {
 	}
 	if _, err := decodeFeeEvent(badMintExec, point, treasury); err == nil {
 		t.Fatal("withdraw_strategy with mismatched LP mint accepted")
+	}
+}
+
+func TestFeeReceiptFinalizedWithdrawStrategyAssessedFeeWire(t *testing.T) {
+	sig := solana.MustSignatureFromBase58("2nrhXt2B8xx4VtWfsj1YPfW6TggrA52zDdAbYJ3gj1dHJ9poauCMb5AqjYZDz6vdajfSSvNaN6tDor1386CTLhAh")
+	e := loadFeeExecutionFixture(t, "testdata/fee-withdraw-strategy-assessed-475176164.json", sig)
+	point := FeePoint{Signature: sig.String(), Slot: 475176164, Index: 71, At: *e.BlockTime}
+	treasury, err := feeTreasury()
+	if err != nil {
+		t.Fatal(err)
+	}
+	event, err := decodeFeeEvent(e, point, treasury)
+	if err != nil || event.kind != "strategy" || event.fee != 73 || event.supplyBefore != 215087863 || event.supplyAfter != 215087936 || event.minted != 0 || event.burned != 0 {
+		t.Fatalf("assessed withdraw_strategy: %+v %v", event, err)
+	}
+
+	// A fee assessment without rising high-water mark must still fail closed.
+	var eventIx int
+	for i, line := range e.Logs {
+		if strings.HasPrefix(line, "Program data: ") {
+			eventIx = i
+			break
+		}
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(e.Logs[eventIx], "Program data: "))
+	if err != nil {
+		t.Fatal(err)
+	}
+	flatHWM := append([]byte(nil), raw...)
+	copy(flatHWM[256:272], flatHWM[240:256])
+	badHWMExec := e
+	badHWMExec.Logs = append([]string(nil), e.Logs...)
+	badHWMExec.Logs[eventIx] = "Program data: " + base64.StdEncoding.EncodeToString(flatHWM)
+	if _, err := decodeFeeEvent(badHWMExec, point, treasury); err == nil {
+		t.Fatal("withdraw_strategy fee assessment without rising HWM accepted")
 	}
 }
 
@@ -210,17 +247,106 @@ func TestFeeRangeHistoryPageBudget(t *testing.T) {
 		return c
 	}
 
-	// More than the old 4-page (256-signature) window now recovers within the 16-page budget.
-	oldHead, withinBudget := makeSigs(5*feeHistoryPageSize, 100, 500)
-	events, _, head, err := feeRange(context.Background(), serve(t, withinBudget), 100, 500, oldHead.String())
+	// Multi-day catch-up (>2,000 signatures) recovers within the adaptive 16-page budget.
+	oldHead, withinBudget := makeSigs(2500, 100, 2000)
+	events, _, head, err := feeRange(context.Background(), serve(t, withinBudget), 100, 2000, oldHead.String())
 	if err != nil || len(events) != 0 || head != withinBudget[0]["signature"] {
 		t.Fatalf("within budget: events=%d head=%s err=%v", len(events), head, err)
 	}
 
-	// Exceeding the 16-page budget still fails closed.
-	oldHead, overBudget := makeSigs(feeHistoryMaxPages*feeHistoryPageSize, 100, 2000)
-	if _, _, _, err := feeRange(context.Background(), serve(t, overBudget), 100, 2000, oldHead.String()); err == nil || !strings.Contains(err.Error(), "vault history page limit") {
+	// Exceeding the adaptive 16-page budget still fails closed.
+	oldHead, overBudget := makeSigs(feeHistoryCapacity(), 100, 10000)
+	if _, _, _, err := feeRange(context.Background(), serve(t, overBudget), 100, 10000, oldHead.String()); err == nil || !strings.Contains(err.Error(), "vault history page limit") {
 		t.Fatalf("over budget err = %v, want vault history page limit", err)
+	}
+}
+
+func TestFeeRangeSelectiveBlockFetch(t *testing.T) {
+	zeroFeeSig := solana.MustSignatureFromBase58("S5Lr83P3oV4saGyk6AzkNRbEahKTMTo1UZ2epEYLw57k4ekWse8ST6VVdcaEFgwtSQ8Uz3czoYc1EfhH5oATFSA")
+	assessedSig := solana.MustSignatureFromBase58("2nrhXt2B8xx4VtWfsj1YPfW6TggrA52zDdAbYJ3gj1dHJ9poauCMb5AqjYZDz6vdajfSSvNaN6tDor1386CTLhAh")
+	oldHead := solana.Signature{9: 1}
+	zeroFeeFixture, err := os.ReadFile("testdata/fee-withdraw-strategy-475092329.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assessedFixture, err := os.ReadFile("testdata/fee-withdraw-strategy-assessed-475176164.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	txBySig := map[string]json.RawMessage{
+		zeroFeeSig.String():  zeroFeeFixture,
+		assessedSig.String(): assessedFixture,
+	}
+	var blockSlots []uint64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var raw json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+			t.Fatal(err)
+		}
+		if len(raw) > 0 && raw[0] == '[' {
+			var batch []struct {
+				ID     json.RawMessage   `json:"id"`
+				Method string            `json:"method"`
+				Params []json.RawMessage `json:"params"`
+			}
+			if err := json.Unmarshal(raw, &batch); err != nil {
+				t.Fatal(err)
+			}
+			resp := make([]map[string]any, len(batch))
+			for i, req := range batch {
+				var sig string
+				_ = json.Unmarshal(req.Params[0], &sig)
+				resp[i] = map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": txBySig[sig]}
+			}
+			json.NewEncoder(w).Encode(resp)
+			return
+		}
+		var req struct {
+			ID     json.RawMessage   `json:"id"`
+			Method string            `json:"method"`
+			Params []json.RawMessage `json:"params"`
+		}
+		if err := json.Unmarshal(raw, &req); err != nil {
+			t.Fatal(err)
+		}
+		switch req.Method {
+		case "getFirstAvailableBlock":
+			json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": 1})
+		case "getSignaturesForAddress":
+			json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": []map[string]any{
+				{"signature": assessedSig.String(), "slot": 475176164, "err": nil},
+				{"signature": zeroFeeSig.String(), "slot": 475092329, "err": nil},
+				{"signature": oldHead.String(), "slot": 475000000, "err": nil},
+			}})
+		case "getBlock":
+			var slot uint64
+			_ = json.Unmarshal(req.Params[0], &slot)
+			blockSlots = append(blockSlots, slot)
+			json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{
+				"blockTime":  1795916517,
+				"signatures": []string{solana.Signature{7: 1}.String(), assessedSig.String()},
+			}})
+		default:
+			t.Fatalf("unexpected RPC method %s", req.Method)
+		}
+	}))
+	defer server.Close()
+	c, err := chain.New(server.URL, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, blocks, head, err := feeRange(context.Background(), c, 475000000, 475176200, oldHead.String())
+	if err != nil {
+		t.Fatalf("feeRange: %v", err)
+	}
+	if head != assessedSig.String() || len(events) != 2 {
+		t.Fatalf("unexpected range result: head=%s events=%+v", head, events)
+	}
+	if len(blockSlots) != 1 || blockSlots[0] != 475176164 || len(blocks) != 1 {
+		t.Fatalf("expected getBlock only for assessed slot 475176164, got slots=%v blocks=%v", blockSlots, blocks)
+	}
+	if events[0].Slot != 475092329 || events[0].fee != 0 || events[1].Slot != 475176164 || events[1].fee != 73 || events[1].Index != 1 {
+		t.Fatalf("unexpected ordered events: %+v", events)
 	}
 }
 

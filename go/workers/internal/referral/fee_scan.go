@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/chain"
@@ -162,15 +163,48 @@ func feeOpeningMarker(ctx context.Context, c *chain.Client, at uint64) (string, 
 }
 
 const (
-	feeHistoryPageSize = 64
-	feeHistoryMaxPages = 16
+	feeHistoryPageSize        = 64
+	feeHistoryCatchupPageSize = 500
+	feeHistoryMaxPages        = 16
+	feeBlockFetchConcurrency  = 2
 )
+
+func feeRetryRPC[T any](ctx context.Context, fn func() (T, error)) (T, error) {
+	var zero T
+	for delay := 250 * time.Millisecond; ; delay *= 2 {
+		if err := ctx.Err(); err != nil {
+			return zero, err
+		}
+		v, err := fn()
+		if !errors.Is(err, chain.ErrUnavailable) || delay > 4*time.Second {
+			return v, err
+		}
+		select {
+		case <-ctx.Done():
+			return zero, ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+}
+
+func feeHistoryLimit(page int) int {
+	if page == 0 {
+		return feeHistoryPageSize
+	}
+	return feeHistoryCatchupPageSize
+}
+
+func feeHistoryCapacity() int {
+	return feeHistoryPageSize + (feeHistoryMaxPages-1)*feeHistoryCatchupPageSize
+}
 
 // Enumerate all signatures mentioning the exact vault across a bounded retained
 // finalized interval. A page budget or missing block stops progress at the last
 // verified cursor. No current snapshot is substituted for missing evidence.
 func feeRange(ctx context.Context, c *chain.Client, from, to uint64, oldHead string) ([]feeEvent, map[uint64][]solana.Signature, string, error) {
-	floor, err := c.FirstAvailableBlock(ctx)
+	floor, err := feeRetryRPC(ctx, func() (uint64, error) {
+		return c.FirstAvailableBlock(ctx)
+	})
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -187,7 +221,10 @@ func feeRange(ctx context.Context, c *chain.Client, from, to uint64, oldHead str
 	seen := map[solana.Signature]bool{}
 	last := ^uint64(0)
 	for page := 0; ; page++ {
-		found, err := c.History(ctx, earnmax.Vault, feeHistoryPageSize, before, rpc.CommitmentFinalized, to)
+		limit := feeHistoryLimit(page)
+		found, err := feeRetryRPC(ctx, func() ([]chain.Signed, error) {
+			return c.History(ctx, earnmax.Vault, limit, before, rpc.CommitmentFinalized, to)
+		})
 		if err != nil {
 			return nil, nil, "", err
 		}
@@ -210,7 +247,7 @@ func feeRange(ctx context.Context, c *chain.Client, from, to uint64, oldHead str
 				rows = append(rows, x)
 			}
 		}
-		if matched || len(found) < feeHistoryPageSize || last < from {
+		if matched || len(found) < limit || last < from {
 			break
 		}
 		if page+1 >= feeHistoryMaxPages {
@@ -225,6 +262,10 @@ func feeRange(ctx context.Context, c *chain.Client, from, to uint64, oldHead str
 	if err != nil {
 		return nil, nil, "", err
 	}
+	slotCounts := make(map[uint64]int, len(rows))
+	for _, r := range rows {
+		slotCounts[r.Slot]++
+	}
 	blocks := map[uint64][]solana.Signature{}
 	blockTimes := map[uint64]time.Time{}
 	var events []feeEvent
@@ -235,10 +276,21 @@ func feeRange(ctx context.Context, c *chain.Client, from, to uint64, oldHead str
 		for i, v := range batch {
 			sigs[i] = v.Signature
 		}
-		executions, err := c.Executions(ctx, sigs, rpc.CommitmentFinalized)
+		executions, err := feeRetryRPC(ctx, func() ([]*chain.Execution, error) {
+			return c.Executions(ctx, sigs, rpc.CommitmentFinalized)
+		})
 		if err != nil {
 			return nil, nil, "", err
 		}
+		type decodedItem struct {
+			v          chain.Signed
+			e          *chain.Execution
+			ev         feeEvent
+			needsBlock bool
+		}
+		var decoded []decodedItem
+		var missingSlots []uint64
+		queuedSlots := map[uint64]bool{}
 		for i, v := range batch {
 			e := executions[i]
 			if e == nil || e.Transaction == nil || e.Err != nil || e.Slot != v.Slot || e.BlockTime == nil || len(e.Transaction.Signatures) == 0 || e.Transaction.Signatures[0] != v.Signature || !slices.Contains(e.Keys, earnmax.Vault) {
@@ -247,26 +299,39 @@ func feeRange(ctx context.Context, c *chain.Client, from, to uint64, oldHead str
 			if !e.Transaction.Message.IsWritableStatic(earnmax.Vault) && !slices.Contains(e.LoadedWritable, earnmax.Vault) {
 				continue
 			}
-			if _, ok := blocks[v.Slot]; !ok {
-				block, blockTime, err := c.FinalizedBlockSignatures(ctx, v.Slot)
-				if err != nil {
-					return nil, nil, "", err
-				}
-				blocks[v.Slot] = block
-				blockTimes[v.Slot] = blockTime
-			}
-			idx := slices.Index(blocks[v.Slot], v.Signature)
-			if idx < 0 || !e.BlockTime.Equal(blockTimes[v.Slot]) {
-				return nil, nil, "", errors.New("transaction absent from finalized block")
-			}
-			p := FeePoint{Signature: v.Signature.String(), Slot: v.Slot, Index: idx, At: *e.BlockTime}
+			p := FeePoint{Signature: v.Signature.String(), Slot: v.Slot, At: *e.BlockTime}
 			ev, err := decodeFeeEvent(*e, p, treasury)
 			if err != nil {
-				return nil, nil, "", fmt.Errorf("slot %d tx %d: %w", v.Slot, idx, err)
+				return nil, nil, "", fmt.Errorf("slot %d sig %s: %w", v.Slot, v.Signature, err)
 			}
-			if ev.kind != "unrelated" {
-				events = append(events, ev)
+			if ev.kind == "unrelated" {
+				continue
 			}
+			// Always fetch finalized block signatures for fee assessments, non-strategy
+			// capital/harvest events, and any slot containing multiple vault transactions.
+			// Single-tx zero-fee strategy reports carry no state change and no intra-slot
+			// ordering ambiguity, avoiding thousands of redundant getBlock calls on catch-up.
+			needsBlock := ev.fee > 0 || ev.kind != "strategy" || slotCounts[v.Slot] > 1
+			if needsBlock {
+				if _, ok := blocks[v.Slot]; !ok && !queuedSlots[v.Slot] {
+					queuedSlots[v.Slot] = true
+					missingSlots = append(missingSlots, v.Slot)
+				}
+			}
+			decoded = append(decoded, decodedItem{v: v, e: e, ev: ev, needsBlock: needsBlock})
+		}
+		if err := fetchFinalizedBlocks(ctx, c, missingSlots, blocks, blockTimes); err != nil {
+			return nil, nil, "", err
+		}
+		for _, item := range decoded {
+			if item.needsBlock {
+				idx := slices.Index(blocks[item.v.Slot], item.v.Signature)
+				if idx < 0 || !item.e.BlockTime.Equal(blockTimes[item.v.Slot]) {
+					return nil, nil, "", errors.New("transaction absent from finalized block")
+				}
+				item.ev.Index = idx
+			}
+			events = append(events, item.ev)
 		}
 	}
 	sort.Slice(events, func(i, j int) bool {
@@ -276,4 +341,71 @@ func feeRange(ctx context.Context, c *chain.Client, from, to uint64, oldHead str
 		return events[i].Slot < events[j].Slot
 	})
 	return events, blocks, newHead, nil
+}
+
+type finalizedBlock struct {
+	sigs []solana.Signature
+	at   time.Time
+}
+
+func fetchFinalizedBlock(ctx context.Context, c *chain.Client, slot uint64) (finalizedBlock, error) {
+	return feeRetryRPC(ctx, func() (finalizedBlock, error) {
+		sigs, at, err := c.FinalizedBlockSignatures(ctx, slot)
+		return finalizedBlock{sigs: sigs, at: at}, err
+	})
+}
+
+func fetchFinalizedBlocks(ctx context.Context, c *chain.Client, slots []uint64, blocks map[uint64][]solana.Signature, blockTimes map[uint64]time.Time) error {
+	if len(slots) == 0 {
+		return nil
+	}
+	if len(slots) == 1 {
+		b, err := fetchFinalizedBlock(ctx, c, slots[0])
+		if err != nil {
+			return err
+		}
+		blocks[slots[0]] = b.sigs
+		blockTimes[slots[0]] = b.at
+		return nil
+	}
+	type blockResult struct {
+		slot uint64
+		sigs []solana.Signature
+		at   time.Time
+	}
+	results := make([]blockResult, len(slots))
+	fetchCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var errOnce sync.Once
+	var firstErr error
+	sem := make(chan struct{}, feeBlockFetchConcurrency)
+	var wg sync.WaitGroup
+	for i, slot := range slots {
+		wg.Add(1)
+		go func(i int, slot uint64) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-fetchCtx.Done():
+				return
+			}
+			b, err := fetchFinalizedBlock(fetchCtx, c, slot)
+			if err != nil {
+				errOnce.Do(func() { firstErr = err })
+				cancel()
+				return
+			}
+			results[i] = blockResult{slot: slot, sigs: b.sigs, at: b.at}
+		}(i, slot)
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return firstErr
+	}
+	for _, r := range results {
+		blocks[r.slot] = r.sigs
+		blockTimes[r.slot] = r.at
+	}
+	return nil
 }
