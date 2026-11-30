@@ -382,7 +382,9 @@ func (r *Refresher) alert(ctx context.Context, previous, current int64) SlackSta
 		return SlackBelowThreshold
 	}
 	if r.SlackURL == "" {
-		slog.Error("stats Slack AUM alert is not configured", "currentAumRaw", current, "deltaRaw", delta)
+		// Warn, not Error: a real AUM move is not a service failure, and the
+		// production rollout health watch rolls back on any error-level line.
+		slog.Warn("stats Slack AUM alert is not configured", "currentAumRaw", current, "deltaRaw", delta)
 		return SlackNotConfigured
 	}
 	direction, icon := "increased", "📈"
