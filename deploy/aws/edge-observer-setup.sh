@@ -1,11 +1,19 @@
 #!/usr/bin/env bash
-# Prepares an Ubuntu 24.04 x86_64 AWS box as a credential-free read-only edge observer
+# Prepares an Ubuntu 24.04 x86_64 AWS box as a credential-free edge host
 # (xstock-edge-fra / xstock-edge-tyo): sysctl latency tuning, Amazon Time Sync chrony,
-# and a cross-region WireGuard template avoiding AWS default VPC 172.31.0.0/16 overlap.
+# cross-region WireGuard 10.99.0.0/24 mesh template (avoiding AWS default VPC 172.31.0.0/16 overlap),
+# and stateless edgefwd listener setup (10.99.0.x:9440, left disabled and stopped).
 #
 # Run on the host as root:
 #   ssh <box> 'sudo bash -s' < deploy/aws/edge-observer-setup.sh
-# Idempotent. Installs no wallet keys, trading secrets, or trading units.
+#
+# Tokyo (xstock-edge-tyo) restricted lrelay SSH note:
+#   When using Tokyo as an SSH port-forward relay, create a dedicated nologin user `lrelay`:
+#     useradd --create-home --home-dir /home/lrelay --shell /usr/sbin/nologin lrelay
+#   and restrict /home/lrelay/.ssh/authorized_keys (mode 0600, owned by lrelay:lrelay) to:
+#     restrict,port-forwarding,permitopen="<TARGET_HOST>:<TARGET_PORT>" ssh-ed25519 <RELAY_PUBLIC_KEY>
+#
+# Idempotent. Installs no wallet/signing keys, trading secrets, or real auth tokens.
 set -euo pipefail
 
 changes=0
@@ -30,9 +38,10 @@ put() { # put <mode> <path>: file from stdin, written only when different
 }
 
 packages_step() {
-  local missing=() pkg
+  local missing=() pkg status
   for pkg in chrony wireguard-tools ethtool curl jq; do
-    if ! dpkg-query -W -f '${Status}' "$pkg" 2>/dev/null | grep -q '^install ok installed$'; then
+    status=$(dpkg-query -W -f '${Status}' "$pkg" 2>/dev/null || true)
+    if [[ $status != 'install ok installed' ]]; then
       missing+=("$pkg")
     fi
   done
@@ -90,18 +99,20 @@ wireguard_template_step() {
   # All AWS default VPCs (us-east-1, eu-central-1, ap-northeast-1) use 172.31.0.0/16.
   # Never assign or route 172.31.0.0/16 over WireGuard; use dedicated 10.99.0.0/24 /32s.
   put 0600 /etc/wireguard/xstock-edge.conf.template <<'EOF'
-# Cross-region WireGuard mesh template for read-only telemetry / clock comparison.
+# Cross-region WireGuard mesh template (interface: xstock-edge).
 # IMPORTANT: AWS default VPCs in every region overlap on 172.31.0.0/16.
 # Keep WireGuard strictly on 10.99.0.0/24 with /32 AllowedIPs per peer — NEVER route 172.31.0.0/16.
 #
-# Suggested overlay addressing:
-#   10.99.0.1/24  xstock-live      (us-east-1)
-#   10.99.0.2/24  xstock-edge-fra  (eu-central-1)
-#   10.99.0.3/24  xstock-edge-tyo  (ap-northeast-1)
+# Overlay peer layout:
+#   10.99.0.1/24  xstock-live      (us-east-1, Virginia)
+#   10.99.0.2/24  xstock-edge-fra  (eu-central-1, Frankfurt)
+#   10.99.0.3/24  xstock-edge-tyo  (ap-northeast-1, Tokyo)
 #
 # Generate keypair directly on the host (never commit keys):
-#   wg genkey | tee /etc/wireguard/edge.key | wg pubkey > /etc/wireguard/edge.pub
-# Open UDP 51820 only to peer EIPs via INGRESS=("udp:51820:<PEER_EIP>/32") in boxes/<box>.conf.
+#   umask 077 && wg genkey | tee /etc/wireguard/edge.key | wg pubkey > /etc/wireguard/edge.pub
+# Open UDP 51820 strictly to peer EIPs via INGRESS=("udp:51820:<PEER_EIP>/32" ...) in boxes/<box>.conf (never 0.0.0.0/0).
+# Copy to /etc/wireguard/xstock-edge.conf (mode 0600) with host key + peer EIPs, then:
+#   systemctl enable --now wg-quick@xstock-edge
 
 [Interface]
 Address = 10.99.0.<HOST_OCTET>/24
@@ -110,12 +121,99 @@ MTU = 1420
 PrivateKey = <LOCAL_PRIVATE_KEY_GENERATED_ON_HOST>
 
 [Peer]
-# Example peer (e.g., xstock-live or sibling edge observer)
-PublicKey = <PEER_PUBLIC_KEY>
-Endpoint = <PEER_PUBLIC_EIP>:51820
-AllowedIPs = 10.99.0.<PEER_OCTET>/32
+# Virginia hub (xstock-live)
+PublicKey = <XSTOCK_LIVE_PUBLIC_KEY>
+Endpoint = <XSTOCK_LIVE_PUBLIC_EIP>:51820
+AllowedIPs = 10.99.0.1/32
+PersistentKeepalive = 25
+
+[Peer]
+# Sibling edge host (xstock-edge-tyo on FRA, or xstock-edge-fra on TYO)
+PublicKey = <SIBLING_EDGE_PUBLIC_KEY>
+Endpoint = <SIBLING_EDGE_PUBLIC_EIP>:51820
+AllowedIPs = 10.99.0.<SIBLING_OCTET>/32
 PersistentKeepalive = 25
 EOF
+}
+
+edgefwd_step() {
+  install -d -m 0750 /etc/xstock-edge
+  # Zero private/signing keys on edge hosts. Listener binds strictly to 10.99.0.x:9440 over WireGuard.
+  put 0600 /etc/xstock-edge/edgefwd.env.template <<'EOF'
+# Copy to /etc/xstock-edge/edgefwd.env (mode 0600, root-owned) before starting xstock-edgefwd.service.
+# Security invariant: ZERO wallet or signing private keys live on edge hosts.
+# Never expose 9440/tcp in AWS Security Groups; bind strictly to the WireGuard overlay IP:
+#   xstock-edge-fra: XSTOCK_EDGEFWD_LISTEN=10.99.0.2:9440  XSTOCK_EDGEFWD_REGION=fra
+#   xstock-edge-tyo: XSTOCK_EDGEFWD_LISTEN=10.99.0.3:9440  XSTOCK_EDGEFWD_REGION=tyo
+XSTOCK_EDGEFWD_TOKEN=<GENERATE_SHARED_BEARER_TOKEN_OUT_OF_BAND>
+XSTOCK_EDGEFWD_LISTEN=10.99.0.<HOST_OCTET>:9440
+XSTOCK_EDGEFWD_REGION=<fra|tyo>
+EOF
+
+  local before=$changes
+  put 0644 /etc/systemd/system/xstock-edgefwd.service <<'EOF'
+# Stateless regional signed-blob forwarder for xstock-edge-fra (10.99.0.2:9440)
+# and xstock-edge-tyo (10.99.0.3:9440) over WireGuard (wg-quick@xstock-edge).
+#
+# Security invariant: ZERO signing/wallet private keys live on edge hosts.
+# Left disabled and stopped by edge-observer-setup.sh; enable only after provisioning
+# /opt/xstock-edge/edgefwd, /etc/wireguard/xstock-edge.conf, and /etc/xstock-edge/edgefwd.env.
+[Unit]
+Description=xstock-edgefwd: stateless regional signed-blob forwarder (zero signing keys)
+Wants=network-online.target wg-quick@xstock-edge.service
+After=network-online.target wg-quick@xstock-edge.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+Environment=XSTOCK_EDGEFWD_LISTEN=127.0.0.1:9440
+Environment=XSTOCK_EDGEFWD_REGION=fra
+EnvironmentFile=/etc/xstock-edge/edgefwd.env
+ExecStart=/opt/xstock-edge/edgefwd -listen ${XSTOCK_EDGEFWD_LISTEN} -region ${XSTOCK_EDGEFWD_REGION}
+Restart=always
+RestartSec=2s
+TimeoutStopSec=10s
+
+DynamicUser=yes
+User=xstock-edgefwd
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=xstock-edgefwd
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  if ((changes > before)); then
+    systemctl daemon-reload
+    change "systemd daemon-reload"
+  fi
 }
 
 dirs_step() {
@@ -132,6 +230,7 @@ packages_step
 sysctl_step
 chrony_step
 wireguard_template_step
+edgefwd_step
 dirs_step
 
 echo "edge-observer-setup: $changes change(s)"
