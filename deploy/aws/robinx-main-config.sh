@@ -12,7 +12,7 @@
 # Env: BUILD (a tree holding bin/robinx-linux and bin/wallet-indexer built for arm64 at RELEASE_SHA, see below),
 # WEN (a wen checkout, for the commit's alerts.yml and deploy/systemd/robinx-slot and sudoers-robinx; default
 # ~/loyal/wen), RELEASE_SHA (default: what robinx-prod's /opt/robinx/current says, which preflight checks),
-# OLD, MNEMONIC_OLD, NEW (ssh destinations; default root@5.161.126.23, root@5.78.147.233, robinx-main).
+# OLD, MNEMONIC_OLD, NEW (ssh destinations; default root@5.161.126.23, empty (S1 retired loyal-agent-memory), robinx-main).
 # Build: git archive RELEASE_SHA into an empty dir, `bun install --frozen-lockfile`, then there
 # ROBINX_GOARCH=arm64 ROBINX_RELEASE=<sha> sh deploy/build-release.sh and
 # (cd server && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o ../bin/wallet-indexer ./cmd/wallet-indexer).
@@ -20,7 +20,7 @@ set -euo pipefail
 
 DIR=$(cd "$(dirname "$0")" && pwd)
 OLD=${OLD:-root@5.161.126.23}
-MNEMONIC_OLD=${MNEMONIC_OLD:-root@5.78.147.233}
+MNEMONIC_OLD=${MNEMONIC_OLD:-}
 NEW=${NEW:-robinx-main}
 WEN=${WEN:-$HOME/loyal/wen}
 BUILD=${BUILD:-}
@@ -96,8 +96,11 @@ preflight() {
 addrs() {
   # shellcheck disable=SC2016 # expanded on robinx-main
   new_ip=$(new 't=$(curl -fsS -m 5 -X PUT -H "X-aws-ec2-metadata-token-ttl-seconds: 60" http://169.254.169.254/latest/api/token) && curl -fsS -m 5 -H "X-aws-ec2-metadata-token: $t" http://169.254.169.254/latest/meta-data/public-ipv4')
-  mnem_ip=$(mnem "grep -o 'quic_addr *= *\"[0-9.]*:' /etc/mnemonic/server.toml" | grep -o '[0-9.]*[0-9]')
-  [[ $new_ip =~ ^[0-9.]+$ && $mnem_ip =~ ^[0-9.]+$ ]] || die "public addresses not found (new '$new_ip', mnemonic '$mnem_ip')"
+  [[ $new_ip =~ ^[0-9.]+$ ]] || die "public address not found (new '$new_ip')"
+  if [[ -n $MNEMONIC_OLD ]]; then
+    mnem_ip=$(mnem "grep -o 'quic_addr *= *\"[0-9.]*:' /etc/mnemonic/server.toml" | grep -o '[0-9.]*[0-9]')
+    [[ $mnem_ip =~ ^[0-9.]+$ ]] || die "public address not found (mnemonic '$mnem_ip')"
+  fi
 }
 
 # The host side of everything that is not a copy: packages, pinned tools, accounts. Prints "changed:" lines.
@@ -292,10 +295,10 @@ stage() {
   prepare
   stage_local
   stage_robinx
-  stage_mnemonic
+  [[ -z $MNEMONIC_OLD ]] || stage_mnemonic
   ((reload == 0)) || new "sudo systemctl daemon-reload"
-  [[ -z $(new "systemctl list-unit-files 'robinx*' 'mnemonic*' 'cloudflared*' 'prometheus*' 'alertmanager*' 'node_exporter*' 'postgres_exporter*' --state=enabled --no-legend") ]] ||
-    die "a robinx, mnemonic or monitoring unit is enabled on $NEW"
+  [[ -z $(new "systemctl list-unit-files 'robinx*' 'cloudflared.service' 'prometheus*' 'alertmanager*' 'node_exporter*' 'postgres_exporter*' --state=enabled --no-legend") ]] ||
+    die "a robinx or monitoring unit is enabled on $NEW"
   echo "$NEW: $total change(s)"
 }
 
@@ -321,18 +324,25 @@ host_diffs() { # host_diffs <dir>: host-diff.sh after staging, robinx-prod and t
   export HOST_DIFF_UNITS='^(robinx|mnemonic|cloudflared|prometheus|alertmanager|node_exporter|postgres_exporter|postgresql|pg-forward|captune|lockwatch)'
   export HOST_DIFF_TREES="/etc/robinx /etc/robinx-postgres /etc/robinx-parsers /etc/credstore.encrypted /etc/cloudflared /etc/prometheus /etc/alertmanager /etc/postgres_exporter /etc/mnemonic /etc/sudoers.d/robinx /etc/postgresql /etc/pgbackrest.conf /usr/local/bin /usr/local/libexec /opt/robinx/current /opt/robinx/slots /opt/robinx/deploy /opt/robinx/deploy.lock /opt/robinx/releases/robinx-$sha /opt/prometheus /opt/alertmanager /opt/node_exporter /opt/postgres_exporter /home/deploy/.ssh"
   HOST_DIFF_SSH_OPTS=-oBatchMode=yes "$DIR/host-diff.sh" "$OLD" "$NEW" >"$p/host-diff-after-robinx-prod.txt" || true
-  HOST_DIFF_PKGS='^cloudflared$' HOST_DIFF_UNITS='^(mnemonic|cloudflared)' HOST_DIFF_TREES='/etc/mnemonic /etc/cloudflared' \
-    HOST_DIFF_SSH_OPTS=-oBatchMode=yes "$DIR/host-diff.sh" "$MNEMONIC_OLD" "$NEW" >"$p/host-diff-after-mnemonic.txt" || true
-  { echo "# class, owning unit, count; rules in boxes/robinx-main.host-diff.tsv"
-    classify "$DIR/boxes/robinx-main.host-diff.tsv" "$p/host-diff-after-robinx-prod.txt" "$p/host-diff-after-mnemonic.txt"; } >"$p/classification.txt"
+  if [[ -n $MNEMONIC_OLD ]]; then
+    HOST_DIFF_PKGS='^cloudflared$' HOST_DIFF_UNITS='^(mnemonic|cloudflared)' HOST_DIFF_TREES='/etc/mnemonic /etc/cloudflared' \
+      HOST_DIFF_SSH_OPTS=-oBatchMode=yes "$DIR/host-diff.sh" "$MNEMONIC_OLD" "$NEW" >"$p/host-diff-after-mnemonic.txt" || true
+    { echo "# class, owning unit, count; rules in boxes/robinx-main.host-diff.tsv"
+      classify "$DIR/boxes/robinx-main.host-diff.tsv" "$p/host-diff-after-robinx-prod.txt" "$p/host-diff-after-mnemonic.txt"; } >"$p/classification.txt"
+  else
+    { echo "# class, owning unit, count; rules in boxes/robinx-main.host-diff.tsv"
+      classify "$DIR/boxes/robinx-main.host-diff.tsv" "$p/host-diff-after-robinx-prod.txt"; } >"$p/classification.txt"
+  fi
 }
 
 secrets() { # secrets <dir>: secret names and sha256s, old against new, into <dir>/secrets-{old,new}.txt and secrets.txt
   local p=$1 a b
   old "$(py) sums $(j64 <<<"$SUMS_ROBINX")" >"$p/secrets-old.txt"
   new "sudo $(py) sums $(j64 <<<"$SUMS_ROBINX")" >"$p/secrets-new.txt" || true
-  mnem "$(py) sums $(j64 <<<"$SUMS_MNEMONIC")" >>"$p/secrets-old.txt"
-  new "sudo $(py) sums $(j64 <<<"$SUMS_MNEMONIC")" >>"$p/secrets-new.txt" || true
+  if [[ -n $MNEMONIC_OLD ]]; then
+    mnem "$(py) sums $(j64 <<<"$SUMS_MNEMONIC")" >>"$p/secrets-old.txt"
+    new "sudo $(py) sums $(j64 <<<"$SUMS_MNEMONIC")" >>"$p/secrets-new.txt" || true
+  fi
   a=$(wc -l <"$p/secrets-old.txt" | tr -d ' ')
   # shellcheck disable=SC2126 # a count of zero must not fail the pipeline
   b=$(comm -12 <(LC_ALL=C sort "$p/secrets-old.txt") <(LC_ALL=C sort "$p/secrets-new.txt") | grep -v -E ' (MISSING|UNDECRYPTABLE)$' | wc -l | tr -d ' ')
@@ -432,7 +442,7 @@ check() {
   rel=/opt/robinx/releases/robinx-$RELEASE_SHA
   want=$({ python3 -I -c "$(cat "$DIR/box-copy.py")" local "$(local_spec /dev/null | j64)" | manifest '{}'
     old "$(py) send $(robinx_spec | j64)" | manifest "$ROBINX_PARAMS"
-    mnem "$(py) send $(mnemonic_spec | j64)" | manifest "$(mnemonic_params)"; } | LC_ALL=C sort -u)
+    [[ -z $MNEMONIC_OLD ]] || mnem "$(py) send $(mnemonic_spec | j64)" | manifest "$(mnemonic_params)"; } | LC_ALL=C sort -u)
   got=$(awk '{ print $1, $NF }' <<<"$want" | new "sudo python3 -I -c \"\$(echo $(b64 <<<"$STATE") | base64 -d)\"" | LC_ALL=C sort -u)
   t=$(mktemp -d)
   { comm -23 <(echo "$want") <(echo "$got") | awk '{ print "differs: " $1 " " $NF }'
