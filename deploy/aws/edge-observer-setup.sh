@@ -10,8 +10,12 @@
 # Tokyo (xstock-edge-tyo) restricted lrelay SSH note:
 #   When using Tokyo as an SSH port-forward relay, create a dedicated nologin user `lrelay`:
 #     useradd --create-home --home-dir /home/lrelay --shell /usr/sbin/nologin lrelay
-#   and restrict /home/lrelay/.ssh/authorized_keys (mode 0600, owned by lrelay:lrelay) to:
-#     restrict,port-forwarding,permitopen="<TARGET_HOST>:<TARGET_PORT>" ssh-ed25519 <RELAY_PUBLIC_KEY>
+#   restrict /home/lrelay/.ssh/authorized_keys (mode 0600, owned by lrelay:lrelay) to:
+#     restrict,port-forwarding,permitopen="<TARGET_HOST>:<TARGET_PORT>",permitlisten="none" ssh-ed25519 <RELAY_PUBLIC_KEY>
+#   and add an sshd_config `Match User lrelay` block with:
+#     AllowTcpForwarding local
+#     AllowStreamLocalForwarding no
+#     GatewayPorts no
 #
 # Idempotent. Installs no wallet/signing keys, trading secrets, or real auth tokens.
 set -euo pipefail
@@ -25,7 +29,7 @@ export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
 
 put() { # put <mode> <path>: file from stdin, written only when different
   local mode=$1 path=$2 tmp
-  install -d -m 0755 "$(dirname "$path")"
+  [[ -d $(dirname "$path") ]] || install -d -m 0755 "$(dirname "$path")"
   tmp=$(mktemp "$path.XXXXXX")
   cat >"$tmp"
   chmod "$mode" "$tmp"
