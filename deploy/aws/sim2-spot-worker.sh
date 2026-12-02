@@ -93,7 +93,7 @@ while [ $# -gt 0 ]; do
 	esac
 done
 
-if ! printf '%s' "$TTL_MINUTES" | grep -Eq '^[0-9]+$' || [ "$TTL_MINUTES" -lt 1 ]; then
+if ! grep -Eq '^[0-9]+$' <<<"$TTL_MINUTES" || [ "$TTL_MINUTES" -lt 1 ]; then
 	echo "sim2-spot-worker: invalid TTL_MINUTES '$TTL_MINUTES': want positive integer" >&2
 	exit 2
 fi

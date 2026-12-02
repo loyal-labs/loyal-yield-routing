@@ -44,11 +44,11 @@ chmod +x "$STUB_BIN/poweroff"
 # 1. --dry-run test (zero AWS/shutdown calls, prints planned receipt)
 DRY_OUT=$(SIM2_RUN_ID="dry-run-1" SIM2_ATTEMPT_ID="att-1" SIM2_S3_PREFIX="s3://test-bucket/bursts" \
 	bash "$WORKER" --dry-run)
-printf '%s\n' "$DRY_OUT" | grep -q "DRY_RUN=true"
-printf '%s\n' "$DRY_OUT" | grep -q '"run_id":"dry-run-1"'
-printf '%s\n' "$DRY_OUT" | grep -q '"attempt_id":"att-1"'
-printf '%s\n' "$DRY_OUT" | grep -q '"instance_id":"i-dryrun"'
-printf '%s\n' "$DRY_OUT" | grep -q '"finished_at_utc":'
+grep -q "DRY_RUN=true" <<<"$DRY_OUT"
+grep -q '"run_id":"dry-run-1"' <<<"$DRY_OUT"
+grep -q '"attempt_id":"att-1"' <<<"$DRY_OUT"
+grep -q '"instance_id":"i-dryrun"' <<<"$DRY_OUT"
+grep -q '"finished_at_utc":' <<<"$DRY_OUT"
 
 # 2. Stubbed success run: uploads receipt.json & burst.log, invokes shutdown -h now, cleans temp dir
 SHUTDOWN_LOG="$TMP_ROOT/shutdown.log"
