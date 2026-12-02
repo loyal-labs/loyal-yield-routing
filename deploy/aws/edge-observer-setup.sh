@@ -11,7 +11,7 @@
 #   When using Tokyo as an SSH port-forward relay, create a dedicated nologin user `lrelay`:
 #     useradd --create-home --home-dir /home/lrelay --shell /usr/sbin/nologin lrelay
 #   restrict /home/lrelay/.ssh/authorized_keys (mode 0600, owned by lrelay:lrelay) to:
-#     restrict,port-forwarding,permitopen="<TARGET_HOST>:<TARGET_PORT>",permitlisten="none" ssh-ed25519 <RELAY_PUBLIC_KEY>
+#     restrict,port-forwarding,permitopen="<TARGET_HOST>:<TARGET_PORT>" ssh-ed25519 <RELAY_PUBLIC_KEY>
 #   and add an sshd_config `Match User lrelay` block with:
 #     AllowTcpForwarding local
 #     AllowStreamLocalForwarding no
