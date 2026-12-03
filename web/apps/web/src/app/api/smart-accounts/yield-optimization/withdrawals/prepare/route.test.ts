@@ -157,12 +157,9 @@ mock.module("@/lib/yield-optimization/earn-rpc-holdings.client", () => ({
   },
 }));
 
-mock.module(
-  "@/lib/yield-optimization/earn-state-serializers.server",
-  () => ({
-    serializeRoutePolicyState: () => ({ vaultIndex: 1 }),
-  })
-);
+mock.module("@/lib/yield-optimization/earn-state-serializers.server", () => ({
+  serializeRoutePolicyState: () => ({ vaultIndex: 1 }),
+}));
 
 mock.module(
   "@/lib/yield-optimization/earn-withdraw-prepare-contracts.shared",
@@ -550,6 +547,60 @@ describe("Earn withdrawal prepare route", () => {
     const response = await POST(
       createRequest({
         amountRaw: "599000",
+        sourceId: `reserve:${activePosition.currentReserve}`,
+      })
+    );
+    const payload = await response.json();
+
+    expect(response.status).toBe(500);
+    expect(payload.error.code).toBe("prepare_failed");
+  });
+
+  test("returns 409 earn_withdraw_insufficient_liquidity on Kamino InsufficientLiquidity", async () => {
+    const { POST } = await import("./route");
+    prepareError = new Error(
+      'Earn full withdraw prefix simulation failed: {"InstructionError":[2,{"Custom":6008}]}\nProgram log: Withdraw liquidity amount 510000000 cannot exceed the freely available amount 1\nProgram log: AnchorError thrown in programs/klend/src/state/reserve.rs:1025. Error Code: InsufficientLiquidity. Error Number: 6008. Error Message: Insufficient liquidity available.'
+    );
+
+    const response = await POST(
+      createRequest({
+        amountRaw: "510000",
+        sourceId: `reserve:${activePosition.currentReserve}`,
+      })
+    );
+    const payload = await response.json();
+
+    expect(response.status).toBe(409);
+    expect(payload.error.code).toBe("earn_withdraw_insufficient_liquidity");
+  });
+
+  test("returns 409 earn_withdraw_insufficient_liquidity on KLend custom 0x1778", async () => {
+    const { POST } = await import("./route");
+    prepareError = new Error(
+      'Earn full withdraw prefix simulation failed: {"InstructionError":[2,{"Custom":6008}]}\nProgram KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD failed: custom program error: 0x1778'
+    );
+
+    const response = await POST(
+      createRequest({
+        amountRaw: "510000",
+        sourceId: `reserve:${activePosition.currentReserve}`,
+      })
+    );
+    const payload = await response.json();
+
+    expect(response.status).toBe(409);
+    expect(payload.error.code).toBe("earn_withdraw_insufficient_liquidity");
+  });
+
+  test("does not classify Squads 0x1778 as Kamino InsufficientLiquidity", async () => {
+    const { POST } = await import("./route");
+    prepareError = new Error(
+      'Simulation failed: {"InstructionError":[2,{"Custom":6008}]}\nProgram SMRTzfY6DfH5ik3TKiyLFfXexV8uSG3d2UksSCYdunG failed: custom program error: 0x1778'
+    );
+
+    const response = await POST(
+      createRequest({
+        amountRaw: "510000",
         sourceId: `reserve:${activePosition.currentReserve}`,
       })
     );

@@ -103,6 +103,23 @@ export function normalizeEarnWithdrawPreparationError(
     );
   }
 
+  if (
+    /\bInsufficientLiquidity\b/i.test(errorText) ||
+    /Insufficient liquidity available/i.test(errorText) ||
+    /Withdraw liquidity amount [0-9]+ cannot exceed the freely available amount [0-9]+/i.test(
+      errorText
+    ) ||
+    /KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD failed: custom program error:\s*0x1778\b/i.test(
+      errorText
+    )
+  ) {
+    return new EarnWithdrawResolveError(
+      409,
+      "earn_withdraw_insufficient_liquidity",
+      "This Kamino market doesn't have enough available liquidity for this withdrawal right now. Try a smaller amount or wait for borrowers to repay."
+    );
+  }
+
   return null;
 }
 
