@@ -95,7 +95,13 @@ type laneExitCosts struct {
 
 type exitCosts map[string]laneExitCosts
 
-const exitQuoteOutlierRatio = 3
+const (
+	exitQuoteOutlierRatio = 3
+	// Require at least +25 bps above the historical sale before flagging an
+	// outlier so ordinary DEX spread drift above a low-bps sale does not raise
+	// ERROR diagnostics or consume background comparison quotes.
+	exitQuoteOutlierMinDeltaBPS microBPS = 25_000_000
+)
 
 const (
 	// Re-query Jupiter peers on >= 10 bps jumps so split-brain routing nodes
@@ -154,7 +160,7 @@ func unpricedExitLane(err error) (string, bool) {
 }
 
 func (c ExitCost) outlier(realized *ExitCost) bool {
-	return realized != nil && realized.BPS > 1 && c.BPS > exitQuoteOutlierRatio*realized.BPS
+	return realized != nil && realized.BPS > 1 && c.BPS > exitQuoteOutlierRatio*realized.BPS && c.BPS-realized.BPS >= exitQuoteOutlierMinDeltaBPS
 }
 
 func (e exitCosts) quoteDue(b heldExitBasis, lastAttempt, now time.Time) bool {

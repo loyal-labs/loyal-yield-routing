@@ -14,9 +14,9 @@ import (
 )
 
 func TestHeldExitQuoteComparesHistoricalLotWithoutChangingNAV(t *testing.T) {
-	// November 19 AUTO/wYLDS: 3,520.838807 held, 1,632.010167 sold at 2.503902 bps.
+	// Material spread jump (> 3x and >= +25 bps) against a historical realized sale.
 	const fullRaw, historicalRaw = 3_520_838_807, 1_632_010_167
-	const fullBPS, historicalBPS = 7_896_418, 2_503_902
+	const fullBPS, historicalBPS = 35_000_000, 7_196_555
 	const slot = 77
 	m, accounts := multiLaneFixture(t, func(accounts *[]ConfirmedAccount) {
 		r := fundLane(t, accounts, autoAUTOWYLDSLane, 0, 0)
@@ -42,17 +42,18 @@ func TestHeldExitQuoteComparesHistoricalLotWithoutChangingNAV(t *testing.T) {
 		wantCalls           int
 	}{
 		{"historical sale to wYLDS", historicalRaw, historicalBPS, 0, "debt proceeds", "backyard_exit_quote_different_pair", "WARN", 1},
-		{"costlier recent debt sale with earlier USDC receipt", historicalRaw, 9_000_000, 7_805_225, "earlier cash", "backyard_exit_quote_outlier", "ERROR", 2},
-		{"lookup failure with immaterial ratio", historicalRaw, 9_000_000, 0, "lookup failed", "", "", 1},
+		{"costlier recent debt sale with earlier USDC receipt", historicalRaw, 15_000_000, 32_500_000, "earlier cash", "backyard_exit_quote_outlier", "ERROR", 2},
+		{"lookup failure with immaterial ratio", historicalRaw, 15_000_000, 0, "lookup failed", "", "", 1},
 		{"lookup failure with breached ratio", historicalRaw, historicalBPS, 0, "lookup failed", "backyard_exit_quote_comparison_unavailable", "ERROR", 1},
 		{"historical proceeds unknown", historicalRaw, historicalBPS, 0, "unknown proceeds", "backyard_exit_quote_comparison_unavailable", "ERROR", 1},
-		{"USDC sale with both current quotes above 3x", historicalRaw, historicalBPS, 7_805_225, "", "backyard_exit_quote_outlier", "ERROR", 2},
-		{"only full holding above 3x", historicalRaw, historicalBPS, 7_511_706, "", "backyard_exit_quote_size_difference", "INFO", 2},
+		{"USDC sale with both current quotes above outlier floor", historicalRaw, historicalBPS, 32_196_555, "", "backyard_exit_quote_outlier", "ERROR", 2},
+		{"only full holding above outlier floor", historicalRaw, historicalBPS, 32_196_554, "", "backyard_exit_quote_size_difference", "INFO", 2},
 		{"equal lot", fullRaw, historicalBPS, fullBPS, "", "backyard_exit_quote_outlier", "ERROR", 1},
-		{"nearly equal lot above 3x", fullRaw - 1, historicalBPS, 7_511_707, "", "backyard_exit_quote_outlier", "ERROR", 2},
+		{"nearly equal lot above outlier floor", fullRaw - 1, historicalBPS, 32_196_555, "", "backyard_exit_quote_outlier", "ERROR", 2},
 		{"comparison deferred", historicalRaw, historicalBPS, 0, "budget", "backyard_exit_quote_comparison_unavailable", "ERROR", 2},
 		{"comparison covered wrong lot", historicalRaw, historicalBPS, 0, "wrong size", "backyard_exit_quote_comparison_unavailable", "ERROR", 2},
 		{"free historical exit", historicalRaw, 0, 0, "", "", "", 1},
+		{"ordinary sub-25bps widening above 3x", historicalRaw, 10_000_001, 0, "", "", "", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			now := time.Now().UTC()
