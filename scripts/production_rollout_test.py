@@ -249,6 +249,22 @@ class HealthTest(unittest.TestCase):
                 with patch.object(health, 'command', return_value=json.dumps(entry)):
                     self.assertEqual(bool(health.journal_failures(unit, 'cursor', stopping)), failed)
 
+    def test_retiring_backyard_exit_quote_diagnostic_errors_do_not_block_cutover(self):
+        for unit, invocation, stopping, event, failed in (
+            ('loyal-backyard.service', 'old', 'old', {'msg': 'backyard_exit_quote_comparison_unavailable', 'level': 'ERROR', 'code': 'exit_comparison_unknown_proceeds_mint'}, False),
+            ('loyal-earn-max.service', 'old', 'old', {'msg': 'backyard_exit_quote_outlier', 'level': 'ERROR'}, False),
+            ('loyal-earn-max.service', 'old', 'old', {'msg': 'backyard_exit_quote_comparison_unavailable', 'level': 'ERROR', 'code': 'timeout'}, False),
+            ('loyal-backyard.service', 'new', 'old', {'msg': 'backyard_exit_quote_comparison_unavailable', 'level': 'ERROR', 'code': 'exit_comparison_unknown_proceeds_mint'}, True),
+            ('loyal-earn-max.service', 'new', 'old', {'msg': 'backyard_exit_quote_outlier', 'level': 'ERROR'}, True),
+            ('loyal-backyard.service', 'old', None, {'msg': 'backyard_exit_quote_outlier', 'level': 'ERROR'}, True),
+            ('loyal-backyard.service', 'old', 'old', {'msg': 'backyard_operation_failed_after_send', 'level': 'ERROR'}, True),
+            ('loyal-retail.service', 'old', 'old', {'msg': 'backyard_exit_quote_outlier', 'level': 'ERROR'}, True),
+        ):
+            with self.subTest(unit=unit, invocation=invocation, stopping=stopping, event=event):
+                entry = {'_SYSTEMD_INVOCATION_ID': invocation, 'MESSAGE': json.dumps(event)}
+                with patch.object(health, 'command', return_value=json.dumps(entry)):
+                    self.assertEqual(bool(health.journal_failures(unit, 'cursor', stopping)), failed)
+
     def test_missing_and_nonfinite_metrics_cannot_satisfy_health(self):
         for raw in (b'not a metric', b'loyal_family_failed_total NaN'):
             response = unittest.mock.MagicMock()

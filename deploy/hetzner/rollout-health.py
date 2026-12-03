@@ -253,6 +253,16 @@ def journal_failures(unit, cursor, stopping_invocation=None):
                 and entry.get('_SYSTEMD_INVOCATION_ID') == stopping_invocation
                 and event.get('msg') == 'loyal-web metrics' and event.get('error') == 'context canceled'):
             continue
+        # Pre-bdf77132 backyard/earn-max releases emitted diagnostic exit-quote
+        # comparison errors during the few seconds before stop. Ignore only
+        # those exact events from the retiring invocation; any error from the
+        # newly deployed invocation still blocks the rollout.
+        if (unit in ('loyal-backyard.service', 'loyal-earn-max.service') and stopping_invocation
+                and entry.get('_SYSTEMD_INVOCATION_ID') == stopping_invocation
+                and (event.get('msg') == 'backyard_exit_quote_outlier'
+                     or (event.get('msg') == 'backyard_exit_quote_comparison_unavailable'
+                         and event.get('code') in ('exit_comparison_unknown_proceeds_mint', 'timeout')))):
+            continue
         name = str(event.get('msg', event.get('message', '')))
         if (str(event.get('level', '')).lower() in ('error', 'fatal', 'panic')
                 or name in ('backyard_operation_failed_after_send', 'backyard_worker_exit', 'backyard_latched',
