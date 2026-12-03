@@ -120,13 +120,14 @@ type wprepRetryError struct{ routeError }
 func (e *wprepRetryError) GetHeaders() http.Header { return http.Header{"Retry-After": {"1"}} }
 
 const (
-	wprepSourceChanged            = "The selected Earn source changed. Refresh and choose it again."
-	wprepSourceRequired           = "Select an Earn source before withdrawing."
-	wprepExceedsSource            = "Withdrawal exceeds the selected Earn source amount."
-	wprepAccountMissing           = "A required Earn withdrawal transaction account is unavailable. Refresh Earn and prepare the withdrawal again."
-	wprepRemainingTooSmallMessage = "This withdrawal would leave less than Kamino's minimum position balance. Choose Max to withdraw the full position, or leave at least $0.01."
-	wprepUnportedMessage          = "This Earn withdrawal is not served by Go yet."
-	wprepUnderfilledError         = "Kamino withdrawal simulation produced less liquidity than requested."
+	wprepSourceChanged                = "The selected Earn source changed. Refresh and choose it again."
+	wprepSourceRequired               = "Select an Earn source before withdrawing."
+	wprepExceedsSource                = "Withdrawal exceeds the selected Earn source amount."
+	wprepAccountMissing               = "A required Earn withdrawal transaction account is unavailable. Refresh Earn and prepare the withdrawal again."
+	wprepRemainingTooSmallMessage     = "This withdrawal would leave less than Kamino's minimum position balance. Choose Max to withdraw the full position, or leave at least $0.01."
+	wprepInsufficientLiquidityMessage = "This Kamino market doesn't have enough available liquidity for this withdrawal right now. Try a smaller amount or wait for borrowers to repay."
+	wprepUnportedMessage              = "This Earn withdrawal is not served by Go yet."
+	wprepUnderfilledError             = "Kamino withdrawal simulation produced less liquidity than requested."
 )
 
 func wprepPrepare(ctx context.Context, policies wprepPolicies, deps wprepDeps, account EarnAccount, policySigner solana.PublicKey, raw []byte) (*EarnWithdrawPrepareResponse, error) {
@@ -163,6 +164,8 @@ var wprepAccountNotFound = regexp.MustCompile(`(?i)\bAccountNotFound\b`)
 
 var wprepRemainingTooSmall = regexp.MustCompile(`(?i)\bNetValueRemainingTooSmall\b|Net value remaining too small|KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD failed: custom program error:\s*0x17cc\b`)
 
+var wprepInsufficientLiquidity = regexp.MustCompile(`(?i)\bInsufficientLiquidity\b|Insufficient liquidity available|Withdraw liquidity amount [0-9]+ cannot exceed the freely available amount [0-9]+|KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD failed: custom program error:\s*0x1778\b`)
+
 func wprepNormalize(account EarnAccount, err error) error {
 	var refused *routeError
 	var retry *wprepRetryError
@@ -185,6 +188,9 @@ func wprepNormalize(account EarnAccount, err error) error {
 	}
 	if wprepRemainingTooSmall.MatchString(text) {
 		return earnError(http.StatusConflict, "earn_withdraw_remaining_too_small", wprepRemainingTooSmallMessage)
+	}
+	if wprepInsufficientLiquidity.MatchString(text) {
+		return earnError(http.StatusConflict, "earn_withdraw_insufficient_liquidity", wprepInsufficientLiquidityMessage)
 	}
 	return wprepFailed(account, err)
 }
