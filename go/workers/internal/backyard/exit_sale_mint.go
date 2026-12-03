@@ -13,11 +13,13 @@ import (
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/fleet"
 )
 
-// Prefer the last sale into the cash quote's output mint. If there is no such
-// sale, identify the stored benchmark so a debt redemption stays distinguishable.
+// Prefer the last sale into the cash quote's output mint across Backyard vaults
+// (backyard_lane_exit_costs is keyed by lane, not vault), preferring the
+// requesting vault's own receipt when tied. If there is no cash sale, identify
+// the stored benchmark so a debt redemption stays distinguishable.
 const exitReferenceSaleSQL = `SELECT reconciled_effects->'sale', expected_effects #>> '{expectedEffects,accounts,1,mint}', updated_at
 	FROM loyal_yield.multiply_operations
-	WHERE route_key = $1 AND status = 'reconciled' AND confirmation_status = 'finalized'
+	WHERE route_key = ANY($1) AND status = 'reconciled' AND confirmation_status = 'finalized'
 	AND action <> 'REPORT_NAV' AND confirmed_slot <= $2
 	AND reconciled_effects #>> '{sale,slot}' = confirmed_slot::text
 	AND reconciled_effects #>> '{sale,lane}' = $3
@@ -27,7 +29,7 @@ const exitReferenceSaleSQL = `SELECT reconciled_effects->'sale', expected_effect
 		OR (expected_effects #>> '{expectedEffects,accounts,1,mint}' = $7
 			AND confirmed_slot = $2 AND reconciled_effects #>> '{sale,soldRaw}' = $4))
 	ORDER BY (expected_effects #>> '{expectedEffects,accounts,1,mint}' = $6) DESC NULLS LAST,
-	         confirmed_slot DESC, operation_id DESC LIMIT 1`
+	         confirmed_slot DESC, (route_key = $8) DESC, operation_id DESC LIMIT 1`
 
 func (d *Database) readExitReferenceSale(ctx context.Context, m RouteManifest, stored ExitCost) (ExitCost, error) {
 	route, err := m.route(stored.Lane)
@@ -37,8 +39,8 @@ func (d *Database) readExitReferenceSale(ctx context.Context, m RouteManifest, s
 	var data []byte
 	var proceeds string
 	var at time.Time
-	err = d.pool.QueryRow(ctx, exitReferenceSaleSQL, m.vault.RouteKey, stored.Slot, stored.Lane,
-		strconv.FormatUint(stored.QuotedCollateralRaw, 10), route.Kamino.CollateralMint, fleet.USDCMint, route.Kamino.DebtMint).Scan(&data, &proceeds, &at)
+	err = d.pool.QueryRow(ctx, exitReferenceSaleSQL, RouteKeys(), stored.Slot, stored.Lane,
+		strconv.FormatUint(stored.QuotedCollateralRaw, 10), route.Kamino.CollateralMint, fleet.USDCMint, route.Kamino.DebtMint, m.vault.RouteKey).Scan(&data, &proceeds, &at)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return stored, nil
 	}

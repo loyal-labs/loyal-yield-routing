@@ -81,10 +81,18 @@ func TestExitReferenceSaleMatchesFinalizedCashAndDebtReceipts(t *testing.T) {
 		exec("TRUNCATE loyal_yield.multiply_operations")
 		stored := insert("latest-debt", route.Kamino.DebtMint, 100, 1_000_000, debtReturn)
 		check(stored, stored, route.Kamino.DebtMint)
+		// The looping vault shares backyard_lane_exit_costs with RWA and must
+		// resolve RWA's realized sales too.
+		if got, err := db.readExitReferenceSale(ctx, RouteManifest{vault: looping}, stored); err != nil || got.ProceedsMint != route.Kamino.DebtMint || got.Slot != stored.Slot {
+			t.Fatalf("looping cross-vault debt lookup: got %+v (%v), want %+v", got, err, stored)
+		}
 		insert("older-cash", fleet.USDCMint, 70, 500_000, 499_850)
 		cash := insert("cash", fleet.USDCMint, 80, 500_000, 499_750)
 		insert("future-cash", fleet.USDCMint, 101, 500_000, 499_000)
 		check(stored, cash, fleet.USDCMint)
+		if got, err := db.readExitReferenceSale(ctx, RouteManifest{vault: looping}, stored); err != nil || got.ProceedsMint != fleet.USDCMint || got.Slot != cash.Slot {
+			t.Fatalf("looping cross-vault cash lookup: got %+v (%v), want %+v", got, err, cash)
+		}
 	}
 
 	exec("TRUNCATE loyal_yield.multiply_operations")
