@@ -25,6 +25,7 @@ type Application struct {
 	multiply    *multiply.Store
 	rpc         *chain.Client
 	monitor     *PolicyMonitor
+	cluster     string
 	consumer    string
 	facts       *engine.Facts
 	logger      *slog.Logger
@@ -50,7 +51,7 @@ func NewApplication(ctx context.Context, pool *pgxpool.Pool, rpc *chain.Client, 
 	if err != nil {
 		return nil, err
 	}
-	return &Application{store: store, multiply: multiplyStore, rpc: rpc, monitor: monitor, consumer: ConsumerName(cluster),
+	return &Application{store: store, multiply: multiplyStore, rpc: rpc, monitor: monitor, cluster: monitor.cluster, consumer: ConsumerName(cluster),
 		facts: facts, logger: logger, streamAlive: streamAlive}, nil
 }
 

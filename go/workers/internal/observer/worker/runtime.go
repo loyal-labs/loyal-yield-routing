@@ -117,8 +117,9 @@ func (r *Runtime) Close() {
 func (r *Runtime) Run(ctx context.Context) error {
 	appCtx, stopApp := context.WithCancel(ctx)
 	var appDone sync.WaitGroup
-	appDone.Add(1)
+	appDone.Add(2)
 	go func() { defer appDone.Done(); r.earnApp.RunConsumers(appCtx, r.cfg.ReconciliationWorkers) }()
+	go func() { defer appDone.Done(); r.earnApp.RunPolicyFinalizer(appCtx) }()
 	if r.apy != nil {
 		appDone.Add(1)
 		go func() { defer appDone.Done(); r.refreshEarnAPY(appCtx) }()
