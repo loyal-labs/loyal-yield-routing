@@ -45,6 +45,7 @@ export default function TabsLayout() {
           }}
         >
           <Tabs.Screen name="index" />
+          <Tabs.Screen name="referrals" />
           <Tabs.Screen name="wallet" options={{ href: null }} />
           <Tabs.Screen name="earn" options={{ href: null }} />
           <Tabs.Screen name="earn-max" options={{ href: null }} />

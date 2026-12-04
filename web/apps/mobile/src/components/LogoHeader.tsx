@@ -1,5 +1,5 @@
 import { useRouter } from "expo-router";
-import { BookOpen, ScanLine, Settings } from "lucide-react-native";
+import { BookOpen, Settings } from "lucide-react-native";
 import type { ReactNode } from "react";
 import { StyleSheet } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -34,7 +34,6 @@ function IconButton({
 }
 
 type LogoHeaderProps = {
-  onScanPress?: () => void;
   onSettingsPress?: () => void;
   onLibraryPress?: () => void;
   showLibrary?: boolean;
@@ -42,7 +41,6 @@ type LogoHeaderProps = {
 };
 
 export function LogoHeader({
-  onScanPress,
   onSettingsPress,
   onLibraryPress,
   showLibrary = true,
@@ -50,17 +48,6 @@ export function LogoHeader({
 }: LogoHeaderProps) {
   const { top } = useSafeAreaInsets();
   const router = useRouter();
-
-  const handleScan = () => {
-    if (onScanPress) {
-      onScanPress();
-      return;
-    }
-    router.navigate({
-      pathname: "/(tabs)",
-      params: { scan: String(Date.now()) },
-    });
-  };
 
   const handleSettings = () => {
     if (onSettingsPress) {
@@ -87,9 +74,6 @@ export function LogoHeader({
             <BookOpen size={28} color={ICON_COLOR} strokeWidth={1.8} opacity={0.6} />
           </IconButton>
         ) : null}
-        <IconButton onPress={handleScan} label="Scan QR code">
-          <ScanLine size={28} color={ICON_COLOR} strokeWidth={1.8} opacity={0.6} />
-        </IconButton>
         {showSettings ? (
           <IconButton onPress={handleSettings} label="Settings">
             <Settings size={28} color={ICON_COLOR} strokeWidth={1.8} opacity={0.6} />

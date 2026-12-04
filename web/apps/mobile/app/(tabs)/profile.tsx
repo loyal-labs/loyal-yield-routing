@@ -418,7 +418,7 @@ export default function ProfileScreen() {
               title={REFERRAL_COPY.inviteCell}
               subtitle={REFERRAL_COPY.inviteCellSubtitle}
               showChevron
-              onPress={() => router.push("/invite")}
+              onPress={() => router.navigate("/(tabs)/referrals")}
             />
             <ReferralClaimSetting />
           </SettingsSection>

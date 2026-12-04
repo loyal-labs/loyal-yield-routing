@@ -84,15 +84,30 @@ export async function provisionEarnMaxAccount(
   );
 }
 
+export class ReferralsApiError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ReferralsApiError";
+    this.status = status;
+  }
+}
+
 export async function fetchReferrals(
   walletAddress: string,
+  options?: { interactive?: boolean },
 ): Promise<Get["/api/referrals"]> {
   const response = await earnWalletRead(
     walletAddress,
     `${env.apiBaseUrl}/api/referrals`,
+    { interactive: options?.interactive },
   );
   if (!response.ok) {
-    throw new Error(`Failed to fetch referrals: ${response.status}`);
+    throw new ReferralsApiError(
+      `Failed to fetch referrals: ${response.status}`,
+      response.status,
+    );
   }
   return (await response.json()) as Get["/api/referrals"];
 }

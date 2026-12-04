@@ -1,7 +1,12 @@
 import { View } from "@/tw";
 
+import AssetsGlyphSvg from "../../../../assets/images/wallet/icon-assets-empty.svg";
 import EarnCoinsSvg from "../../../../assets/images/wallet/earn-coins.svg";
 import StablecoinsGlyphSvg from "../../../../assets/images/wallet/stablecoins-glyph.svg";
+
+export function AssetsGlyph({ size = 28 }: { size?: number }) {
+  return <AssetsGlyphSvg width={size} height={size} />;
+}
 
 export function StablecoinsGlyph({ size = 48 }: { size?: number }) {
   return <StablecoinsGlyphSvg width={size} height={size} />;

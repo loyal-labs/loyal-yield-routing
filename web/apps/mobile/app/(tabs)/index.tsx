@@ -1,29 +1,20 @@
-import { useEarnEarnings } from "@/hooks/wallet/useEarnEarnings";
-import { useEarnMax } from "@/features/earn-max/EarnMaxProvider";
 import { useUnshield } from "@loyal-labs/wallet-core/hooks";
-import { useLocalSearchParams, useRouter } from "expo-router";
-import { ShieldOff } from "lucide-react-native";
+import { useRouter } from "expo-router";
+import { RefreshCcw, ShieldOff } from "lucide-react-native";
 import {
   type ReactNode,
   useCallback,
   useEffect,
   useMemo,
-  useRef,
   useState,
 } from "react";
-import { ActivityIndicator, RefreshControl } from "react-native";
+import { ActivityIndicator, RefreshControl, StyleSheet } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { LogoHeader } from "@/components/LogoHeader";
-import {
-  DepositSheet,
-  firstDepositGateSolShortfall,
-} from "@/components/earn/DepositSheet";
+import { Skeleton } from "@/components/Skeleton";
+import { TAB_BAR_HEIGHT } from "@/components/TabBar";
 import { getLoyalApyBps } from "@/components/earn/earnForecastModel";
-import { nudgeQuestProgressCheck } from "@/components/quests/QuestCompletionWatcher";
 import { AddEmailNudge } from "@/components/wallet/AddEmailNudge";
-import { BalanceBackgroundPicker } from "@/components/wallet/BalanceBackgroundPicker";
-import { BalanceCard } from "@/components/wallet/BalanceCard";
 import {
   ReceiveSheetModal,
   type ReceiveTab,
@@ -32,18 +23,19 @@ import {
 import { SendSheet } from "@/components/wallet/SendSheet";
 import { SwapSheet } from "@/components/wallet/SwapSheet";
 import { UnshieldSheet } from "@/components/wallet/UnshieldSheet";
-import { shouldShowWalletTopUp } from "@/components/wallet/wallet-screen-helpers";
+import { WalletHomeHeader } from "@/components/wallet/WalletHomeHeader";
 import { BridgeOutSheet } from "@/features/bridge-out/BridgeOutSheet";
+import { useEarnMax } from "@/features/earn-max/EarnMaxProvider";
 import { IncomingBridge } from "@/features/receive/incoming/IncomingBridge";
 import {
-  filterHoldingsByCategory,
   holdingUsdValue,
+  selectTopAssetHoldings,
   sumHoldingsUsd,
 } from "@/features/wallet-categories/model/categorize";
+import { splitUsd } from "@/features/wallet-categories/model/format";
 import {
-  buildCryptoHref,
+  buildAssetsHref,
   buildEarnHref,
-  buildStablecoinsHref,
 } from "@/features/wallet-categories/routes";
 import { WalletCategoryGrid } from "@/features/wallet-categories/ui/WalletCategoryGrid";
 import { useEarnForecast } from "@/hooks/wallet/useEarnForecast";
@@ -67,16 +59,13 @@ import {
   SOLANA_USDC_MINT_DEVNET,
   SOLANA_USDC_MINT_MAINNET,
 } from "@/lib/solana/constants";
-import { env } from "@/config/env";
-import { executeEarnDeposit } from "@/lib/solana/earn/deposit";
-import { getEarnProductAssets } from "@/lib/solana/earn/earn-product-mints";
 import { getSolanaEnv, onSolanaEnvChange } from "@/lib/solana/rpc/connection";
 import { clearHoldingsCache } from "@/lib/solana/token-holdings/fetch-token-holdings";
+import { resolveTokenIcon } from "@/lib/solana/token-holdings/resolve-token-info";
 import {
-  getCachedBalanceBg,
-  setCachedBalanceBg,
-} from "@/lib/solana/wallet-cache";
-import { DEFAULT_BALANCE_BACKGROUND_ID } from "@/lib/wallet/balance-backgrounds";
+  HIDDEN_BALANCE_MASK,
+  useBalanceVisibility,
+} from "@/lib/wallet/balance-visibility";
 import { isWalletUnlocked, useWallet } from "@/lib/wallet/wallet-provider";
 import { Pressable, ScrollView, Text, View } from "@/tw";
 
@@ -84,6 +73,8 @@ import BridgeIcon from "../../assets/images/receive/bridge.svg";
 import ReceiveIcon from "../../assets/images/receive/receive.svg";
 import SendIcon from "../../assets/images/receive/send.svg";
 import SwapIcon from "../../assets/images/receive/swap.svg";
+import EyeOffIcon from "../../assets/images/wallet/icon-eye-off.svg";
+import EyeIcon from "../../assets/images/wallet/icon-eye.svg";
 
 function WalletAction({
   label,
@@ -99,12 +90,13 @@ function WalletAction({
       accessibilityRole="button"
       accessibilityLabel={label}
       onPress={withTapHaptic(onPress)}
-      className="flex-1 items-center gap-2 active:opacity-60"
+      style={({ pressed }) => [
+        styles.actionItem,
+        pressed && styles.pressed,
+      ]}
     >
-      <View className="h-[52px] w-[52px] items-center justify-center rounded-full bg-black/[0.04]">
-        {icon}
-      </View>
-      <Text className="text-center text-[13px] leading-4 text-[#8A8A8E]">
+      <View style={styles.actionCircle}>{icon}</View>
+      <Text style={styles.actionLabel} numberOfLines={1}>
         {label}
       </Text>
     </Pressable>
@@ -112,26 +104,21 @@ function WalletAction({
 }
 
 export default function WalletScreen() {
-  const {
-    summary: earnMaxSummary,
-    hasLoaded: earnMaxLoaded,
-  } = useEarnMax();
+  const { summary: earnMaxSummary, hasLoaded: earnMaxLoaded } = useEarnMax();
+  const { isBalanceHidden, toggleBalanceHidden } = useBalanceVisibility();
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const params = useLocalSearchParams<{ scan?: string }>();
   const { walletAddress, isLoading, walletError, retryWalletInit } =
     useWalletInit();
-  const { earnings } = useEarnEarnings(walletAddress);
   const { solBalanceLamports, refreshBalance } =
     useWalletBalance(walletAddress);
   const { solPriceUsd } = useSolPrice();
 
-  const { tokenHoldings, refreshTokenHoldings } =
+  const { tokenHoldings, isHoldingsLoading, refreshTokenHoldings } =
     useTokenHoldings(walletAddress);
   const { signer, state } = useWallet();
   const {
     position: earnPosition,
-    policyMissing: earnPolicyMissing,
     isLoading: isEarnLoading,
     hasLoaded: earnLoaded,
     error: earnError,
@@ -160,7 +147,7 @@ export default function WalletScreen() {
         refreshEarnPosition({ signIn: reason === "manual" }),
       ]);
     },
-    [refreshBalance, refreshTokenHoldings, refreshEarnPosition]
+    [refreshBalance, refreshTokenHoldings, refreshEarnPosition],
   );
 
   const { requestRefresh } = useWalletAutoRefresh({
@@ -169,7 +156,6 @@ export default function WalletScreen() {
   });
 
   const [networkLoading, setNetworkLoading] = useState(false);
-  const [networkKey, setNetworkKey] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [tokenMarketRefreshKey, setTokenMarketRefreshKey] = useState(0);
 
@@ -180,7 +166,7 @@ export default function WalletScreen() {
     mints.add(
       getSolanaEnv() === "mainnet"
         ? SOLANA_USDC_MINT_MAINNET
-        : SOLANA_USDC_MINT_DEVNET
+        : SOLANA_USDC_MINT_DEVNET,
     );
     for (const holding of tokenHoldings) mints.add(holding.mint);
     for (const balance of shieldedBalances) mints.add(balance.tokenMint);
@@ -188,23 +174,21 @@ export default function WalletScreen() {
   }, [tokenHoldings, shieldedBalances]);
   const tokenDetailsByMint = useTokenDetails(
     tokenDetailMints,
-    tokenMarketRefreshKey
+    tokenMarketRefreshKey,
   );
 
   useEffect(() => {
     return onSolanaEnvChange(() => {
       clearHoldingsCache();
       setNetworkLoading(true);
-      setNetworkKey((k) => k + 1);
       setTokenMarketRefreshKey((k) => k + 1);
 
       Promise.resolve(requestRefresh("network-switch")).finally(() =>
-        setNetworkLoading(false)
+        setNetworkLoading(false),
       );
     });
   }, [requestRefresh]);
 
-  const totalSolLamports = solBalanceLamports ?? 0;
   const totalPortfolioUsd = useMemo(() => {
     if (!earnLoaded || earnError) return null;
     let total = 0;
@@ -219,9 +203,7 @@ export default function WalletScreen() {
     }
 
     // Earn lives in the vault, not in tokenHoldings — add it explicitly so the
-    // headline balance equals the sum of the three overview buckets shown below
-    // (Earn + Stablecoins + Crypto). Without this the headline silently omits
-    // the Earn deposit and no longer reconciles with the category cards.
+    // headline balance reconciles with Assets + Earn + Earn MAX below.
     const earnRaw = Number(earnPosition?.currentTotalAmountRaw);
     if (Number.isFinite(earnRaw) && earnRaw > 0) {
       total += earnRaw / 1e6;
@@ -234,61 +216,68 @@ export default function WalletScreen() {
         Number(earnMaxSummary.withdrawal?.amountRaw ?? "0") / 1e6;
       hasValuation = true;
     }
-    return hasValuation ? total : null;
-  }, [tokenHoldings, earnPosition, earnMaxSummary, earnLoaded, earnError]);
 
-  const stablecoinsUsd = useMemo(
+    if (hasValuation) {
+      return total;
+    }
+    const hasPositiveHoldings = tokenHoldings.some(
+      (holding) => holding.balance > 0,
+    );
+    return !hasPositiveHoldings && earnMaxLoaded ? 0 : null;
+  }, [
+    tokenHoldings,
+    earnPosition,
+    earnMaxSummary,
+    earnLoaded,
+    earnError,
+    earnMaxLoaded,
+  ]);
+
+  const assetsUsd = useMemo(
+    () => sumHoldingsUsd(tokenHoldings),
+    [tokenHoldings],
+  );
+  const topAssetHoldings = useMemo(
+    () => selectTopAssetHoldings(tokenHoldings, 3),
+    [tokenHoldings],
+  );
+  const topAssetIcons = useMemo(
     () =>
-      sumHoldingsUsd(filterHoldingsByCategory(tokenHoldings, "stablecoins")),
-    [tokenHoldings]
+      topAssetHoldings.map((holding) =>
+        resolveTokenIcon({
+          mint: holding.mint,
+          imageUrl: holding.imageUrl,
+          detailLogoUrl: tokenDetailsByMint[holding.mint]?.token.logoUrl,
+        }),
+      ),
+    [topAssetHoldings, tokenDetailsByMint],
   );
-  const cryptoUsd = useMemo(
-    () => sumHoldingsUsd(filterHoldingsByCategory(tokenHoldings, "crypto")),
-    [tokenHoldings]
-  );
+  const hasAssets = topAssetHoldings.length > 0;
+
   const earnUsd = useMemo(() => {
     if (!earnLoaded || earnError) return null;
     const raw = Number(earnPosition?.currentTotalAmountRaw);
     return Number.isFinite(raw) ? raw / 1e6 : 0;
   }, [earnPosition, earnLoaded, earnError]);
-  const earnApyBps = useMemo(() => {
-    if (!earnPosition) {
-      return null;
-    }
-    return getLoyalApyBps(forecastSummary);
-  }, [earnPosition, forecastSummary]);
-
-  const firstDepositSolShortfall = useMemo(
-    () =>
-      firstDepositGateSolShortfall({
-        accountLoaded: earnLoaded && !earnError,
-        hasFundedPosition: earnUsd != null && earnUsd > 0,
-        routePolicyMissing: earnPolicyMissing,
-        solBalance: solBalanceLamports != null ? solBalanceLamports / 1e9 : null,
-      }),
-    [earnLoaded, earnError, earnUsd, earnPolicyMissing, solBalanceLamports]
+  const earnApyBps = useMemo(
+    () => getLoyalApyBps(forecastSummary),
+    [forecastSummary],
   );
-
-  const stableBalancesByMint = useMemo(() => {
-    const balances: Record<string, number> = {};
-    for (const asset of getEarnProductAssets(env.solanaEnv)) {
-      const holding = tokenHoldings.find((h) => h.mint === asset.mint);
-      if (holding && Number.isFinite(holding.balance)) {
-        balances[asset.mint] = holding.balance;
-      }
-    }
-    return balances;
-  }, [tokenHoldings]);
+  const earnMaxUsd = earnMaxSummary?.balanceUsd ?? null;
+  const hasAnyFunds =
+    hasAssets ||
+    (earnUsd ?? 0) > 0 ||
+    (earnMaxUsd ?? 0) > 0 ||
+    (totalPortfolioUsd ?? 0) > 0;
 
   const [isSendOpen, setIsSendOpen] = useState(false);
-  const [sendWithScanner, setSendWithScanner] = useState(false);
   const [receiveTab, setReceiveTab] = useState<ReceiveTab | null>(null);
   const receiveBridge = useReceiveSheetBridge(walletAddress, receiveTab);
   const [bridgeWallet, setBridgeWallet] = useState<string | null>(null);
   const activeBridgeWallet =
     receiveBridge.launched && isWalletUnlocked(state) ? walletAddress : null;
   const bridgeHolding = tokenHoldings.find(
-    (holding) => holding.mint === SOLANA_USDC_MINT_MAINNET
+    (holding) => holding.mint === SOLANA_USDC_MINT_MAINNET,
   );
   const bridgePriceUsd =
     tokenDetailsByMint[SOLANA_USDC_MINT_MAINNET]?.market.priceUsd ??
@@ -300,26 +289,15 @@ export default function WalletScreen() {
   useEffect(() => setReceiveTab(null), [walletAddress]);
   const [isSwapOpen, setIsSwapOpen] = useState(false);
   const [isUnshieldOpen, setIsUnshieldOpen] = useState(false);
-  const [isBgPickerOpen, setIsBgPickerOpen] = useState(false);
-  const [isDepositOpen, setIsDepositOpen] = useState(false);
-  const [balanceBg, setBalanceBg] = useState<string | null>(() => {
-    const cached = getCachedBalanceBg();
-    return cached !== undefined ? cached : DEFAULT_BALANCE_BACKGROUND_ID;
-  });
 
-  const openSend = useCallback((withScanner: boolean) => {
-    setSendWithScanner(withScanner);
+  const openSend = useCallback(() => {
     setIsSendOpen(true);
   }, []);
 
-  const handledScanRef = useRef<string | null>(null);
-  useEffect(() => {
-    const token = params.scan;
-    if (!token || token === handledScanRef.current) return;
-    handledScanRef.current = token;
-    openSend(true);
-    router.setParams({ scan: "" });
-  }, [params.scan, openSend, router]);
+  const openReceive = useCallback(() => {
+    track(PORTFOLIO_EVENTS.openReceive);
+    setReceiveTab("Solana");
+  }, []);
 
   const handleRefresh = useCallback(async () => {
     setIsRefreshing(true);
@@ -328,7 +306,7 @@ export default function WalletScreen() {
     const REFRESH_DEADLINE_MS = 15_000;
     const work = requestRefresh("manual");
     const deadline = new Promise<"deadline">((resolve) =>
-      setTimeout(() => resolve("deadline"), REFRESH_DEADLINE_MS)
+      setTimeout(() => resolve("deadline"), REFRESH_DEADLINE_MS),
     );
 
     try {
@@ -338,7 +316,7 @@ export default function WalletScreen() {
       ]);
       if (outcome === "deadline") {
         console.warn(
-          "[wallet-refresh] deadline hit; some requests still pending"
+          "[wallet-refresh] deadline hit; some requests still pending",
         );
       }
     } finally {
@@ -354,39 +332,15 @@ export default function WalletScreen() {
     void requestRefresh("mutation");
   }, [requestRefresh]);
 
-  const handleBgSelect = useCallback((bg: string | null) => {
-    setBalanceBg(bg);
-    setCachedBalanceBg(bg);
-  }, []);
-
-  const handleDepositConfirmed = useCallback(
-    async (amountUsd: number, mint: string) => {
-      if (!signer || !isWalletUnlocked(state)) {
-        throw new Error("Unlock your wallet to deposit.");
-      }
-      await executeEarnDeposit({ signer, amountUsd, mint });
-      void refreshEarnPosition();
-      nudgeQuestProgressCheck();
-    },
-    [signer, state, refreshEarnPosition]
-  );
-
-  const showTopUpAction = useMemo(
-    () =>
-      shouldShowWalletTopUp({
-        totalSolLamports,
-        holdings: tokenHoldings,
-        isLoading,
-        networkLoading,
-        walletError,
-      }),
-    [totalSolLamports, tokenHoldings, isLoading, networkLoading, walletError]
-  );
+  const balanceLoading =
+    isLoading || networkLoading || solBalanceLamports === null;
+  const formattedTotal =
+    totalPortfolioUsd !== null ? splitUsd(totalPortfolioUsd) : null;
 
   if (isLoading && !walletAddress) {
     return (
       <View className="flex-1 bg-white">
-        <LogoHeader />
+        <WalletHomeHeader walletAddress={null} isLoading />
         <View className="flex-1 items-center justify-center py-20">
           <ActivityIndicator size="large" color="#000" />
           <Text
@@ -402,17 +356,20 @@ export default function WalletScreen() {
 
   return (
     <View className="flex-1 bg-white">
-      <LogoHeader showLibrary={false} onScanPress={() => openSend(true)} />
-      {/* Fits the viewport and stretches (grid rows compress before anything
-          scrolls); the ScrollView stays for pull-to-refresh and as overflow
-          fallback on screens shorter than the grid's compression floor.
+      <WalletHomeHeader
+        walletAddress={walletAddress}
+        isLoading={isLoading || networkLoading}
+      />
+      {/* Fits the viewport and stretches (Earn / Earn MAX cards expand to fill
+          available height on one page); the ScrollView stays for pull-to-refresh
+          and as overflow fallback on compact screens or when nudges appear.
           alwaysBounceVertical keeps the refresh gesture working when content
           fits exactly and there is nothing to scroll. */}
       <ScrollView
         className="flex-1"
         contentContainerStyle={{
           flexGrow: 1,
-          paddingBottom: insets.bottom + 78,
+          paddingBottom: Math.max(insets.bottom, 16) + TAB_BAR_HEIGHT + 8,
         }}
         alwaysBounceVertical
         showsVerticalScrollIndicator={false}
@@ -422,36 +379,88 @@ export default function WalletScreen() {
       >
         <View className="flex-1">
           <AddEmailNudge />
-          <BalanceCard
-            key={networkKey}
-            walletAddress={walletAddress}
-            solBalanceLamports={totalSolLamports}
-            totalPortfolioUsd={totalPortfolioUsd}
-            isLoading={isLoading || networkLoading}
-            walletError={walletError}
-            onRetry={retryWalletInit}
-            showTopUpAction={showTopUpAction}
-            onTopUpPress={() => setReceiveTab("Solana")}
-            balanceBg={balanceBg}
-            onOpenBgPicker={() => setIsBgPickerOpen(true)}
-          />
 
-          <View className="flex-row items-start pt-5 pb-4">
+          <View style={styles.balanceCell}>
+            {walletError ? (
+              <View style={styles.walletErrorBox}>
+                <Text style={styles.walletErrorText}>{walletError}</Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Retry loading wallet"
+                  onPress={withTapHaptic(retryWalletInit)}
+                  style={({ pressed }) => [
+                    styles.retryButton,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <RefreshCcw size={15} strokeWidth={2} color="#FFFFFF" />
+                  <Text style={styles.retryButtonText}>Retry</Text>
+                </Pressable>
+              </View>
+            ) : (
+              <View style={styles.balanceRow}>
+                {balanceLoading ? (
+                  <Skeleton style={styles.balanceSkeleton} />
+                ) : (
+                  <Text
+                    style={styles.balanceText}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.72}
+                    accessibilityLabel={
+                      isBalanceHidden ? "Total balance hidden" : undefined
+                    }
+                  >
+                    {isBalanceHidden ? (
+                      `$${HIDDEN_BALANCE_MASK}`
+                    ) : formattedTotal ? (
+                      <>
+                        {formattedTotal.whole}
+                        <Text style={styles.balanceCents}>
+                          {formattedTotal.cents}
+                        </Text>
+                      </>
+                    ) : (
+                      "—"
+                    )}
+                  </Text>
+                )}
+
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    isBalanceHidden ? "Show balances" : "Hide balances"
+                  }
+                  hitSlop={6}
+                  onPress={withTapHaptic(toggleBalanceHidden)}
+                  style={({ pressed }) => [
+                    styles.eyeButton,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  {isBalanceHidden ? (
+                    <EyeOffIcon width={24} height={24} />
+                  ) : (
+                    <EyeIcon width={24} height={24} />
+                  )}
+                </Pressable>
+              </View>
+            )}
+          </View>
+
+          <View style={styles.actionsRow}>
             <WalletAction
               label="Send"
               icon={<SendIcon width={28} height={28} />}
               onPress={() => {
                 track(PORTFOLIO_EVENTS.openSend);
-                openSend(false);
+                openSend();
               }}
             />
             <WalletAction
               label="Receive"
               icon={<ReceiveIcon width={28} height={28} />}
-              onPress={() => {
-                track(PORTFOLIO_EVENTS.openReceive);
-                setReceiveTab("Solana");
-              }}
+              onPress={openReceive}
             />
             <WalletAction
               label="Swap"
@@ -461,7 +470,7 @@ export default function WalletScreen() {
                 setIsSwapOpen(true);
               }}
             />
-            {activeBridgeWallet && (
+            {activeBridgeWallet ? (
               <WalletAction
                 label="Bridge"
                 icon={<BridgeIcon width={28} height={28} />}
@@ -470,8 +479,8 @@ export default function WalletScreen() {
                   setBridgeWallet(activeBridgeWallet);
                 }}
               />
-            )}
-            {shieldedBalances.length > 0 && (
+            ) : null}
+            {shieldedBalances.length > 0 ? (
               <WalletAction
                 label="Unshield"
                 icon={<ShieldOff size={28} color="#000" />}
@@ -480,7 +489,7 @@ export default function WalletScreen() {
                   setIsUnshieldOpen(true);
                 }}
               />
-            )}
+            ) : null}
           </View>
 
           <IncomingBridge walletAddress={walletAddress} />
@@ -488,21 +497,23 @@ export default function WalletScreen() {
           <View style={{ flex: 1 }}>
             <WalletCategoryGrid
               earnUsd={earnUsd}
-              earnMonthUsd={earnings?.rangeEarnedUsd ?? null}
               earnLoading={earnLoading}
               earnError={earnError}
               earnApyBps={earnApyBps}
-              earnMaxUsd={earnMaxSummary?.balanceUsd ?? null}
+              earnMaxUsd={earnMaxUsd}
               earnMaxLoading={walletAddress != null && !earnMaxLoaded}
               earnMaxApyBps={earnMaxSummary?.forecastApyBps ?? null}
-              onPressEarnMax={() => router.navigate("/(tabs)/earn-max")}
-              stablecoinsUsd={stablecoinsUsd}
-              cryptoUsd={cryptoUsd}
+              assetsUsd={assetsUsd}
+              topAssetIcons={topAssetIcons}
+              hasAssets={hasAssets}
+              assetsLoading={isHoldingsLoading && tokenHoldings.length === 0}
+              hasAnyFunds={hasAnyFunds}
+              isBalanceHidden={isBalanceHidden}
               onPressEarn={() => router.navigate(buildEarnHref())}
-              onPressStablecoins={(rect) =>
-                router.push(buildStablecoinsHref(rect))
-              }
-              onPressCrypto={(rect) => router.push(buildCryptoHref(rect))}
+              onPressEarnMax={() => router.navigate("/(tabs)/earn-max")}
+              onPressAssets={(rect) => router.push(buildAssetsHref(rect))}
+              onPressReceive={openReceive}
+              onPressReferrals={() => router.navigate("/(tabs)/referrals")}
             />
           </View>
         </View>
@@ -516,7 +527,6 @@ export default function WalletScreen() {
         tokenHoldings={tokenHoldings}
         tokenDetailsByMint={tokenDetailsByMint}
         onSendComplete={handleSendComplete}
-        initialShowScanner={sendWithScanner}
       />
 
       <ReceiveSheetModal
@@ -556,24 +566,102 @@ export default function WalletScreen() {
         tokenDetailsByMint={tokenDetailsByMint}
         onUnshieldComplete={() => void requestRefresh("mutation")}
       />
-
-      <BalanceBackgroundPicker
-        open={isBgPickerOpen}
-        onClose={() => setIsBgPickerOpen(false)}
-        selectedBg={balanceBg}
-        onSelect={handleBgSelect}
-      />
-
-      <DepositSheet
-        open={isDepositOpen}
-        onClose={() => setIsDepositOpen(false)}
-        onDeposit={handleDepositConfirmed}
-        stableBalancesByMint={stableBalancesByMint}
-        firstDepositSolShortfall={firstDepositSolShortfall}
-        isFirstDeposit={
-          earnLoaded && !earnError && ((earnUsd ?? 0) <= 0 || earnPolicyMissing)
-        }
-      />
     </View>
   );
 }
+
+const styles = StyleSheet.create({
+  balanceCell: {
+    paddingTop: 16,
+    paddingBottom: 8,
+    paddingHorizontal: 16,
+  },
+  balanceRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingVertical: 8,
+  },
+  balanceSkeleton: {
+    width: 176,
+    height: 48,
+    borderRadius: 12,
+  },
+  balanceText: {
+    fontFamily: "Geist_600SemiBold",
+    fontSize: 40,
+    lineHeight: 48,
+    letterSpacing: -0.44,
+    color: "#000000",
+    fontVariant: ["tabular-nums"],
+    flexShrink: 1,
+  },
+  balanceCents: {
+    color: "#AFADB3",
+  },
+  eyeButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: "center",
+    justifyContent: "center",
+    marginLeft: 2,
+  },
+  walletErrorBox: {
+    backgroundColor: "rgba(0, 0, 0, 0.04)",
+    borderRadius: 20,
+    padding: 16,
+    gap: 12,
+    alignItems: "flex-start",
+  },
+  walletErrorText: {
+    fontFamily: "Geist_400Regular",
+    fontSize: 15,
+    lineHeight: 20,
+    color: "#000000",
+  },
+  retryButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    backgroundColor: "#000000",
+    borderRadius: 9999,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+  },
+  retryButtonText: {
+    fontFamily: "Geist_500Medium",
+    fontSize: 15,
+    lineHeight: 20,
+    color: "#FFFFFF",
+  },
+  actionsRow: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    paddingTop: 8,
+    paddingBottom: 16,
+  },
+  actionItem: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+  },
+  actionCircle: {
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+    backgroundColor: "rgba(0, 0, 0, 0.04)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  actionLabel: {
+    fontFamily: "Geist_400Regular",
+    fontSize: 15,
+    lineHeight: 20,
+    color: "#8A8A8E",
+    textAlign: "center",
+  },
+  pressed: {
+    opacity: 0.65,
+  },
+});

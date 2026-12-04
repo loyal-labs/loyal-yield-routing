@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="44" height="44" viewBox="0 0 44 44" fill="none">
+  <g id="Avatar">
+    <g clip-path="url(#clip_referral_avatar_02)">
+      <rect width="44" height="44" rx="11" fill="#9ADBD5" />
+      <g id="Mascot_Swap">
+        <g id="02_Content_1">
+          <g id="Mascot">
+            <path id="Vector" d="M12.8122 42.1926L6 26.2975H26.4366V10.4023L35.5195 26.2975L37.7902 10.4023L51.4146 46.7341L12.8122 42.1926Z" fill="#B93361" />
+            <g id="Eye">
+              <path id="Eye_2" d="M31.1328 30.0483C34.89 30.2452 37.7974 33.0445 37.6267 36.3006L24.021 35.5876C24.1916 32.3314 27.3757 29.8514 31.1328 30.0483Z" fill="white" />
+              <path id="Pupil" d="M31.0743 32.0475C32.7867 32.1373 34.1021 33.5982 34.0124 35.3106C33.9979 35.5867 33.9478 35.8524 33.8667 36.1036L27.8731 35.7895C27.8188 35.5312 27.7967 35.2617 27.8111 34.9856C27.9009 33.2732 29.3618 31.9578 31.0743 32.0475Z" fill="black" />
+            </g>
+          </g>
+        </g>
+      </g>
+    </g>
+  </g>
+  <defs>
+    <clipPath id="clip_referral_avatar_02">
+      <rect width="44" height="44" rx="11" fill="white" />
+    </clipPath>
+  </defs>
+</svg>

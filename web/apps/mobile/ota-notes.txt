@@ -1,1 +1,1 @@
-Fixed Earn balance display for Seeker and connected wallets. You can now sign in from Earn to view your balance. Improved transaction history labels.
+Loyal 0.6.0: reworked wallet home, Referral Program, cross-chain bridge, and performance updates.
