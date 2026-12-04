@@ -23,6 +23,9 @@ args = sys.argv[1:]
 if len(args) >= 4 and args[0] == "s3" and args[1] == "cp":
     src, dst = args[2], args[3]
     if dst.startswith("s3://"):
+        if os.environ.get("STUB_FAIL_ARTIFACT_UPLOAD") == "1" and dst.endswith("/winner.json"):
+            sys.stderr.write("stubbed artifact upload failure\n")
+            sys.exit(1)
         out = Path(os.environ["STUB_S3_ROOT"]) / dst[len("s3://"):]
         out.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, out)
@@ -144,5 +147,55 @@ assert d["instance_id"] == "i-0term77", d
 PY
 grep -q -- "-h now" "$SHUTDOWN_LOG"
 [ "$(find "$TMP_ROOT/work-term" -maxdepth 1 -name 'sim2-worker.*' | wc -l | tr -d ' ')" = "0" ]
+
+# 5. Artifact upload uses attempt-specific S3 key, embeds sha256+uri in receipt, and blocks receipt on upload failure.
+: >"$SHUTDOWN_LOG"
+mkdir -p "$TMP_ROOT/work-art"
+(
+	cd "$TMP_ROOT/work-art"
+	PATH="$STUB_BIN:$PATH" \
+	TMPDIR="$TMP_ROOT/work-art" \
+	STUB_S3_ROOT="$S3_ROOT" \
+	STUB_SHUTDOWN_LOG="$SHUTDOWN_LOG" \
+	SIM2_RUN_ID="art-run" \
+	SIM2_ATTEMPT_ID="att-art-1" \
+	SIM2_S3_PREFIX="s3://test-bucket/bursts" \
+	SIM2_INSTANCE_ID="i-0art1" \
+	SIM2_JOB_CMD='printf "{\"ok\":true}\n" > "$SIM2_ARTIFACT_FILE"' \
+		bash "$WORKER"
+)
+[ ! -e "$S3_ROOT/test-bucket/bursts/art-run/winner.json" ]
+[ -f "$S3_ROOT/test-bucket/bursts/art-run/att-art-1/winner.json" ]
+python3 - "$S3_ROOT/test-bucket/bursts/art-run/receipt.json" "$S3_ROOT/test-bucket/bursts/art-run/att-art-1/winner.json" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+rec = json.loads(Path(sys.argv[1]).read_text())
+art_bytes = Path(sys.argv[2]).read_bytes()
+want_sha = hashlib.sha256(art_bytes).hexdigest()
+assert rec["artifact_s3_uri"] == "s3://test-bucket/bursts/art-run/att-art-1/winner.json", rec
+assert rec["artifact_sha256"] == want_sha, rec
+PY
+
+: >"$SHUTDOWN_LOG"
+mkdir -p "$TMP_ROOT/work-art-fail"
+set +e
+(
+	cd "$TMP_ROOT/work-art-fail"
+	PATH="$STUB_BIN:$PATH" \
+	TMPDIR="$TMP_ROOT/work-art-fail" \
+	STUB_S3_ROOT="$S3_ROOT" \
+	STUB_SHUTDOWN_LOG="$SHUTDOWN_LOG" \
+	STUB_FAIL_ARTIFACT_UPLOAD="1" \
+	SIM2_RUN_ID="art-fail-run" \
+	SIM2_ATTEMPT_ID="att-art-fail" \
+	SIM2_S3_PREFIX="s3://test-bucket/bursts" \
+	SIM2_INSTANCE_ID="i-0artfail" \
+	SIM2_JOB_CMD='printf "{\"ok\":true}\n" > "$SIM2_ARTIFACT_FILE"' \
+		bash "$WORKER"
+)
+ART_FAIL_RC=$?
+set -e
+[ "$ART_FAIL_RC" -ne 0 ]
+[ ! -e "$S3_ROOT/test-bucket/bursts/art-fail-run/receipt.json" ]
 
 echo "test_sim2_spot_worker: ALL PASS"
