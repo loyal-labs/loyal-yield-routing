@@ -292,6 +292,36 @@ func (s *Store) OperationExistsForSignature(ctx context.Context, routeKey, signa
 	return exists, err
 }
 
+type rowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+func (s *Store) InflightCount(ctx context.Context, routeKey *string) (int, error) {
+	return inflightCount(ctx, s.pool, routeKey)
+}
+
+func inflightCount(ctx context.Context, q rowQuerier, routeKey *string) (int, error) {
+	var inflight int
+	var err error
+	if routeKey != nil {
+		err = q.QueryRow(ctx, `
+			SELECT count(*)
+			FROM loyal_yield.multiply_operations
+			WHERE engine_version = $1
+			  AND route_key = $2
+			  AND status IN ('signed_persisted','broadcast_intent','confirmed','reconciliation_pending')`,
+			EngineVersion, *routeKey).Scan(&inflight)
+	} else {
+		err = q.QueryRow(ctx, `
+			SELECT count(*)
+			FROM loyal_yield.multiply_operations
+			WHERE engine_version = $1
+			  AND status IN ('signed_persisted','broadcast_intent','confirmed','reconciliation_pending')`,
+			EngineVersion).Scan(&inflight)
+	}
+	return inflight, err
+}
+
 func (s *Store) LeaseNextRoute(ctx context.Context, owner string, expiresAt time.Time) (*Lease, error) {
 	if err := validateLeaseInput(owner, expiresAt); err != nil {
 		return nil, err

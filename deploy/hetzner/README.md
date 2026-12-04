@@ -851,7 +851,7 @@ The alerts are:
 | LoyalLaneStalled | A lane (lookup planner or writer; fleet planner, position sweep or executor) has had no tick finish without error for 15m. Its clock starts when the lane starts; transient errors that clear do not page. One opportunity or submission failing is recorded on its row and does not fail the executor tick |
 | LoyalInflightStuck | Work in flight without completion for 3m, scoped to service/instance; Backyard failures do not count as completion |
 | LoyalWorkerDown | A Go unit that systemd is running does not serve `/metrics` for 2m |
-| LoyalUnitDown | Any `loyal-*` unit is `failed`, or stuck `activating`, for 2m |
+| LoyalUnitDown | Any `loyal-*` unit is `failed` for 2m, stuck `activating` for 2m (excluding oneshot cron/backup units), or a `loyal-db-backup@*` run stays `activating` for 2h |
 | LoyalUnitRestartLoop | Any `loyal-*` unit restarts more than 3 times in 15m |
 | LoyalMonitoringDown | node_exporter, Prometheus or Alertmanager is not scrapeable for 2m |
 | LoyalDbVolumeLow | `/srv/postgresql` on the DB box has under 100 GiB free for 5m |

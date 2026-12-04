@@ -278,12 +278,13 @@ groups:
       # Go units restart forever, so for them a crash loop shows as
       # LoyalUnitRestartLoop rather than here.
       - alert: LoyalUnitDown
-        # A oneshot cron stays activating while it works; its start timeout
-        # turns a genuinely stuck run into failed, which still pages here.
+        # Oneshot cron and backup units stay activating while they work. A
+        # failed run always pages here; a backup stuck activating past its
+        # normal window (~8m diff, ~22m full) pages below after 2h.
         expr: |
           node_systemd_unit_state{name=~"loyal-.+\\.service", state="failed"} == 1
           or
-          node_systemd_unit_state{name=~"loyal-.+\\.service", name!~"loyal-web-cron@.+\\.service", state="activating"} == 1
+          node_systemd_unit_state{name=~"loyal-.+\\.service", name!~"(loyal-web-cron|loyal-db-backup)@.+\\.service", state="activating"} == 1
         for: 2m
         labels: {severity: page, unit: "{{ $labels.name }}"}
         annotations:
@@ -292,6 +293,19 @@ groups:
           impact: "The service is not operating normally; its dependent processing may be unavailable."
           action: "Check the intended service state and the first startup error in its journal, including credentials, executable and resource failures. Restore only an intended active service using the runbook; never revive a retired worker."
           recovery: "Confirm the intended service is active on the expected release and its dependent work progresses. Disabled or removed services also stop this alert without proving recovery."
+
+      - alert: LoyalUnitDown
+        # pgBackRest runs as Type=oneshot without a start timeout (diff ~8m,
+        # full ~22m), so activating is expected until it exceeds 2 hours.
+        expr: node_systemd_unit_state{name=~"loyal-db-backup@.+\\.service", state="activating"} == 1
+        for: 2h
+        labels: {severity: page, unit: "{{ $labels.name }}", stuck_after: 2h}
+        annotations:
+          summary: "{{ $labels.name }} is {{ $labels.state }}"
+          trigger: "The backup service has remained activating for 2 hours."
+          impact: "The backup may be stuck and holding locks, disk I/O or WAL archiving progress."
+          action: "Inspect `systemctl status` and `journalctl -u` for the backup unit and `pgbackrest --stanza=loyal info`. Confirm whether pgBackRest is still making progress before interrupting it."
+          recovery: "Confirm the backup unit exited cleanly and `pgbackrest --stanza=loyal info` records a fresh completed backup."
 
       - alert: LoyalUnitRestartLoop
         expr: increase(node_systemd_service_restart_total{name=~"loyal-.+\\.service"}[15m]) > 3

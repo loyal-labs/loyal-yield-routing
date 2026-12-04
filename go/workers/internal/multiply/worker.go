@@ -113,8 +113,7 @@ func (w *Worker) Run(ctx context.Context) error {
 			fmt.Printf("%s\n", encoded)
 		}
 		if err == nil && !bootstrapFailed {
-			var inflight int
-			if err = w.store.pool.QueryRow(ctx, `SELECT count(*) FROM loyal_yield.multiply_operations WHERE status IN ('signed_persisted','broadcast_intent','confirmed','reconciliation_pending')`).Scan(&inflight); err == nil {
+			if inflight, inflightErr := w.store.InflightCount(ctx, w.routeKey); inflightErr == nil {
 				w.facts.Inflight(engine.FamilyMultiply, inflight)
 				w.facts.Progress(engine.FamilyMultiply)
 			}
