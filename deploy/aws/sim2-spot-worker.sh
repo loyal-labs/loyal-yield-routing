@@ -5,7 +5,7 @@
 # Environment / S3 receipt contract (matching xstock/scripts/sim2-burst.sh):
 #   SIM2_RUN_ID           Run identifier (default: generated UTC timestamp + PID)
 #   SIM2_ATTEMPT_ID       Attempt identifier (default: generated UTC timestamp + PID + random hex)
-#   SIM2_S3_PREFIX        S3 destination prefix (uploads to <prefix>/<run_id>/{receipt.json,burst.log,<artifact>})
+#   SIM2_S3_PREFIX        S3 destination prefix (uploads receipt/log to <prefix>/<run_id>/ and artifacts to <prefix>/<run_id>/<attempt_id>/)
 #   SIM2_S3_TAPES_PREFIX  Optional S3 prefix containing .tape input files (pulled into SIM2_TAPES_DIR when set)
 #   SIM2_TAPES_DIR        Optional local directory for pulled .tape files (default: temp dir)
 #   SIM2_ARTIFACT_FILE    Optional output artifact file to upload alongside receipt/log (default: winner.json)
@@ -209,6 +209,7 @@ if [ -z "$JOB_CMD" ]; then
 fi
 
 S3_DEST="${S3_PREFIX%/}/$RUN_ID"
+ATTEMPT_S3_DEST="$S3_DEST/$ATTEMPT_ID"
 ARTIFACT_NAME=""
 if [ -n "$ARTIFACT_FILE" ]; then
 	ARTIFACT_NAME=$(basename "$ARTIFACT_FILE")
@@ -219,15 +220,31 @@ else
 	LOG_FILE="${TMPDIR:-/tmp}/sim2-burst-$RUN_ID.log"
 fi
 
+file_sha256() {
+	local target="$1"
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum "$target" | awk '{print $1}'
+	elif command -v shasum >/dev/null 2>&1; then
+		shasum -a 256 "$target" | awk '{print $1}'
+	elif command -v python3 >/dev/null 2>&1; then
+		python3 -I -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$target"
+	else
+		echo "sim2-spot-worker: no sha256 tool available" >&2
+		return 1
+	fi
+}
+
 write_receipt_json() {
 	local out_path="$1"
 	local exit_code="$2"
 	local instance_id="$3"
 	local finished_at_utc="$4"
+	local artifact_s3_uri="${5:-}"
+	local artifact_sha256="${6:-}"
 	if command -v python3 >/dev/null 2>&1; then
-		python3 -I - "$out_path" "$RUN_ID" "$ATTEMPT_ID" "$exit_code" "$instance_id" "$TTL_MINUTES" "$finished_at_utc" <<'PY'
+		python3 -I - "$out_path" "$RUN_ID" "$ATTEMPT_ID" "$exit_code" "$instance_id" "$TTL_MINUTES" "$finished_at_utc" "$artifact_s3_uri" "$artifact_sha256" <<'PY'
 import json, sys
-out_path, run_id, attempt_id, ec, inst_id, ttl, finished = sys.argv[1:]
+out_path, run_id, attempt_id, ec, inst_id, ttl, finished, art_uri, art_sha = sys.argv[1:]
 payload = {
     "run_id": run_id,
     "attempt_id": attempt_id,
@@ -235,14 +252,16 @@ payload = {
     "instance_id": inst_id,
     "ttl_minutes": int(ttl),
     "finished_at_utc": finished,
+    "artifact_s3_uri": art_uri,
+    "artifact_sha256": art_sha,
 }
 with open(out_path, "w", encoding="utf-8") as fh:
     json.dump(payload, fh, separators=(",", ":"))
     fh.write("\n")
 PY
 	else
-		printf '{"run_id":"%s","attempt_id":"%s","exit_code":%d,"instance_id":"%s","ttl_minutes":%d,"finished_at_utc":"%s"}\n' \
-			"$RUN_ID" "$ATTEMPT_ID" "$exit_code" "$instance_id" "$TTL_MINUTES" "$finished_at_utc" >"$out_path"
+		printf '{"run_id":"%s","attempt_id":"%s","exit_code":%d,"instance_id":"%s","ttl_minutes":%d,"finished_at_utc":"%s","artifact_s3_uri":"%s","artifact_sha256":"%s"}\n' \
+			"$RUN_ID" "$ATTEMPT_ID" "$exit_code" "$instance_id" "$TTL_MINUTES" "$finished_at_utc" "$artifact_s3_uri" "$artifact_sha256" >"$out_path"
 	fi
 }
 
@@ -279,7 +298,11 @@ if [ "$DRY_RUN" = "true" ]; then
 	DRY_TMP=$(mktemp -d "${TMPDIR:-/tmp}/sim2-worker-dryrun.XXXXXX")
 	trap 'rm -rf "$DRY_TMP"' EXIT INT TERM
 	DRY_RECEIPT="$DRY_TMP/receipt.json"
-	write_receipt_json "$DRY_RECEIPT" 0 "$INSTANCE_ID" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+	DRY_ARTIFACT_URI=""
+	if [ -n "$ARTIFACT_NAME" ]; then
+		DRY_ARTIFACT_URI="$ATTEMPT_S3_DEST/$ARTIFACT_NAME"
+	fi
+	write_receipt_json "$DRY_RECEIPT" 0 "$INSTANCE_ID" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$DRY_ARTIFACT_URI" ""
 	DRY_TAPES_DIR="${TAPES_DIR:-${TMPDIR:-/tmp}/sim2-tapes-$RUN_ID}"
 	DRY_JOB_B64=$(encode_b64 "$JOB_CMD")
 	echo "DRY_RUN=true"
@@ -289,6 +312,7 @@ if [ "$DRY_RUN" = "true" ]; then
 	echo "TTL_MINUTES=$TTL_MINUTES"
 	echo "AWS_REGION=$AWS_REGION"
 	echo "S3_DEST=$S3_DEST"
+	echo "ATTEMPT_S3_DEST=$ATTEMPT_S3_DEST"
 	echo "S3_TAPES_PREFIX=$S3_TAPES_PREFIX"
 	echo "TAPES_DIR=$DRY_TAPES_DIR"
 	echo "ARTIFACT_FILE=$ARTIFACT_FILE"
@@ -301,7 +325,7 @@ if [ "$DRY_RUN" = "true" ]; then
 	echo "PLANNED_UPLOAD_RECEIPT=aws s3 cp $DRY_RECEIPT $S3_DEST/receipt.json --region $AWS_REGION"
 	echo "PLANNED_UPLOAD_LOG=aws s3 cp $LOG_FILE $S3_DEST/burst.log --region $AWS_REGION"
 	if [ -n "$ARTIFACT_FILE" ]; then
-		echo "PLANNED_UPLOAD_ARTIFACT=aws s3 cp $ARTIFACT_FILE $S3_DEST/$ARTIFACT_NAME --region $AWS_REGION"
+		echo "PLANNED_UPLOAD_ARTIFACT=aws s3 cp $ARTIFACT_FILE $ATTEMPT_S3_DEST/$ARTIFACT_NAME --region $AWS_REGION"
 	fi
 	echo "PLANNED_SHUTDOWN=shutdown -h now"
 	exit 0
@@ -319,7 +343,12 @@ JOB_PID=""
 # Hard TTL watchdog: ensures Spot self-termination via InstanceInitiatedShutdownBehavior=terminate.
 shutdown -h +"$TTL_MINUTES" "sim2-spot-worker TTL ($TTL_MINUTES min) expired for $RUN_ID" >/dev/null 2>&1 || true
 
+ARTIFACT_S3_URI=""
+ARTIFACT_SHA256=""
+
 upload_artifact() {
+	ARTIFACT_S3_URI=""
+	ARTIFACT_SHA256=""
 	local src=""
 	if [ -n "$ARTIFACT_FILE" ] && [ -f "$ARTIFACT_FILE" ]; then
 		src="$ARTIFACT_FILE"
@@ -330,8 +359,20 @@ upload_artifact() {
 	fi
 	if [ -n "$src" ]; then
 		local dst_name="${ARTIFACT_NAME:-$(basename "$src")}"
-		aws s3 cp "$src" "$S3_DEST/$dst_name" --region "$AWS_REGION" || true
+		local sha uri
+		if ! sha=$(file_sha256 "$src") || [ -z "$sha" ]; then
+			echo "sim2-spot-worker: failed to compute sha256 for $src" >&2
+			return 1
+		fi
+		uri="$ATTEMPT_S3_DEST/$dst_name"
+		if ! aws s3 cp "$src" "$uri" --region "$AWS_REGION"; then
+			echo "sim2-spot-worker: failed to upload artifact $src to $uri" >&2
+			return 1
+		fi
+		ARTIFACT_S3_URI="$uri"
+		ARTIFACT_SHA256="$sha"
 	fi
+	return 0
 }
 
 upload_and_shutdown() {
@@ -340,11 +381,19 @@ upload_and_shutdown() {
 	if [ "$JOB_DONE" -ne 1 ] && [ "$EXIT_CODE" -eq 0 ]; then
 		EXIT_CODE=1
 	fi
-	write_receipt_json "$RECEIPT_FILE" "$EXIT_CODE" "$INSTANCE_ID" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+	local upload_ok=1
 	if command -v aws >/dev/null 2>&1; then
-		aws s3 cp "$RECEIPT_FILE" "$S3_DEST/receipt.json" --region "$AWS_REGION" || true
 		[ -f "$LOG_FILE" ] && aws s3 cp "$LOG_FILE" "$S3_DEST/burst.log" --region "$AWS_REGION" || true
-		upload_artifact
+		if ! upload_artifact; then
+			upload_ok=0
+			if [ "$EXIT_CODE" -eq 0 ]; then
+				EXIT_CODE=1
+			fi
+		fi
+		if [ "$upload_ok" -eq 1 ]; then
+			write_receipt_json "$RECEIPT_FILE" "$EXIT_CODE" "$INSTANCE_ID" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ARTIFACT_S3_URI" "$ARTIFACT_SHA256"
+			aws s3 cp "$RECEIPT_FILE" "$S3_DEST/receipt.json" --region "$AWS_REGION" || true
+		fi
 	fi
 	rm -rf "$WORK_TMP"
 	shutdown -h now >/dev/null 2>&1 || poweroff -f >/dev/null 2>&1 || true
