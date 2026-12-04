@@ -17,6 +17,10 @@ function withRect(path: string, rect?: CardSourceRect): Href {
   return `${path}?${q}` as Href;
 }
 
+export function buildAssetsHref(rect?: CardSourceRect): Href {
+  return withRect("/wallet/assets", rect);
+}
+
 export function buildStablecoinsHref(rect?: CardSourceRect): Href {
   return withRect("/wallet/stablecoins", rect);
 }

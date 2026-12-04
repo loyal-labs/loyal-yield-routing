@@ -11,7 +11,7 @@ import type { TokenHolding } from "@/lib/solana/token-holdings/types";
 import type { MobileTokenDetailResponse } from "@/services/api";
 import { Pressable, Text, View } from "@/tw";
 
-import type { WalletCategory } from "../model/categorize";
+import { isStablecoinHolding, type WalletCategory } from "../model/categorize";
 
 const MUTED = "rgba(60, 60, 67, 0.6)";
 const POSITIVE = "#24a148";
@@ -61,6 +61,10 @@ export function CategoryAssetRow({
         ? NEGATIVE
         : NEUTRAL;
 
+  const showMarketDetails =
+    variant === "crypto" ||
+    (variant === "assets" && !isStablecoinHolding(holding));
+
   return (
     <Pressable
       onPress={onPress}
@@ -102,7 +106,7 @@ export function CategoryAssetRow({
         >
           {content.title}
         </Text>
-        {variant === "crypto" ? (
+        {showMarketDetails ? (
           <View className="mt-0.5 flex-row items-center gap-1.5">
             <Text className="text-[15px]" style={{ color: MUTED, lineHeight: 20 }}>
               {content.priceText}
@@ -134,7 +138,7 @@ export function CategoryAssetRow({
         >
           {content.usdValue}
         </Text>
-        {variant === "crypto" ? (
+        {showMarketDetails ? (
           <Text
             className="mt-0.5 text-[15px]"
             style={{ color: MUTED, lineHeight: 20 }}

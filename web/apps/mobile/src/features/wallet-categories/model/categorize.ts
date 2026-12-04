@@ -5,7 +5,7 @@ import {
 } from "@/lib/solana/constants";
 import type { TokenHolding } from "@/lib/solana/token-holdings/types";
 
-export type WalletCategory = "stablecoins" | "crypto";
+export type WalletCategory = "assets" | "stablecoins" | "crypto";
 
 // Stablecoins are split out of the portfolio into their own "Stablecoins"
 // bucket; everything else (SOL, LOYAL, …) falls into "Crypto". Matched by
@@ -47,11 +47,44 @@ export function filterHoldingsByCategory(
   holdings: TokenHolding[],
   category: WalletCategory,
 ): TokenHolding[] {
+  if (category === "assets") {
+    return holdings;
+  }
   return holdings.filter((holding) =>
     category === "stablecoins"
       ? isStablecoinHolding(holding)
       : !isStablecoinHolding(holding),
   );
+}
+
+export function selectTopAssetHoldings(
+  holdings: TokenHolding[],
+  maxCount = 3,
+): TokenHolding[] {
+  const positive = holdings
+    .filter((holding) => Number.isFinite(holding.balance) && holding.balance > 0)
+    .sort((left, right) => {
+      const rightUsd = holdingUsdValue(right) ?? -1;
+      const leftUsd = holdingUsdValue(left) ?? -1;
+      if (rightUsd !== leftUsd) {
+        return rightUsd - leftUsd;
+      }
+      return right.balance - left.balance;
+    });
+
+  const seenMints = new Set<string>();
+  const top: TokenHolding[] = [];
+  for (const holding of positive) {
+    if (seenMints.has(holding.mint)) {
+      continue;
+    }
+    seenMints.add(holding.mint);
+    top.push(holding);
+    if (top.length >= maxCount) {
+      break;
+    }
+  }
+  return top;
 }
 
 // USD valuation for a holding: prefer the precomputed valueUsd, then derive

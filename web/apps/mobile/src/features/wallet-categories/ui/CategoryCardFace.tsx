@@ -4,7 +4,7 @@ import { Text } from "@/tw";
 
 import type { WalletCategory } from "../model/categorize";
 import { splitUsd } from "../model/format";
-import { CryptoGlyph, StablecoinsGlyph } from "./CategoryGlyphs";
+import { AssetsGlyph, CryptoGlyph, StablecoinsGlyph } from "./CategoryGlyphs";
 
 const MUTED = "rgba(60, 60, 67, 0.6)";
 const CENTS_DIM = "rgba(60, 60, 67, 0.4)";
@@ -22,7 +22,9 @@ export function CategoryCardFace({
   return (
     <>
       <View>
-        {category === "stablecoins" ? (
+        {category === "assets" ? (
+          <AssetsGlyph size={40} />
+        ) : category === "stablecoins" ? (
           <StablecoinsGlyph size={40} />
         ) : (
           <CryptoGlyph size={40} />

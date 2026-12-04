@@ -14,6 +14,7 @@ import { initAnalytics, track } from "@/lib/analytics/analytics";
 import { APP_EVENTS } from "@/lib/analytics/app-events";
 import { initAttribution } from "@/lib/analytics/attribution";
 import { AppReadyProvider } from "@/lib/app-ready";
+import { BalanceVisibilityProvider } from "@/lib/wallet/balance-visibility";
 import { SignApprovalProvider } from "@/lib/wallet/sign-approval";
 import { WalletProvider } from "@/lib/wallet/wallet-provider";
 import {
@@ -111,6 +112,7 @@ export default function RootLayout() {
       <BottomSheetModalProvider>
         <PrivyProviderRoot>
           <WalletProvider>
+            <BalanceVisibilityProvider>
             <SignApprovalProvider>
               <DatadogInit />
               <ObservabilityInit />
@@ -140,6 +142,15 @@ export default function RootLayout() {
                       suppress (that slide was the jump at the end of close).
                       CardExpandTransition drives the entire motion. */}
                   <Stack.Screen
+                    name="wallet/assets"
+                    options={{
+                      headerShown: false,
+                      presentation: "containedTransparentModal",
+                      animation: "none",
+                      gestureEnabled: false,
+                    }}
+                  />
+                  <Stack.Screen
                     name="wallet/stablecoins"
                     options={{
                       headerShown: false,
@@ -166,6 +177,7 @@ export default function RootLayout() {
               </AppReadyProvider>
               <OtaUpdateBanner />
             </SignApprovalProvider>
+            </BalanceVisibilityProvider>
           </WalletProvider>
         </PrivyProviderRoot>
         {showSplash && <SplashAnimation onFinish={handleSplashFinish} />}

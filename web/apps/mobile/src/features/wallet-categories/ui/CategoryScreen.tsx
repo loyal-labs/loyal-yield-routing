@@ -51,7 +51,7 @@ import { ActionBarButton } from "./ActionBarButton";
 import { CardExpandTransition } from "./CardExpandTransition";
 import { CategoryAssetRow } from "./CategoryAssetRow";
 import { CategoryCardFace } from "./CategoryCardFace";
-import { CryptoGlyph, StablecoinsGlyph } from "./CategoryGlyphs";
+import { AssetsGlyph, CryptoGlyph, StablecoinsGlyph } from "./CategoryGlyphs";
 import { type MoreActionsAnchor, MoreActionsSheet } from "./MoreActionsSheet";
 import { ShieldedAssetRow } from "./ShieldedAssetRow";
 
@@ -120,8 +120,10 @@ export function CategoryScreen({ category }: { category: WalletCategory }) {
     () =>
       shieldedBalances
         .map((b) => resolveShieldedRow(b, tokenHoldings, tokenDetailsByMint))
-        .filter(
-          (row) => isStablecoinHolding(row) === (category === "stablecoins"),
+        .filter((row) =>
+          category === "assets"
+            ? true
+            : isStablecoinHolding(row) === (category === "stablecoins"),
         ),
     [shieldedBalances, tokenHoldings, tokenDetailsByMint, category],
   );
@@ -177,9 +179,16 @@ export function CategoryScreen({ category }: { category: WalletCategory }) {
     [router],
   );
 
-  const title = category === "stablecoins" ? "Stablecoins" : "Crypto";
+  const title =
+    category === "assets"
+      ? "Assets"
+      : category === "stablecoins"
+        ? "Stablecoins"
+        : "Crypto";
   const glyph =
-    category === "stablecoins" ? (
+    category === "assets" ? (
+      <AssetsGlyph size={64} />
+    ) : category === "stablecoins" ? (
       <StablecoinsGlyph size={64} />
     ) : (
       <CryptoGlyph size={64} />
