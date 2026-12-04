@@ -265,6 +265,23 @@
   },
   {
     "labels": {
+      "alertname": "LoyalUnitDown",
+      "name": "loyal-db-backup@diff.service",
+      "severity": "page",
+      "state": "activating",
+      "stuck_after": "2h",
+      "unit": "loyal-db-backup@diff.service"
+    },
+    "annotations": {
+      "action": "Inspect `systemctl status` and `journalctl -u` for the backup unit and `pgbackrest --stanza=loyal info`. Confirm whether pgBackRest is still making progress before interrupting it.",
+      "impact": "The backup may be stuck and holding locks, disk I/O or WAL archiving progress.",
+      "recovery": "Confirm the backup unit exited cleanly and `pgbackrest --stanza=loyal info` records a fresh completed backup.",
+      "summary": "loyal-db-backup@diff.service is activating",
+      "trigger": "The backup service has remained activating for 2 hours."
+    }
+  },
+  {
+    "labels": {
       "alertname": "LoyalUnitRestartLoop",
       "name": "loyal-backyard.service",
       "severity": "page",
