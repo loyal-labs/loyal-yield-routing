@@ -29,7 +29,7 @@ bun run build
 bun run lint
 ```
 
-Use `opx` (configured in `.opx.toml`, zero desktop 10-mount cap, works across git worktrees) for local non-critical secrets (`opx names`, `opx run`, `opx set`).
+Use the mounted 1Password env file for local non-critical secrets.
 
 ## Workers and migrations
 
@@ -43,8 +43,8 @@ records them in `loyal_yield.schema_migrations` and
 `loyal.timescale_schema_migrations` with each file's SHA-256:
 
 ```bash
-opx run -- sh -c 'bun run yield:migrate:check'
-opx run -- sh -c 'bun run yield:migrate'
+op run --env-file=.env.1password -- sh -c 'bun run yield:migrate:check'
+op run --env-file=.env.1password -- sh -c 'bun run yield:migrate'
 ```
 
 `status` (the `:check` scripts) is read-only and fails on checksum drift;

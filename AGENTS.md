@@ -10,17 +10,21 @@ This is a Bun-managed Next.js app. Use `bun install`, `bun dev`, `bun run build`
 
 ## Secrets
 
-Use `opx` (configured in `.opx.toml`, backed by the `loyal-dev` 1Password Service Account for `loyal-noncritical-env` — zero desktop 10-mount cap and full worktree support) for local non-critical secrets.
+Local non-critical secrets (`loyal-noncritical-env`) work through either `opx` (configured in `.opx.toml`, backed by the `loyal-dev` 1Password Service Account for headless/worktree runs) or the desktop 1Password Environment mount at `.env.1password` (ignored by Git through `.env*`).
 
-Do not write plaintext secrets to `.env` files, source files, command arguments, logs, or chat. When a command needs environment variables, run it via `opx` (and list or update keys without printing values):
+Do not write plaintext secrets to `.env` files, source files, command arguments, logs, or chat. When a command needs environment variables, run it via `opx` (when installed) or `op run`:
 
 ```sh
+# Headless / RAM-cached / worktree-safe (preferred when opx is installed)
 opx names
 opx run -- sh -c '<command>'
 opx set <KEY> --from-stdin
+
+# Desktop 1Password mount fallback (still supported)
+op run --env-file=.env.1password -- sh -c '<command>'
 ```
 
-Keep shell variable expansion inside the `sh -c` subprocess so `opx run` injects values before the command reads them.
+Keep shell variable expansion inside the `sh -c` subprocess so `opx run` or `op run` injects values before the command reads them.
 
 ## Worker Deploys
 

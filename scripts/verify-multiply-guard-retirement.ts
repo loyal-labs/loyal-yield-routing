@@ -6,7 +6,7 @@ import { Connection, PublicKey } from "@solana/web3.js";
 
 type Verdict = "PASS" | "FAIL" | "BLOCKED";
 
-const SOLE_COMMAND = "opx run -- bun run verify:multiply-guard-retirement";
+const SOLE_COMMAND = "op run --env-file=.env.1password -- bun run verify:multiply-guard-retirement";
 const REPOSITORY_ROOT = resolve(import.meta.dir, "..");
 const CONTRACT_PATH = resolve(REPOSITORY_ROOT, "docs/plans/multiply-guard-retirement-verifier.md");
 const BASELINE_PATH = resolve(REPOSITORY_ROOT, "docs/evidence/multiply-guard-retirement/blocked-loader-v4-baseline-v1.json");

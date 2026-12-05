@@ -690,7 +690,7 @@ the value is safe before the credentials above exist) with the secret unchanged.
 one, so the first release is installed by hand. Build the linux binary from
 a checkout at `<sha>`: the bundle inlines the names listed in
 `web/apps/loyal/vite/public-env.ts` from the build environment, so run it under
-`opx run --`, which carries them (`NEXT_PUBLIC_PRIVY_APP_ID` is required;
+`op run --env-file=.env.1password --`, which carries them (`NEXT_PUBLIC_PRIVY_APP_ID` is required;
 `NEXT_PUBLIC_APP_ENVIRONMENT` stays unset, as on Vercel, and means prod).
 Values are never echoed. The deploy always sets `NEXT_PUBLIC_GIT_COMMIT_HASH=<sha>` and
 `NEXT_PUBLIC_GIT_BRANCH=main` itself.
@@ -698,7 +698,7 @@ Values are never echoed. The deploy always sets `NEXT_PUBLIC_GIT_COMMIT_HASH=<sh
 ```sh
 git worktree add --detach /tmp/loyal-web-install <sha>
 cd /tmp/loyal-web-install/web && bun install --frozen-lockfile && cd ..
-opx run -- env \
+op run --env-file=.env.1password -- env \
   GOOS=linux GOARCH=<amd64|arm64> CGO_ENABLED=0 GOFLAGS=-ldflags=-X=main.stamp=<sha> \
   sh scripts/web/build.sh /tmp/loyal-web-bin
 grep -qa <sha> /tmp/loyal-web-bin   # the binary must carry the sha
@@ -725,7 +725,7 @@ ssh loyal-main 'curl -fsS -D- http://127.0.0.1:10080/readyz'   # 200, X-Loyal-Re
 ### Deploy and roll back
 
 ```sh
-opx run -- bun run deploy web [<sha>]   # sha defaults to origin/main
+op run --env-file=.env.1password -- bun run deploy web [<sha>]   # sha defaults to origin/main
 ```
 
 Same shape as the engine families: it refuses a sha that is not on
@@ -968,7 +968,7 @@ fields into attributes, and exports OTLP/HTTP to ClickStack.
 
 ### Reading ClickStack
 
-Loyal's logs, traces and Telegram alerts live in ClickStack (HyperDX), not PostHog. The MCP header is `Bearer ${LOYAL_CLICKSTACK_API_KEY}`, a name that exists in `.opx.toml` (`loyal-noncritical-env`), so an agent session started outside `opx run` gets `401 AUTH_HEADER_REJECTED`. Inside `opx run`, call the MCP over plain JSON-RPC with curl: `initialize`, keep the `Mcp-Session-Id` header, then `tools/call`. For example `clickstack_sql` on the connection "Local ClickHouse", table `otel_logs`.
+Loyal's logs, traces and Telegram alerts live in ClickStack (HyperDX), not PostHog. The MCP header is `Bearer ${LOYAL_CLICKSTACK_API_KEY}`, a name that exists only in `.env.1password`, so an agent session started outside `op run` gets `401 AUTH_HEADER_REJECTED`. Inside `op run --env-file=.env.1password`, call the MCP over plain JSON-RPC with curl: `initialize`, keep the `Mcp-Session-Id` header, then `tools/call`. For example `clickstack_sql` on the connection "Local ClickHouse", table `otel_logs`.
 
 The alert webhooks are "TG Alerts" and "TG Direct". The "Errors" alert filters `deployment.environment.name IN (production, prod)`. The collector does not set that attribute (`collector/otelcol.yaml` sets only `service.name`), so the alert sees the frontend and mobile apps but not the Go workers.
 
@@ -1165,7 +1165,7 @@ ssh loyal-main 'cd /etc/credstore.encrypted &&
 The first release goes in by hand exactly as `loyal-web`'s (First install,
 above), with `stats` for `web`, `scripts/web/build.sh stats` and port 10082;
 after that `bun run deploy stats [<sha>]` deploys and rolls back. The deploy
-needs no `opx run`: the dashboard inlines no `NEXT_PUBLIC_*`.
+needs no `op run`: the dashboard inlines no `NEXT_PUBLIC_*`.
 
 `/api/earn/vaults` keeps the Next route's contract (documented in
 `web/apps/dashboard/README.md`): a value is fresh for five minutes; after a

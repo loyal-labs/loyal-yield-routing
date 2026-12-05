@@ -186,7 +186,7 @@ Flags
 
 Environment
   POLICY_KEYPAIR              test wallet key, mints the bearer via the Next origin
-                              (opx run -- bun ...)
+                              (op run --env-file=.env.1password -- bun ...)
   LOYAL_WEB_SESSION_COOKIE    signed-in web session cookie value (see docs/plans/mobile-go.md)
   LOYAL_WEB_SESSION_COOKIE_NAME   default loyal_wallet_session
 

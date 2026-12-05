@@ -4,7 +4,8 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 B=/Users/user/loyal/migration-plans/neon-to-hetzner-2026-09-29
 REPO_ROOT=$(cd "$HERE/../../.." && pwd)
-APP_REPO=/Users/user/loyal/loyal-apps
+YIELD_ENV=/Users/user/loyal/loyal-yield-routing/.env.1password
+APP_ENV=/Users/user/loyal/loyal-apps/.env.1password
 PROOF=/Users/user/loyal/artifacts/orchestrate/loyal-hetzner/proof/hz-db1
 
 box() {
@@ -24,11 +25,19 @@ install() {
 case ${1:-} in
   urls)
     box 'umask 077; mkdir -p /etc/loyal-db/replica'
-    opx run -C "$REPO_ROOT" -- bash -c '
-      printf "%s\n" "$NEON_DATABASE_URL" | box "umask 077; cat > /etc/loyal-db/replica/yield.url"
-      printf "%s\n" "$TIMESCALEDB_URL" | box "umask 077; cat > /etc/loyal-db/replica/timescale.url"'
-    opx run -C "$APP_REPO" -- bash -c '
-      printf "%s\n" "$DATABASE_URL" | box "umask 077; cat > /etc/loyal-db/replica/app.url"'
+    if command -v opx >/dev/null 2>&1; then
+      opx run -C "$REPO_ROOT" -- bash -c '
+        printf "%s\n" "$NEON_DATABASE_URL" | box "umask 077; cat > /etc/loyal-db/replica/yield.url"
+        printf "%s\n" "$TIMESCALEDB_URL" | box "umask 077; cat > /etc/loyal-db/replica/timescale.url"'
+      opx run --env loyal-frontend-devnet -- bash -c '
+        printf "%s\n" "$DATABASE_URL" | box "umask 077; cat > /etc/loyal-db/replica/app.url"'
+    else
+      op run --env-file="$YIELD_ENV" -- bash -c '
+        printf "%s\n" "$NEON_DATABASE_URL" | box "umask 077; cat > /etc/loyal-db/replica/yield.url"
+        printf "%s\n" "$TIMESCALEDB_URL" | box "umask 077; cat > /etc/loyal-db/replica/timescale.url"'
+      op run --env-file="$APP_ENV" -- bash -c '
+        printf "%s\n" "$DATABASE_URL" | box "umask 077; cat > /etc/loyal-db/replica/app.url"'
+    fi
     ;;
   install) install ;;
   guards)

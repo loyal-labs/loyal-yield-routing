@@ -17,7 +17,7 @@ Three databases on loyal-db-primary (10.92.1.1) follow Neon prod.
 `replica.sh` runs on the box as `/usr/local/sbin/loyal-db-replica`. `remote.sh` runs on the Mac, installs the script and runs one subcommand. Secrets stay root-only in `/etc/loyal-db/replica` (Neon URLs, `pg_service.conf`, one `<owner>.password` per owner role). Work state is in `/var/lib/loyal-db-replica`.
 
 ```sh
-deploy/hetzner/db/remote.sh urls        # Neon URLs onto the box through opx run, never printed
+deploy/hetzner/db/remote.sh urls        # Neon URLs onto the box through op run, never printed
 deploy/hetzner/db/remote.sh setup       # idempotent; a rerun prints "setup: 0 change(s)"
 deploy/hetzner/db/remote.sh backfill    # starts loyal-ts-backfill.service; resumes per day
 deploy/hetzner/db/remote.sh catchup     # copies hypertable rows inserted since the last floor
