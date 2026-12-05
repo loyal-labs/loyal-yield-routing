@@ -348,7 +348,7 @@ func runRetail(ctx context.Context, owner string, facts *engine.Facts, metrics e
 		Cluster: "mainnet-beta", Owner: owner, LeaseTTL: 30 * time.Second,
 		TickDeadline: 20 * time.Second, PollInterval: time.Second,
 		Budget: cfg.lookup.budget, ReconcileOnly: !cfg.lookup.active, Facts: facts,
-		OnHealth: laneHealth(facts, engine.FamilyLookup, "lookup_writer"),
+		OnHealth: laneHealth(ctx, facts, engine.FamilyLookup, "lookup_writer"),
 	}, cfg.lookup.managerKey())
 	if err != nil {
 		return retailError("lookup writer", err)
@@ -359,7 +359,7 @@ func runRetail(ctx context.Context, owner string, facts *engine.Facts, metrics e
 		TickDeadline: 20 * time.Second, PollInterval: 5 * time.Second,
 		CatalogInterval: time.Minute, GrowthReservation: fleetexec.SourceGrowthReservation, MaximumVaultCohort: fleetexec.SourceMaximumVaultCohort,
 		ReconcileOnly: !cfg.lookup.active, Facts: facts,
-		OnHealth: laneHealth(facts, engine.FamilyLookup, "lookup_planner"),
+		OnHealth: laneHealth(ctx, facts, engine.FamilyLookup, "lookup_planner"),
 	})
 	if err != nil {
 		return retailError("lookup planner", err)
@@ -369,6 +369,9 @@ func runRetail(ctx context.Context, owner string, facts *engine.Facts, metrics e
 		return retailError("Autodeposit worker", err)
 	}
 	control := &autodeposit.ControlReconciler{Store: aStore, Reader: wires, OnError: func(err error) {
+		if isShutdownCancel(ctx, err) {
+			return
+		}
 		slog.Error("retail lane tick failed", "family", engine.FamilyAutodeposit, "lane", "autodeposit_control", "error", engine.ErrorText(err))
 	}, PollInterval: time.Second, LeaseDuration: 120 * time.Second}
 	cConfig := cfg.fleetConfig()
@@ -381,7 +384,7 @@ func runRetail(ctx context.Context, owner string, facts *engine.Facts, metrics e
 	if err != nil {
 		return retailError("fused fleet preparation", err)
 	}
-	executor, err := fleetexec.NewWorker(fleetexec.Config{Cluster: cConfig.Cluster, Owner: owner, LeaseTTL: 30 * time.Second, BatchSize: 20, TickInterval: 750 * time.Millisecond, Facts: facts, OnHealth: laneHealth(facts, engine.FamilyFleet, "executor")}, dStore, cluster, cluster, fleetexec.DelegateSigner{FeePayer: cfg.delegate, FeeOnly: cfg.feeOnly})
+	executor, err := fleetexec.NewWorker(fleetexec.Config{Cluster: cConfig.Cluster, Owner: owner, LeaseTTL: 30 * time.Second, BatchSize: 20, TickInterval: 750 * time.Millisecond, Facts: facts, OnHealth: laneHealth(ctx, facts, engine.FamilyFleet, "executor")}, dStore, cluster, cluster, fleetexec.DelegateSigner{FeePayer: cfg.delegate, FeeOnly: cfg.feeOnly})
 	if err != nil {
 		return retailError("fleet executor", err)
 	}
@@ -437,7 +440,14 @@ func runRetail(ctx context.Context, owner string, facts *engine.Facts, metrics e
 	return retailError("lanes", err)
 }
 
-func laneHealth(facts *engine.Facts, family engine.Family, lane string) func(error) {
+func isShutdownCancel(ctx context.Context, err error) bool {
+	return ctx != nil &&
+		errors.Is(ctx.Err(), context.Canceled) &&
+		!errors.Is(context.Cause(ctx), errFamilyLockLost) &&
+		errors.Is(err, context.Canceled)
+}
+
+func laneHealth(ctx context.Context, facts *engine.Facts, family engine.Family, lane string) func(error) {
 	return func(err error) {
 		switch {
 		case err == nil:
@@ -445,6 +455,8 @@ func laneHealth(facts *engine.Facts, family engine.Family, lane string) func(err
 		case errors.Is(err, fleetexec.ErrLookupPaused):
 			slog.Info("retail lookup paused", "family", family, "lane", lane)
 			facts.LaneSucceeded(family, lane)
+		case isShutdownCancel(ctx, err):
+			return
 		default:
 			slog.Error("retail lane tick failed", "family", family, "lane", lane, "error", engine.ErrorText(err))
 		}

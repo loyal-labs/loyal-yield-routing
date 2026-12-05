@@ -263,6 +263,16 @@ def journal_failures(unit, cursor, stopping_invocation=None):
                      or (event.get('msg') == 'backyard_exit_quote_comparison_unavailable'
                          and event.get('code') in ('exit_comparison_unknown_proceeds_mint', 'timeout')))):
             continue
+        # Older retail releases logged in-flight lane ticks cancelled by SIGTERM
+        # as errors during cutover. Ignore only context-canceled lane ticks from
+        # the retiring invocation; any error from the newly deployed invocation
+        # still blocks the rollout.
+        if (unit == 'loyal-retail.service' and stopping_invocation
+                and entry.get('_SYSTEMD_INVOCATION_ID') == stopping_invocation
+                and event.get('msg') == 'retail lane tick failed'
+                and isinstance(event.get('error'), str)
+                and 'context canceled' in event['error']):
+            continue
         name = str(event.get('msg', event.get('message', '')))
         if (str(event.get('level', '')).lower() in ('error', 'fatal', 'panic')
                 or name in ('backyard_operation_failed_after_send', 'backyard_worker_exit', 'backyard_latched',

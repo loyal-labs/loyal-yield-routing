@@ -1,17 +1,20 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/engine"
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 func retailKeyMaterialForTest(seed []byte) string {
@@ -195,5 +198,43 @@ func TestRetailFamiliesNameEachWriterOnce(t *testing.T) {
 		if _, err := retailFamilies(bad); err == nil {
 			t.Fatalf("RETAIL_FAMILIES=%q accepted", bad)
 		}
+	}
+}
+
+func TestRetailLaneHealthSuppressesOnlyGracefulShutdownCancel(t *testing.T) {
+	live := context.Background()
+	shutdown, cancelShutdown := context.WithCancel(context.Background())
+	cancelShutdown()
+	lockLost, cancelLockLost := context.WithCancelCause(context.Background())
+	cancelLockLost(errFamilyLockLost)
+
+	wrappedCancel := fmt.Errorf("getMultipleAccounts: %w", context.Canceled)
+	wrappedDeadline := fmt.Errorf("getMultipleAccounts: %w", context.DeadlineExceeded)
+
+	cases := []struct {
+		name      string
+		ctx       context.Context
+		err       error
+		wantError bool
+	}{
+		{"graceful_shutdown_wrapped_cancel", shutdown, wrappedCancel, false},
+		{"graceful_shutdown_deadline", shutdown, wrappedDeadline, true},
+		{"live_ctx_cancel", live, wrappedCancel, true},
+		{"lock_lost_cancel", lockLost, wrappedCancel, true},
+	}
+
+	orig := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(orig) })
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+			facts := engine.NewFacts(prometheus.NewRegistry())
+			laneHealth(tc.ctx, facts, engine.FamilyLookup, "lookup_planner")(tc.err)
+			gotError := strings.Contains(buf.String(), `"level":"ERROR"`)
+			if gotError != tc.wantError {
+				t.Fatalf("logged ERROR = %v, want %v (log=%q)", gotError, tc.wantError, buf.String())
+			}
+		})
 	}
 }
