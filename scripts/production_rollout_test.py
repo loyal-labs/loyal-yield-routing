@@ -265,6 +265,21 @@ class HealthTest(unittest.TestCase):
                 with patch.object(health, 'command', return_value=json.dumps(entry)):
                     self.assertEqual(bool(health.journal_failures(unit, 'cursor', stopping)), failed)
 
+    def test_retiring_retail_shutdown_cancel_does_not_block_cutover(self):
+        for unit, invocation, stopping, event, failed in (
+            ('loyal-retail.service', 'old', 'old', {'msg': 'retail lane tick failed', 'level': 'ERROR', 'family': 'lookup', 'lane': 'lookup_planner', 'error': 'getMultipleAccounts: rpc unavailable: context canceled'}, False),
+            ('loyal-retail.service', 'old', 'old', {'msg': 'retail lane tick failed', 'level': 'ERROR', 'family': 'autodeposit', 'lane': 'autodeposit_control', 'error': 'context canceled'}, False),
+            ('loyal-retail.service', 'new', 'old', {'msg': 'retail lane tick failed', 'level': 'ERROR', 'family': 'lookup', 'lane': 'lookup_planner', 'error': 'getMultipleAccounts: rpc unavailable: context canceled'}, True),
+            ('loyal-retail.service', 'old', None, {'msg': 'retail lane tick failed', 'level': 'ERROR', 'family': 'lookup', 'lane': 'lookup_planner', 'error': 'getMultipleAccounts: rpc unavailable: context canceled'}, True),
+            ('loyal-retail.service', 'old', 'old', {'msg': 'retail lane tick failed', 'level': 'ERROR', 'family': 'lookup', 'lane': 'lookup_planner', 'error': 'getMultipleAccounts: rpc unavailable: context deadline exceeded'}, True),
+            ('loyal-retail.service', 'old', 'old', {'msg': 'unexpected error', 'level': 'ERROR', 'error': 'context canceled'}, True),
+            ('loyal-backyard.service', 'old', 'old', {'msg': 'retail lane tick failed', 'level': 'ERROR', 'error': 'context canceled'}, True),
+        ):
+            with self.subTest(unit=unit, invocation=invocation, stopping=stopping, event=event):
+                entry = {'_SYSTEMD_INVOCATION_ID': invocation, 'MESSAGE': json.dumps(event)}
+                with patch.object(health, 'command', return_value=json.dumps(entry)):
+                    self.assertEqual(bool(health.journal_failures(unit, 'cursor', stopping)), failed)
+
     def test_missing_and_nonfinite_metrics_cannot_satisfy_health(self):
         for raw in (b'not a metric', b'loyal_family_failed_total NaN'):
             response = unittest.mock.MagicMock()
