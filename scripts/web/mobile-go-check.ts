@@ -24,7 +24,7 @@ Flags
   --help
 
 Environment
-  POLICY_KEYPAIR       test wallet key; run under: op run --env-file=.env.1password -- ...
+  POLICY_KEYPAIR       test wallet key; run under: opx run -- ...
   Needs: cd web && bun install --frozen-lockfile
 `;
 

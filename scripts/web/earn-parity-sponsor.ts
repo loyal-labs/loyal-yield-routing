@@ -6,7 +6,7 @@
 //   bun scripts/web/earn-parity-sponsor.ts --input <file.json>
 //     input: {wallet, sponsor, treasury, accountIndex, blockhash}; accountIndex is the settings
 //     index the create claims (ProgramConfig.smartAccountIndex + 1).
-//   op run --env-file=.env.1password -- sh -c 'bun scripts/web/earn-parity-sponsor.ts --simulate "$SOLANA_RPC_URL" --wallet <pubkey> --sponsor <funded pubkey>'
+//   opx run -- sh -c 'bun scripts/web/earn-parity-sponsor.ts --simulate "$SOLANA_RPC_URL" --wallet <pubkey> --sponsor <funded pubkey>'
 //     reads the live ProgramConfig and a fresh blockhash, prints the input it used (one JSON line)
 //     and the message, then runs simulateTransaction (sigVerify off). It never sends.
 //

@@ -101,7 +101,7 @@ The script reads the uid of the login. When the login is not root, every command
 - The release it replaces is the one the box is running now.
 - The `migrations/` folder has not changed since that release. When it has, apply the migrations first, then rerun with `--migrations-applied`.
 
-The `web`, `admin` and `stats` services take neither `--migrations-applied` nor `--stopped`. For `web`, run the command under `op run --env-file=.env.1password --` so that the build can read the public settings.
+The `web`, `admin` and `stats` services take neither `--migrations-applied` nor `--stopped`. For `web`, run the command under `opx run --` so that the build can read the public settings.
 
 `LOYAL_DEPLOY_DRY_RUN=1` runs every read and check, then stops before the first change. For `web`, `admin` and `stats`, a dry run builds the binary on your machine and makes no change on the box.
 

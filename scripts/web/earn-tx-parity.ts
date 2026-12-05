@@ -2,8 +2,8 @@
 // what it answers, so a Go port can be diffed against it field for field and byte for byte.
 //
 //   bun scripts/web/earn-tx-parity.ts --route <name> --input scripts/web/earn-parity/fixtures/<name>.json
-//   op run --env-file=.env.1password -- sh -c 'bun scripts/web/earn-tx-parity.ts --route <name> --input <fixture> --record'
-//   op run --env-file=.env.1password -- sh -c 'bun scripts/web/earn-tx-parity.ts --route <name> --input <fixture> --simulate'
+//   opx run -- sh -c 'bun scripts/web/earn-tx-parity.ts --route <name> --input <fixture> --record'
+//   opx run -- sh -c 'bun scripts/web/earn-tx-parity.ts --route <name> --input <fixture> --simulate'
 //
 // Needs `cd web && bun install --frozen-lockfile && bun run build:solana-packages` once.
 //
@@ -72,7 +72,7 @@ if (fixture.route !== values.route) throw new Error(`fixture is for route ${fixt
 
 const rpcUrl = (): string => {
   const url = process.env.SOLANA_RPC_URL;
-  if (!url) throw new Error("SOLANA_RPC_URL is unset; run under op run --env-file=.env.1password");
+  if (!url) throw new Error("SOLANA_RPC_URL is unset; run under opx run");
   return url;
 };
 const realFetch = globalThis.fetch;

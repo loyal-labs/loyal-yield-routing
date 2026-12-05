@@ -74,7 +74,7 @@ export type WalletKey = {
 export function walletKeyFromEnv(name = "POLICY_KEYPAIR"): WalletKey {
   const raw = process.env[name];
   if (!raw) {
-    throw new Error(`${name} is unset. Run under: op run --env-file=.env.1password -- bun <script>`);
+    throw new Error(`${name} is unset. Run under: opx run -- bun <script>`);
   }
   let seed: Uint8Array;
   try {
