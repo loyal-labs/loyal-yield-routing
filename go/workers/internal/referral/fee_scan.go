@@ -169,14 +169,25 @@ const (
 	feeBlockFetchConcurrency  = 2
 )
 
-func feeRetryRPC[T any](ctx context.Context, fn func() (T, error)) (T, error) {
+var (
+	referralRPCRetryBase = 250 * time.Millisecond
+	referralRPCRetryMax  = 4 * time.Second
+)
+
+func retryReferralRPC[T any](ctx context.Context, fn func() (T, error)) (T, error) {
+	return retryReferralRPCWhile(ctx, func(err error) bool {
+		return errors.Is(err, chain.ErrUnavailable)
+	}, fn)
+}
+
+func retryReferralRPCWhile[T any](ctx context.Context, retryable func(error) bool, fn func() (T, error)) (T, error) {
 	var zero T
-	for delay := 250 * time.Millisecond; ; delay *= 2 {
+	for delay := referralRPCRetryBase; ; delay *= 2 {
 		if err := ctx.Err(); err != nil {
 			return zero, err
 		}
 		v, err := fn()
-		if !errors.Is(err, chain.ErrUnavailable) || delay > 4*time.Second {
+		if err == nil || !retryable(err) || delay > referralRPCRetryMax {
 			return v, err
 		}
 		select {
@@ -185,6 +196,10 @@ func feeRetryRPC[T any](ctx context.Context, fn func() (T, error)) (T, error) {
 		case <-time.After(delay):
 		}
 	}
+}
+
+func feeRetryRPC[T any](ctx context.Context, fn func() (T, error)) (T, error) {
+	return retryReferralRPC(ctx, fn)
 }
 
 func feeHistoryLimit(page int) int {

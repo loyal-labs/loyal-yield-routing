@@ -40,7 +40,9 @@ type capitalFact struct {
 }
 
 func readCapitalFacts(ctx context.Context, c *chain.Client, authority earnmax.Authority, wallet solana.PublicKey, addresses []solana.PublicKey, from, to uint64, start time.Time) ([]capitalFact, string, error) {
-	oldest, err := c.FirstAvailableBlock(ctx)
+	oldest, err := retryReferralRPC(ctx, func() (uint64, error) {
+		return c.FirstAvailableBlock(ctx)
+	})
 	if err != nil {
 		return nil, "", err
 	}
@@ -54,7 +56,9 @@ func readCapitalFacts(ctx context.Context, c *chain.Client, authority earnmax.Au
 		var cursor solana.Signature
 		var lastSlot uint64
 		for page := 0; page < 3; page++ {
-			rows, err := c.History(ctx, address, pageSize, cursor, rpc.CommitmentFinalized, to)
+			rows, err := retryReferralRPC(ctx, func() ([]chain.Signed, error) {
+				return c.History(ctx, address, pageSize, cursor, rpc.CommitmentFinalized, to)
+			})
 			if err != nil {
 				return nil, "", err
 			}
@@ -91,7 +95,9 @@ func readCapitalFacts(ctx context.Context, c *chain.Client, authority earnmax.Au
 	for len(sigs) > 0 {
 		batch := sigs[:min(12, len(sigs))]
 		sigs = sigs[len(batch):]
-		executions, err := c.Executions(ctx, batch, rpc.CommitmentFinalized)
+		executions, err := retryReferralRPC(ctx, func() ([]*chain.Execution, error) {
+			return c.Executions(ctx, batch, rpc.CommitmentFinalized)
+		})
 		if err != nil {
 			return nil, "", err
 		}
@@ -126,9 +132,11 @@ func readCapitalFacts(ctx context.Context, c *chain.Client, authority earnmax.Au
 	return facts, gap, nil
 }
 
+var errMissingFinalizedClock = errors.New("missing finalized clock")
+
 func (r *CapitalReport) setClock(slot uint64, accounts []*chain.Account, launch, bound time.Time) error {
 	if len(accounts) == 0 || accounts[0] == nil || len(accounts[0].Data) != 40 || binary.LittleEndian.Uint64(accounts[0].Data) != slot {
-		return errors.New("missing finalized clock")
+		return errMissingFinalizedClock
 	}
 	r.Slot = slot
 	r.At = time.Unix(int64(binary.LittleEndian.Uint64(accounts[0].Data[32:])), 0).UTC()
@@ -136,6 +144,31 @@ func (r *CapitalReport) setClock(slot uint64, accounts []*chain.Account, launch,
 		return errors.New("finalized clock precedes eligibility")
 	}
 	return nil
+}
+
+type capitalSnapshot struct {
+	slot     uint64
+	at       time.Time
+	accounts []*chain.Account
+}
+
+// readCapitalSnapshot fetches finalized accounts and verifies that SysvarClock
+// matches the response context slot, retrying transient RPC lag or slot-boundary
+// clock mismatches without relaxing the atomic-bank invariant.
+func readCapitalSnapshot(ctx context.Context, c *chain.Client, keys []solana.PublicKey, minSlot uint64, launch, bound time.Time) (capitalSnapshot, error) {
+	return retryReferralRPCWhile(ctx, func(err error) bool {
+		return errors.Is(err, chain.ErrUnavailable) || errors.Is(err, errMissingFinalizedClock)
+	}, func() (capitalSnapshot, error) {
+		slot, ac, err := c.Accounts(ctx, keys, rpc.CommitmentFinalized, minSlot)
+		if err != nil {
+			return capitalSnapshot{}, err
+		}
+		var report CapitalReport
+		if err := report.setClock(slot, ac, launch, bound); err != nil {
+			return capitalSnapshot{}, err
+		}
+		return capitalSnapshot{slot: report.Slot, at: report.At, accounts: ac}, nil
+	})
 }
 
 // CollectCapital records finalized evidence for one already-bound referee. The
@@ -169,7 +202,9 @@ func (s *Store) CollectCapital(ctx context.Context, c *chain.Client, id string, 
 	if err != nil {
 		return out, err
 	}
-	genesis, err := c.GenesisHash(ctx)
+	genesis, err := retryReferralRPC(ctx, func() (solana.Hash, error) {
+		return c.GenesisHash(ctx)
+	})
 	if err != nil {
 		return out, err
 	}
@@ -187,19 +222,21 @@ func (s *Store) CollectCapital(ctx context.Context, c *chain.Client, id string, 
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return out, err
 	}
+	minSlot := launch
+	if priorSlot != nil && *priorSlot > minSlot {
+		minSlot = *priorSlot
+	}
 	if len(names) != 1 {
 		out.Coverage = "incomplete"
 		out.Reason = "ready_settings_unproved"
 		if priorAuthority == "" {
 			return out, nil
 		}
-		slot, ac, err := c.Accounts(ctx, []solana.PublicKey{solana.SysVarClockPubkey}, rpc.CommitmentFinalized, launch)
+		snap, err := readCapitalSnapshot(ctx, c, []solana.PublicKey{solana.SysVarClockPubkey}, minSlot, began, bound)
 		if err != nil {
 			return out, err
 		}
-		if err = out.setClock(slot, ac, began, bound); err != nil {
-			return out, err
-		}
+		out.Slot, out.At = snap.slot, snap.at
 		if dryRun {
 			return out, nil
 		}
@@ -221,13 +258,12 @@ func (s *Store) CollectCapital(ctx context.Context, c *chain.Client, id string, 
 	if err != nil {
 		return out, err
 	}
-	slot, ac, err := c.Accounts(ctx, []solana.PublicKey{solana.SysVarClockPubkey, settings, user.LPATA, escrow, user.Receipt}, rpc.CommitmentFinalized, launch)
+	snap, err := readCapitalSnapshot(ctx, c, []solana.PublicKey{solana.SysVarClockPubkey, settings, user.LPATA, escrow, user.Receipt}, minSlot, began, bound)
 	if err != nil {
 		return out, err
 	}
-	if err := out.setClock(slot, ac, began, bound); err != nil {
-		return out, err
-	}
+	slot, ac := snap.slot, snap.accounts
+	out.Slot, out.At = snap.slot, snap.at
 	start := began
 	if bound.After(start) {
 		start = bound
