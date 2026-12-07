@@ -1,1 +1,1 @@
-Improved accuracy of the Earn MAX performance chart.
+Fixed Earn chart date updates and blank screens when switching tabs quickly.
