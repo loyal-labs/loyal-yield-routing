@@ -162,17 +162,12 @@ CREATE TABLE IF NOT EXISTS kamino.supported_reserves (
   reserve text NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS loyal_yield.vault_position_snapshots (
-  id bigserial PRIMARY KEY,
-  observed_at timestamptz NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS loyal_yield.vault_position_snapshot_positions (
-  snapshot_id bigint NOT NULL,
+CREATE TABLE IF NOT EXISTS loyal_yield.vault_reserve_positions_current (
   reserve text NOT NULL,
   market text,
   amount_raw bigint NOT NULL,
-  has_value boolean NOT NULL
+  has_value boolean NOT NULL,
+  observed_at timestamptz NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS loyal_yield.user_yield_position_holding_events (
@@ -187,6 +182,8 @@ CREATE TABLE IF NOT EXISTS loyal_yield.user_yield_positions (
   wallet_address text NOT NULL,
   initial_reserve text NOT NULL,
   initial_market text,
+  current_reserve text,
+  current_market text,
   created_at timestamptz NOT NULL
 );
 
@@ -198,7 +195,7 @@ CREATE TABLE IF NOT EXISTS loyal_yield.user_yield_position_deposits (
 );
 
 TRUNCATE kamino.reserve_updates, kamino.supported_reserves,
-  loyal_yield.vault_position_snapshots, loyal_yield.vault_position_snapshot_positions,
+  loyal_yield.vault_reserve_positions_current,
   loyal_yield.user_yield_position_holding_events, loyal_yield.user_yield_positions,
   loyal_yield.user_yield_position_deposits;
 DROP TABLE IF EXISTS kamino.reserve_apy_backfill;
@@ -207,18 +204,15 @@ DROP TABLE IF EXISTS kamino.reserve_apy_backfill;
 		t.Fatalf("setup schema: %v", err)
 	}
 
-	// Held reserve from Oct 4 (2 days before retention cutoff Oct 6) through Dec 7.
+	// Held reserve from Dec 3 through Dec 7.
 	// Retained reserve_updates starts Dec 5 (so Dec 5 & Dec 6 roll up from reserve_updates;
-	// Oct 3..Dec 4 backfill from Kamino history API).
+	// Dec 2..Dec 4 backfill from Kamino history API).
 	seedSQL := `
 INSERT INTO kamino.supported_reserves (market, liquidity_mint, reserve)
 VALUES ('mkt-main', 'USDC', 'res-usdc');
 
-INSERT INTO loyal_yield.vault_position_snapshots (id, observed_at)
-VALUES (1, '2026-12-03T12:00:00Z');
-
-INSERT INTO loyal_yield.vault_position_snapshot_positions (snapshot_id, reserve, market, amount_raw, has_value)
-VALUES (1, 'res-usdc', 'mkt-main', 100000000, true);
+INSERT INTO loyal_yield.user_yield_position_holding_events (reserve, market, observed_at)
+VALUES ('res-usdc', 'mkt-main', '2026-12-03T12:00:00Z');
 
 INSERT INTO kamino.reserve_updates (observed_at, reserve, market, reserve_last_update_stale, supply_apy) VALUES
   ('2026-12-05T04:00:00Z', 'res-usdc', 'mkt-main', false, 0.05),

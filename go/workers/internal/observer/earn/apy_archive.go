@@ -153,28 +153,43 @@ func (a *APYArchiver) loadTargets(ctx context.Context) ([]archiveReserveTarget, 
 	qctx, cancel := context.WithTimeout(ctx, apyArchiveQueryTimeout)
 	defer cancel()
 	rows, err := a.neon.Query(qctx, `
-WITH held AS (
-  SELECT p.reserve, NULLIF(p.market, '') AS market, MIN(s.observed_at) AS earliest_at
-  FROM loyal_yield.vault_position_snapshot_positions p
-  JOIN loyal_yield.vault_position_snapshots s ON s.id = p.snapshot_id
-  WHERE p.has_value = true AND p.amount_raw > 0 AND p.reserve <> ''
-  GROUP BY p.reserve, NULLIF(p.market, '')
-  UNION ALL
+WITH vault_first_deposit AS (
+  SELECT settings, vault_index, wallet_address, MIN(confirmed_at) AS first_deposit_at
+  FROM loyal_yield.user_yield_position_deposits
+  GROUP BY settings, vault_index, wallet_address
+),
+held AS (
   SELECT h.reserve, NULLIF(h.market, '') AS market, MIN(h.observed_at) AS earliest_at
   FROM loyal_yield.user_yield_position_holding_events h
   WHERE h.reserve <> ''
   GROUP BY h.reserve, NULLIF(h.market, '')
   UNION ALL
+  SELECT c.reserve, NULLIF(c.market, '') AS market, MIN(c.observed_at) AS earliest_at
+  FROM loyal_yield.vault_reserve_positions_current c
+  WHERE c.has_value = true AND c.amount_raw > 0 AND c.reserve <> ''
+  GROUP BY c.reserve, NULLIF(c.market, '')
+  UNION ALL
   SELECT p.initial_reserve AS reserve,
          NULLIF(p.initial_market, '') AS market,
-         LEAST(MIN(p.created_at), COALESCE(MIN(d.confirmed_at), MIN(p.created_at))) AS earliest_at
+         MIN(LEAST(p.created_at, COALESCE(d.first_deposit_at, p.created_at))) AS earliest_at
   FROM loyal_yield.user_yield_positions p
-  LEFT JOIN loyal_yield.user_yield_position_deposits d
+  LEFT JOIN vault_first_deposit d
     ON d.settings = p.settings
    AND d.vault_index = p.vault_index
    AND d.wallet_address = p.wallet_address
   WHERE p.initial_reserve <> ''
   GROUP BY p.initial_reserve, NULLIF(p.initial_market, '')
+  UNION ALL
+  SELECT p.current_reserve AS reserve,
+         NULLIF(p.current_market, '') AS market,
+         MIN(LEAST(p.created_at, COALESCE(d.first_deposit_at, p.created_at))) AS earliest_at
+  FROM loyal_yield.user_yield_positions p
+  LEFT JOIN vault_first_deposit d
+    ON d.settings = p.settings
+   AND d.vault_index = p.vault_index
+   AND d.wallet_address = p.wallet_address
+  WHERE p.current_reserve IS NOT NULL AND p.current_reserve <> ''
+  GROUP BY p.current_reserve, NULLIF(p.current_market, '')
 )
 SELECT reserve, COALESCE(MAX(market), '') AS market, MIN(earliest_at) AS earliest_at
 FROM held
