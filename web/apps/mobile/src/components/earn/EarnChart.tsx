@@ -24,7 +24,10 @@ import Animated, {
 
 import { Skeleton } from "@/components/Skeleton";
 import { useEarnEarnings } from "@/hooks/wallet/useEarnEarnings";
-import type { EarnEarningsBar } from "@/lib/solana/earn/earn-api";
+import type {
+  EarnEarningsBar,
+  EarnEarningsFreshness,
+} from "@/lib/solana/earn/earn-api";
 import { getShowTips } from "@/lib/settings";
 
 const COLOR_WHITE = "#FFFFFF";
@@ -378,11 +381,13 @@ function ChartUnavailable() {
 }
 
 export function EarnChart({ walletAddress }: { walletAddress: string | null }) {
-  const { earnings, fetchedAtMs, status } = useEarnEarnings(walletAddress);
+  const { earnings, fetchedAtMs, freshness, status } =
+    useEarnEarnings(walletAddress);
   return (
     <EarnChartContent
       earnings={earnings}
       fetchedAtMs={fetchedAtMs}
+      freshness={freshness}
       status={status}
     />
   );
@@ -391,9 +396,13 @@ export function EarnChart({ walletAddress }: { walletAddress: string | null }) {
 export function EarnChartContent({
   earnings,
   fetchedAtMs,
+  freshness = "fresh",
   status,
   settled = false,
-}: ReturnType<typeof useEarnEarnings> & { settled?: boolean }) {
+}: Omit<ReturnType<typeof useEarnEarnings>, "freshness"> & {
+  freshness?: EarnEarningsFreshness | null;
+  settled?: boolean;
+}) {
   const bars = useMemo(() => earnings?.bars ?? [], [earnings]);
   const barCount = bars.length;
   const lastIndex = Math.max(0, barCount - 1);
@@ -538,6 +547,7 @@ export function EarnChartContent({
     setActiveIdx(lastIndex);
   }, [lastIndex]);
 
+  const isStale = !settled && freshness === "stale";
   const live = hasData && !scrubbing && activeIdx === lastIndex;
   const selectedBar = bars[activeIdx];
   const cursorCenterX =
@@ -570,7 +580,7 @@ export function EarnChartContent({
   return (
     <Animated.View style={[styles.root, rootAnimatedStyle]}>
       <EarningsValue
-        live={!settled && live}
+        live={!settled && !isStale && live}
         baseValue={daily[lastIndex] ?? 0}
         ratePerSecond={ratePerSecond}
         anchorMs={fetchedAtMs}
@@ -584,8 +594,10 @@ export function EarnChartContent({
       <View style={styles.subtitleRow}>
         {scrubbing && selectedBar ? (
           <Text style={styles.subtitleDate}>
-            {formatShortDate(selectedBar.endAt, settled)}
+            {formatShortDate(selectedBar.startAt, settled)}
           </Text>
+        ) : isStale ? (
+          <Text style={styles.subtitleDate}>Updating earnings…</Text>
         ) : (
           <Text style={styles.subtitleGain}>
             {settled
@@ -670,7 +682,7 @@ export function EarnChartContent({
           {hasData ? formatShortDate(bars[0].startAt, settled) : ""}
         </Text>
         <Text style={[styles.dateLabel, styles.dateEnd]}>
-          {hasData ? formatShortDate(bars[lastIndex].endAt, settled) : ""}
+          {hasData ? formatShortDate(bars[lastIndex].startAt, settled) : ""}
         </Text>
       </View>
     </Animated.View>

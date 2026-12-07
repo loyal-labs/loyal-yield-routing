@@ -714,7 +714,7 @@ test("verified checkpoints bound exposure reads and rebuild after historical cor
     | import("./earnings-read-service.server").EarnEarningsSnapshotRecord
     | null = null;
   let historyRevision = "history-1";
-  let apy = 0.1;
+  const apy = 0.1;
   const events = [
     ledgerEvent("deposit", "USDC", 100_000_000, start.toISOString()),
   ];
@@ -735,7 +735,9 @@ test("verified checkpoints bound exposure reads and rebuild after historical cor
     })
   );
   const bounds: (Date | undefined)[] = [];
+  const apyStarts: Date[] = [];
   let holdingReads = 0;
+  let dropApyBefore: Date | null = null;
   const deps: import("./earnings-read-service.server").EarnEarningsReadDependencies =
     {
       apyTimeoutMs: 1000,
@@ -762,12 +764,16 @@ test("verified checkpoints bound exposure reads and rebuild after historical cor
           (s) => !input.observedSince || s.observedAt >= input.observedSince
         );
       },
-      loadApySamples: async () =>
-        Array.from({ length: 6 }, (_, day) => ({
+      loadApySamples: async (args) => {
+        apyStarts.push(args.start);
+        return Array.from({ length: 6 }, (_, day) => ({
           observedAt: new Date(start.getTime() + day * 86400000),
           reserve: "reserve-a",
           supplyApy: apy,
-        })),
+        })).filter(
+          (sample) => !dropApyBefore || sample.observedAt >= dropApyBefore
+        );
+      },
       saveSnapshot: async (args) => {
         stored = {
           generatedAt: new Date(args.payload.generatedAt),
@@ -792,10 +798,13 @@ test("verified checkpoints bound exposure reads and rebuild after historical cor
     ledgerEvent("deposit", "PYUSD", 20_000_000, "2026-03-04T13:00:00Z")
   );
   now = new Date("2026-03-04T14:00:00Z");
+  dropApyBefore = new Date("2026-03-03T10:00:00Z");
   const incremental = await read();
   expect(bounds.at(-1)?.toISOString()).toBe("2026-03-04T00:00:00.000Z");
+  expect(apyStarts.at(-1)?.toISOString()).toBe("2026-03-04T00:00:00.000Z");
   expect(holdingReads).toBe(1);
   const checkpointAfter = stored!.checkpoint;
+  dropApyBefore = null;
   const full = await readEarnEarningsRangeSet(
     input,
     { ...deps, saveSnapshot: async () => {} },
@@ -813,9 +822,6 @@ test("verified checkpoints bound exposure reads and rebuild after historical cor
   }
   expect(checkpointAfter).toBeDefined();
   historyRevision = "corrected-old-exposure";
-  await read();
-  expect(bounds.at(-1)).toBeUndefined();
-  apy = 0.2;
   await read();
   expect(bounds.at(-1)).toBeUndefined();
   events[0] = { ...events[0], amountRaw: BigInt(110_000_000) };

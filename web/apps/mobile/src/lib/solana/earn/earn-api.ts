@@ -472,6 +472,14 @@ export type EarnEarningsResponse = EarningsRange;
 
 export type EarnEarningsBar = EarningsBar;
 
+export type EarnEarningsFreshness = "fresh" | "stale";
+
+export type EarnEarningsSnapshotPayload = {
+  earnings: EarnEarningsResponse;
+  freshness: EarnEarningsFreshness;
+  generatedAt: string | null;
+};
+
 // The server buckets bars by calendar day in this zone. Omitting it buckets in
 // UTC, which puts the wrong earnings in "today" for anyone far from it — and
 // disagrees with web, which sends the browser's zone.
@@ -483,9 +491,9 @@ function deviceTimezone(): string | null {
   }
 }
 
-export async function fetchEarnEarnings(
+export async function fetchEarnEarningsSnapshot(
   walletAddress: string,
-): Promise<EarnEarningsResponse> {
+): Promise<EarnEarningsSnapshotPayload> {
   const timezone = deviceTimezone();
   const query = new URLSearchParams(timezone ? { timezone } : {});
   const res = await earnWalletRead(
@@ -496,7 +504,18 @@ export async function fetchEarnEarnings(
     return throwEarnError(res, "Failed to load Earn earnings.");
   }
   const payload = (await res.json()) as EarningsRangeSet;
-  return payload.ranges["30D"];
+  return {
+    earnings: payload.ranges["30D"],
+    freshness: payload.freshness === "stale" ? "stale" : "fresh",
+    generatedAt: payload.generatedAt ?? null,
+  };
+}
+
+export async function fetchEarnEarnings(
+  walletAddress: string,
+): Promise<EarnEarningsResponse> {
+  const snapshot = await fetchEarnEarningsSnapshot(walletAddress);
+  return snapshot.earnings;
 }
 
 export type { EarnTransactionAccount } from "@loyal-labs/shared";

@@ -539,14 +539,17 @@ func rebuildEarningsRangeSet(ctx context.Context, input earningsReadInput, deps 
 		}
 	}
 
+	apyStart := *firstDepositAt
+	if checkpoint != nil {
+		apyStart = mustParseISO(checkpoint.At)
+	}
 	apyCtx, cancelApy := context.WithTimeout(ctx, deps.apyTimeout)
 	defer cancelApy()
 	apySamples, err := deps.loadApySamples(apyCtx, input, earningsApyArgs{
 		end:                now,
 		pathEvents:         []earningsPathEvent{},
 		portfolioSnapshots: portfolioSnapshots,
-		reserves:           checkpointReservesOrNil(checkpoint),
-		start:              *firstDepositAt,
+		start:              apyStart,
 	})
 	if err != nil {
 		var timeout *earningsApyTimeoutError
@@ -558,10 +561,6 @@ func rebuildEarningsRangeSet(ctx context.Context, input earningsReadInput, deps 
 
 	apyFingerprint := func(before time.Time, reserves []string) string {
 		return earningsApyFingerprint(apySamples, before.UnixMilli(), reserves)
-	}
-	if checkpoint != nil &&
-		checkpoint.ApyFingerprint != apyFingerprint(mustParseISO(checkpoint.At), checkpoint.Reserves) {
-		return readEarningsRangeSetFromScratch(ctx, input, deps)
 	}
 
 	coverage := getPortfolioEarningsCoverage(apySamples, now, portfolioSnapshots)
@@ -712,13 +711,6 @@ func rebuildEarningsRangeSet(ctx context.Context, input earningsReadInput, deps 
 		"sampleCount", coverage.SampleCount,
 		"totalMs", time.Since(startedAt).Milliseconds())
 	return payload, nil
-}
-
-func checkpointReservesOrNil(checkpoint *earningsCheckpointWire) []string {
-	if checkpoint == nil {
-		return nil
-	}
-	return checkpoint.Reserves
 }
 
 func buildCheckpointWire(at time.Time, firstDepositAt time.Time, historyFingerprint, ledgerFingerprint, apyFingerprint string, apySamples []reserveApySample, ranges EarningsRanges, seed earningsPortfolioSnapshot) (*earningsCheckpointWire, error) {
