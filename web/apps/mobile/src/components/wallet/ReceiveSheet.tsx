@@ -4,16 +4,13 @@ import {
   BottomSheetView,
 } from "@gorhom/bottom-sheet";
 import * as Haptics from "expo-haptics";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Alert, BackHandler, Keyboard, Share } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { track } from "@/lib/analytics/analytics";
 import { BRIDGE_EVENTS } from "@/lib/analytics/bridge-events";
-import {
-  presentSheetWhenOpen,
-  SheetBackdrop,
-} from "@/components/sheets/sheetFacts";
+import { SheetBackdrop } from "@/components/sheets/sheetFacts";
 import {
   DepositPicker,
   type DepositSelection,
@@ -28,6 +25,7 @@ import {
   type ReceiveTab,
   useReceiveBridge,
 } from "@/features/receive/useReceiveBridge";
+import { useControlledBottomSheetModal } from "@/hooks/useControlledBottomSheetModal";
 import { useFixedSheetLayout } from "@/hooks/useFixedSheetLayout";
 import { Pressable, Text, View } from "@/tw";
 
@@ -38,6 +36,7 @@ export type { ReceiveTab };
 type Page = "receive" | "assets" | "chains";
 type ReceiveSheetProps = {
   open: boolean;
+  openNonce?: number;
   onClose: () => void;
   walletAddress: string | null;
 };
@@ -79,6 +78,7 @@ export function ReceiveSheet(props: ReceiveSheetProps) {
 
 export function ReceiveSheetModal({
   open,
+  openNonce,
   onClose,
   walletAddress,
   tab,
@@ -90,17 +90,36 @@ export function ReceiveSheetModal({
   bridge: Bridge;
 }) {
   const { sheetHeight, snapPoints } = useFixedSheetLayout();
-  const ref = useRef<BottomSheetModal>(null);
-  useEffect(() => presentSheetWhenOpen(ref.current, open), [open]);
+  const [contentMounted, setContentMounted] = useState(open);
+
+  useEffect(() => {
+    if (open) {
+      setContentMounted(true);
+    }
+  }, [open, openNonce]);
+
+  const handleModalDismiss = useCallback(() => {
+    setContentMounted(false);
+    onClose();
+  }, [onClose]);
+
+  const { ref, handleChange, handleDismiss, requestDismiss } =
+    useControlledBottomSheetModal({
+      open,
+      openNonce,
+      onDismiss: handleModalDismiss,
+    });
 
   return (
     <BottomSheetModal
       ref={ref}
+      stackBehavior="replace"
       snapPoints={snapPoints}
       enableDynamicSizing={false}
       enablePanDownToClose
       backdropComponent={SheetBackdrop}
-      onDismiss={onClose}
+      onChange={handleChange}
+      onDismiss={handleDismiss}
       handleComponent={null}
       keyboardBehavior="extend"
       keyboardBlurBehavior="restore"
@@ -119,14 +138,14 @@ export function ReceiveSheetModal({
           borderTopRightRadius: 38,
         }}
       >
-        {open && (
+        {contentMounted && (
           <ReceiveContent
-            key={walletAddress}
+            key={`${walletAddress ?? ""}:${openNonce ?? 0}`}
             walletAddress={walletAddress}
             tab={tab}
             onTabChange={onTabChange}
             bridge={bridge}
-            dismiss={onClose}
+            dismiss={requestDismiss}
           />
         )}
       </BottomSheetView>

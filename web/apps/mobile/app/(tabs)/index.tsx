@@ -6,6 +6,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { ActivityIndicator, RefreshControl, StyleSheet } from "react-native";
@@ -270,10 +271,24 @@ export default function WalletScreen() {
     (earnMaxUsd ?? 0) > 0 ||
     (totalPortfolioUsd ?? 0) > 0;
 
-  const [isSendOpen, setIsSendOpen] = useState(false);
-  const [receiveTab, setReceiveTab] = useState<ReceiveTab | null>(null);
+  type ActiveWalletSheet =
+    | { kind: "send"; nonce: number }
+    | { kind: "receive"; tab: ReceiveTab; nonce: number }
+    | { kind: "bridge"; wallet: string; nonce: number }
+    | { kind: "swap"; nonce: number }
+    | { kind: "unshield"; nonce: number }
+    | null;
+
+  const [activeSheet, setActiveSheet] = useState<ActiveWalletSheet>(null);
+  const sheetNonceRef = useRef(0);
+  const nextSheetNonce = useCallback(() => {
+    sheetNonceRef.current += 1;
+    return sheetNonceRef.current;
+  }, []);
+
+  const receiveTab: ReceiveTab | null =
+    activeSheet?.kind === "receive" ? activeSheet.tab : null;
   const receiveBridge = useReceiveSheetBridge(walletAddress, receiveTab);
-  const [bridgeWallet, setBridgeWallet] = useState<string | null>(null);
   const activeBridgeWallet =
     receiveBridge.launched && isWalletUnlocked(state) ? walletAddress : null;
   const bridgeHolding = tokenHoldings.find(
@@ -285,18 +300,34 @@ export default function WalletScreen() {
     (bridgeHolding?.valueUsd != null && bridgeHolding.balance > 0
       ? bridgeHolding.valueUsd / bridgeHolding.balance
       : null);
-  useEffect(() => setBridgeWallet(null), [activeBridgeWallet]);
-  useEffect(() => setReceiveTab(null), [walletAddress]);
-  const [isSwapOpen, setIsSwapOpen] = useState(false);
-  const [isUnshieldOpen, setIsUnshieldOpen] = useState(false);
+
+  useEffect(() => {
+    setActiveSheet((cur) => (cur?.kind === "bridge" ? null : cur));
+  }, [activeBridgeWallet]);
+  useEffect(() => {
+    setActiveSheet((cur) => (cur?.kind === "receive" ? null : cur));
+  }, [walletAddress]);
+
+  const closeSheet = useCallback(
+    (kind: NonNullable<ActiveWalletSheet>["kind"]) => {
+      setActiveSheet((cur) => (cur?.kind === kind ? null : cur));
+    },
+    [],
+  );
 
   const openSend = useCallback(() => {
-    setIsSendOpen(true);
-  }, []);
+    setActiveSheet({ kind: "send", nonce: nextSheetNonce() });
+  }, [nextSheetNonce]);
 
   const openReceive = useCallback(() => {
     track(PORTFOLIO_EVENTS.openReceive);
-    setReceiveTab("Solana");
+    setActiveSheet({ kind: "receive", tab: "Solana", nonce: nextSheetNonce() });
+  }, [nextSheetNonce]);
+
+  const handleReceiveTabChange = useCallback((nextTab: ReceiveTab) => {
+    setActiveSheet((cur) =>
+      cur?.kind === "receive" ? { ...cur, tab: nextTab } : cur,
+    );
   }, []);
 
   const handleRefresh = useCallback(async () => {
@@ -467,7 +498,7 @@ export default function WalletScreen() {
               icon={<SwapIcon width={28} height={28} />}
               onPress={() => {
                 track(PORTFOLIO_EVENTS.openSwap);
-                setIsSwapOpen(true);
+                setActiveSheet({ kind: "swap", nonce: nextSheetNonce() });
               }}
             />
             {activeBridgeWallet ? (
@@ -476,7 +507,11 @@ export default function WalletScreen() {
                 icon={<BridgeIcon width={28} height={28} />}
                 onPress={() => {
                   track(BRIDGE_EVENTS.outOpened);
-                  setBridgeWallet(activeBridgeWallet);
+                  setActiveSheet({
+                    kind: "bridge",
+                    wallet: activeBridgeWallet,
+                    nonce: nextSheetNonce(),
+                  });
                 }}
               />
             ) : null}
@@ -486,7 +521,7 @@ export default function WalletScreen() {
                 icon={<ShieldOff size={28} color="#000" />}
                 onPress={() => {
                   void refreshShieldedBalances();
-                  setIsUnshieldOpen(true);
+                  setActiveSheet({ kind: "unshield", nonce: nextSheetNonce() });
                 }}
               />
             ) : null}
@@ -520,8 +555,9 @@ export default function WalletScreen() {
       </ScrollView>
 
       <SendSheet
-        open={isSendOpen}
-        onClose={() => setIsSendOpen(false)}
+        open={activeSheet?.kind === "send"}
+        openNonce={activeSheet?.kind === "send" ? activeSheet.nonce : undefined}
+        onClose={() => closeSheet("send")}
         solBalanceLamports={solBalanceLamports}
         solPriceUsd={solPriceUsd}
         tokenHoldings={tokenHoldings}
@@ -530,27 +566,37 @@ export default function WalletScreen() {
       />
 
       <ReceiveSheetModal
-        open={receiveTab !== null}
+        open={activeSheet?.kind === "receive"}
+        openNonce={
+          activeSheet?.kind === "receive" ? activeSheet.nonce : undefined
+        }
         tab={receiveTab ?? "Solana"}
-        onTabChange={setReceiveTab}
-        onClose={() => setReceiveTab(null)}
+        onTabChange={handleReceiveTabChange}
+        onClose={() => closeSheet("receive")}
         walletAddress={walletAddress}
         bridge={receiveBridge}
       />
 
       <BridgeOutSheet
-        open={bridgeWallet !== null && bridgeWallet === activeBridgeWallet}
+        open={
+          activeSheet?.kind === "bridge" &&
+          activeSheet.wallet === activeBridgeWallet
+        }
+        openNonce={
+          activeSheet?.kind === "bridge" ? activeSheet.nonce : undefined
+        }
         walletAddress={activeBridgeWallet}
         priceUsd={bridgePriceUsd}
         onClose={(submitted) => {
-          setBridgeWallet(null);
+          closeSheet("bridge");
           if (submitted) void requestRefresh("mutation");
         }}
       />
 
       <SwapSheet
-        open={isSwapOpen}
-        onClose={() => setIsSwapOpen(false)}
+        open={activeSheet?.kind === "swap"}
+        openNonce={activeSheet?.kind === "swap" ? activeSheet.nonce : undefined}
+        onClose={() => closeSheet("swap")}
         walletAddress={walletAddress}
         tokenHoldings={tokenHoldings}
         tokenDetailsByMint={tokenDetailsByMint}
@@ -558,8 +604,11 @@ export default function WalletScreen() {
       />
 
       <UnshieldSheet
-        open={isUnshieldOpen}
-        onClose={() => setIsUnshieldOpen(false)}
+        open={activeSheet?.kind === "unshield"}
+        openNonce={
+          activeSheet?.kind === "unshield" ? activeSheet.nonce : undefined
+        }
+        onClose={() => closeSheet("unshield")}
         balances={shieldedBalances}
         executeUnshield={executeUnshield}
         tokenHoldings={tokenHoldings}

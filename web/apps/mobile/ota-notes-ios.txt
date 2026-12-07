@@ -1,1 +1,1 @@
-Fixed Earn chart date updates and blank screens when switching tabs quickly.
+Fixed Bridge amount input clipping, wallet action modals, Earn chart date updates, and tab switching.
