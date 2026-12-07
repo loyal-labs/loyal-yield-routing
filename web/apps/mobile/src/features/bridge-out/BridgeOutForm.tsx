@@ -26,6 +26,7 @@ import {
   formatAmountInputDisplay,
   formatUsdAmount,
   SHEET_SETTLE_FOCUS_DELAY_MS,
+  useCaretBlink,
 } from "@/components/sheets/sheetFacts";
 import { useKeyboardRescueFocus } from "@/hooks/useKeyboardRescueFocus";
 import { formatSenderAddress } from "@/lib/solana/wallet/formatters";
@@ -180,6 +181,7 @@ export function BridgeOutForm({
   const reducedMotion = useReducedMotion();
   const PendingAmount = reducedMotion ? View : Skeleton;
   const [focused, setFocused] = useState(false);
+  const caretOn = useCaretBlink(focused);
   const focusOnMount = useRef(!amount.usdc);
   useEffect(() => {
     if (!settled || !focusOnMount.current) return;
@@ -195,6 +197,10 @@ export function BridgeOutForm({
   const rejected = out.quoteError?.code === "invalid_recipient";
   const inDollars = amount.dollars !== null;
   const entered = amount.dollars ?? amount.usdc;
+  const sendAmountDisplay = formatAmountInputDisplay(entered) || "0";
+  const sendAmountText = inDollars
+    ? `$${sendAmountDisplay}`
+    : sendAmountDisplay;
   const usdcAmount = Number(amount.usdc) || 0;
   const balance = balanceRaw === null ? null : bridgeAmountLabel(balanceRaw, 6);
   const quote = hasAmount && recipient && !out.insufficient ? out.quote : null;
@@ -297,39 +303,63 @@ export function BridgeOutForm({
             </Text>
             <View className="h-[48px] flex-row items-center gap-[8px]">
               <Pressable
-                accessible={false}
                 disabled={sending}
                 onPress={openKeyboard}
-                className="h-[48px] min-w-0 flex-1 flex-row items-center"
+                className="relative h-[48px] min-w-0 flex-1 flex-row items-center"
               >
-                {inDollars && (
-                  <Text className="text-[32px] leading-[38px] font-semibold text-black">
-                    $
+                <View
+                  className="max-w-full flex-row items-center"
+                  pointerEvents="none"
+                >
+                  <Text
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.55}
+                    style={{
+                      fontFamily: "Geist_600SemiBold",
+                      fontSize: 32,
+                      lineHeight: 40,
+                      color: "#000",
+                      includeFontPadding: false,
+                      flexShrink: 1,
+                    }}
+                  >
+                    {sendAmountText}
                   </Text>
-                )}
+                  <View
+                    style={{
+                      width: 2,
+                      height: 30,
+                      marginLeft: 2,
+                      borderRadius: 1,
+                      backgroundColor: "#000",
+                      opacity: focused && caretOn ? 1 : 0,
+                    }}
+                  />
+                </View>
                 <BottomSheetTextInput
                   ref={field}
                   accessibilityLabel="You send amount"
                   editable={!sending}
                   pointerEvents="none"
-                  placeholder="0"
-                  placeholderTextColor="#000"
+                  caretHidden
                   keyboardType="decimal-pad"
                   inputMode="decimal"
                   returnKeyType="done"
                   onSubmitEditing={Keyboard.dismiss}
                   onFocus={() => setFocused(true)}
                   onBlur={() => setFocused(false)}
-                  value={focused ? entered : formatAmountInputDisplay(entered)}
+                  value={entered}
                   onChangeText={changeAmount}
                   style={{
-                    flex: 1,
-                    minWidth: 0,
+                    position: "absolute",
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    opacity: 0,
                     padding: 0,
                     fontSize: 32,
-                    fontFamily: "Geist_600SemiBold",
-                    color: "#000",
-                    includeFontPadding: false,
                   }}
                 />
               </Pressable>

@@ -15,6 +15,7 @@ import {
   useSafeAreaInsets,
 } from "react-native-safe-area-context";
 
+import { useControlledBottomSheetModal } from "@/hooks/useControlledBottomSheetModal";
 import { track } from "@/lib/analytics/analytics";
 import { BRIDGE_EVENTS } from "@/lib/analytics/bridge-events";
 import { Text, View } from "@/tw";
@@ -34,49 +35,163 @@ import { BridgeOutStatus } from "./BridgeOutStatus";
 type Page =
   | { kind: "form" | "send" | "assets" | "recipient" }
   | { kind: "chains"; asset: string };
-type Props = {
+type FlowProps = {
   walletAddress: string;
   priceUsd: number | null;
-  onClose: (submitted: boolean) => void;
+  settled: boolean;
+  onRequestClose: () => void;
+  onSendingChange: (sending: boolean) => void;
+  onSubmittedChange: (submitted: boolean) => void;
 };
 
 export function BridgeOutSheet({
   open,
+  openNonce,
   walletAddress,
   priceUsd,
   onClose,
-}: Omit<Props, "walletAddress"> & {
+}: {
   open: boolean;
+  openNonce?: number;
   walletAddress: string | null;
+  priceUsd: number | null;
+  onClose: (submitted: boolean) => void;
 }) {
-  if (!open || !walletAddress) return null;
+  const { height } = useSafeAreaFrame();
+  const { top } = useSafeAreaInsets();
+  // The modal fills its host, including Android's navigation bar.
+  const sheetHeight = Math.floor(height - Math.max(height * 0.06, top + 12));
+  const snapPoints = useMemo(() => [sheetHeight], [sheetHeight]);
+  const [settled, setSettled] = useState(false);
+  const [sending, setSending] = useState(false);
+  const submittedRef = useRef(false);
+  const sessionCounterRef = useRef(0);
+  const [session, setSession] = useState<{
+    walletAddress: string;
+    id: number;
+  } | null>(null);
+
+  const shouldOpen = open && !!walletAddress;
   const price =
     priceUsd !== null && Number.isFinite(priceUsd) && priceUsd > 0
       ? priceUsd
       : null;
+
+  useEffect(() => {
+    if (shouldOpen && walletAddress) {
+      submittedRef.current = false;
+      setSending(false);
+      setSession((prev) => {
+        if (prev && prev.walletAddress === walletAddress && openNonce === undefined) {
+          return prev;
+        }
+        sessionCounterRef.current += 1;
+        return { walletAddress, id: sessionCounterRef.current };
+      });
+    }
+  }, [shouldOpen, walletAddress, openNonce]);
+
+  const handleModalDismiss = useCallback(() => {
+    const submitted = submittedRef.current;
+    submittedRef.current = false;
+    setSettled(false);
+    setSending(false);
+    setSession(null);
+    onClose(submitted);
+  }, [onClose]);
+
+  const handleModalChange = useCallback((index: number) => {
+    setSettled(index >= 0);
+  }, []);
+
+  const {
+    ref: sheet,
+    handleChange,
+    handleDismiss,
+    requestDismiss,
+  } = useControlledBottomSheetModal({
+    open: shouldOpen,
+    openNonce,
+    onDismiss: handleModalDismiss,
+    onChange: handleModalChange,
+  });
+
+  const backdrop = useCallback(
+    (props: BottomSheetBackdropProps) => (
+      <BottomSheetBackdrop
+        {...props}
+        appearsOnIndex={0}
+        disappearsOnIndex={-1}
+        opacity={0.4}
+        pressBehavior={sending ? "none" : "close"}
+      />
+    ),
+    [sending],
+  );
+
+  const handleSubmittedChange = useCallback((submitted: boolean) => {
+    submittedRef.current = submitted;
+  }, []);
+
   return (
-    <BridgeFlow
-      key={walletAddress}
-      walletAddress={walletAddress}
-      priceUsd={price}
-      onClose={onClose}
-    />
+    <BottomSheetModal
+      ref={sheet}
+      stackBehavior="replace"
+      snapPoints={snapPoints}
+      enableDynamicSizing={false}
+      enablePanDownToClose={!sending}
+      backdropComponent={backdrop}
+      onChange={handleChange}
+      onDismiss={handleDismiss}
+      handleComponent={null}
+      keyboardBehavior="extend"
+      keyboardBlurBehavior="restore"
+      android_keyboardInputMode="adjustResize"
+      backgroundStyle={{
+        backgroundColor: "#FFF",
+        borderTopLeftRadius: 38,
+        borderTopRightRadius: 38,
+      }}
+    >
+      <BottomSheetView
+        style={{
+          height: sheetHeight,
+          backgroundColor: "#FFF",
+          borderTopLeftRadius: 38,
+          borderTopRightRadius: 38,
+          overflow: "hidden",
+        }}
+      >
+        {session ? (
+          <BridgeFlow
+            key={`${session.walletAddress}:${session.id}`}
+            walletAddress={session.walletAddress}
+            priceUsd={price}
+            settled={settled}
+            onRequestClose={requestDismiss}
+            onSendingChange={setSending}
+            onSubmittedChange={handleSubmittedChange}
+          />
+        ) : null}
+      </BottomSheetView>
+    </BottomSheetModal>
   );
 }
 
-function BridgeFlow({ walletAddress, priceUsd, onClose }: Props) {
-  const sheet = useRef<BottomSheetModal>(null);
-  const { height } = useSafeAreaFrame();
-  const { top, bottom } = useSafeAreaInsets();
-  // The modal fills its host, including Android's navigation bar.
-  const sheetHeight = Math.floor(height - Math.max(height * 0.06, top + 12));
-  const snapPoints = useMemo(() => [sheetHeight], [sheetHeight]);
+function BridgeFlow({
+  walletAddress,
+  priceUsd,
+  settled,
+  onRequestClose,
+  onSendingChange,
+  onSubmittedChange,
+}: FlowProps) {
+  const { bottom } = useSafeAreaInsets();
   const keyboard = useAnimatedKeyboard();
   const keyboardPadding = useAnimatedStyle(() => ({
     flex: 1,
     paddingBottom: Math.max(bottom, keyboard.height.value),
   }));
-  const [settled, setSettled] = useState(false);
   const [page, setPage] = useState<Page>({ kind: "form" });
   const [selection, setSelection] = useState<{
     chain: string;
@@ -124,17 +239,22 @@ function BridgeFlow({ walletAddress, priceUsd, onClose }: Props) {
   const { step } = out;
   const result = step.kind === "form" || step.kind === "sending" ? null : step;
   const sending = step.kind === "sending";
+  const submitted = step.kind === "bridging" || step.kind === "filled";
 
   useEffect(() => {
-    sheet.current?.present();
-  }, []);
+    onSendingChange(sending);
+  }, [sending, onSendingChange]);
+
+  useEffect(() => {
+    onSubmittedChange(submitted);
+  }, [submitted, onSubmittedChange]);
 
   const back = useCallback(() => {
     if (sending) return;
     Keyboard.dismiss();
-    if (result || page.kind === "form") sheet.current?.dismiss();
+    if (result || page.kind === "form") onRequestClose();
     else setPage({ kind: page.kind === "chains" ? "assets" : "form" });
-  }, [sending, result, page.kind]);
+  }, [sending, result, page.kind, onRequestClose]);
 
   useEffect(() => {
     const listener = BackHandler.addEventListener("hardwareBackPress", () => {
@@ -144,18 +264,6 @@ function BridgeFlow({ walletAddress, priceUsd, onClose }: Props) {
     return () => listener.remove();
   }, [back]);
 
-  const backdrop = useCallback(
-    (props: BottomSheetBackdropProps) => (
-      <BottomSheetBackdrop
-        {...props}
-        appearsOnIndex={0}
-        disappearsOnIndex={-1}
-        opacity={0.4}
-        pressBehavior={sending ? "none" : "close"}
-      />
-    ),
-    [sending],
-  );
   const openPage = (kind: "form" | "assets" | "send" | "recipient") => {
     Keyboard.dismiss();
     setPage({ kind });
@@ -171,36 +279,7 @@ function BridgeFlow({ walletAddress, priceUsd, onClose }: Props) {
       ? "Select chain"
       : "You receive";
   return (
-    <BottomSheetModal
-      ref={sheet}
-      snapPoints={snapPoints}
-      enableDynamicSizing={false}
-      enablePanDownToClose={!sending}
-      backdropComponent={backdrop}
-      onChange={(index) => setSettled(index >= 0)}
-      onDismiss={() =>
-        onClose(step.kind === "bridging" || step.kind === "filled")
-      }
-      handleComponent={null}
-      keyboardBehavior="extend"
-      keyboardBlurBehavior="restore"
-      android_keyboardInputMode="adjustResize"
-      backgroundStyle={{
-        backgroundColor: "#FFF",
-        borderTopLeftRadius: 38,
-        borderTopRightRadius: 38,
-      }}
-    >
-      <BottomSheetView
-        style={{
-          height: sheetHeight,
-          backgroundColor: "#FFF",
-          borderTopLeftRadius: 38,
-          borderTopRightRadius: 38,
-          overflow: "hidden",
-        }}
-      >
-        <Animated.View onAccessibilityEscape={back} style={keyboardPadding}>
+    <Animated.View onAccessibilityEscape={back} style={keyboardPadding}>
           {!showRecipient && (
             <BridgeHeader
               title={title}
@@ -286,8 +365,6 @@ function BridgeFlow({ walletAddress, priceUsd, onClose }: Props) {
               }}
             />
           )}
-        </Animated.View>
-      </BottomSheetView>
-    </BottomSheetModal>
+    </Animated.View>
   );
 }

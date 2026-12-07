@@ -553,10 +553,36 @@ export default function TokenDetailScreen() {
   const { mint } = useLocalSearchParams<{ mint: string }>();
   const tokenMint = Array.isArray(mint) ? mint[0] : mint;
 
-  const [isSendOpen, setIsSendOpen] = useState(false);
-  const [scanOnOpen, setScanOnOpen] = useState(false);
-  const [isReceiveOpen, setIsReceiveOpen] = useState(false);
-  const [isSwapOpen, setIsSwapOpen] = useState(false);
+  type ActiveTokenSheet =
+    | { kind: "send"; scanOnOpen: boolean; nonce: number }
+    | { kind: "receive"; nonce: number }
+    | { kind: "swap"; nonce: number }
+    | null;
+
+  const [activeSheet, setActiveSheet] = useState<ActiveTokenSheet>(null);
+  const sheetNonceRef = useRef(0);
+  const nextSheetNonce = useCallback(() => {
+    sheetNonceRef.current += 1;
+    return sheetNonceRef.current;
+  }, []);
+  const closeSheet = useCallback(
+    (kind: NonNullable<ActiveTokenSheet>["kind"]) => {
+      setActiveSheet((cur) => (cur?.kind === kind ? null : cur));
+    },
+    [],
+  );
+  const openSend = useCallback(
+    (scanOnOpen: boolean) => {
+      setActiveSheet({ kind: "send", scanOnOpen, nonce: nextSheetNonce() });
+    },
+    [nextSheetNonce],
+  );
+  const openReceive = useCallback(() => {
+    setActiveSheet({ kind: "receive", nonce: nextSheetNonce() });
+  }, [nextSheetNonce]);
+  const openSwap = useCallback(() => {
+    setActiveSheet({ kind: "swap", nonce: nextSheetNonce() });
+  }, [nextSheetNonce]);
   const [isVerifySheetOpen, setIsVerifySheetOpen] = useState(false);
   const [isMoreOpen, setIsMoreOpen] = useState(false);
   const [moreAnchor, setMoreAnchor] = useState<MoreActionsAnchor | null>(null);
@@ -680,8 +706,7 @@ export default function TokenDetailScreen() {
         <Pressable
           onPress={() => {
             void Haptics.selectionAsync();
-            setScanOnOpen(true);
-            setIsSendOpen(true);
+            openSend(true);
           }}
           accessibilityRole="button"
           accessibilityLabel="Scan QR code"
@@ -939,8 +964,7 @@ export default function TokenDetailScreen() {
           icon={<ArrowUp size={24} color="#FFFFFF" strokeWidth={2} />}
           onPress={() => {
             void Haptics.selectionAsync();
-            setScanOnOpen(false);
-            setIsSendOpen(true);
+            openSend(false);
           }}
         />
         <ActionBarButton
@@ -949,7 +973,7 @@ export default function TokenDetailScreen() {
           icon={<ArrowDown size={24} color="#3C3C43" strokeWidth={2} opacity={0.6} />}
           onPress={() => {
             void Haptics.selectionAsync();
-            setIsReceiveOpen(true);
+            openReceive();
           }}
         />
         <MeasureView ref={moreButtonRef} collapsable={false}>
@@ -967,26 +991,33 @@ export default function TokenDetailScreen() {
       </View>
 
       <SendSheet
-        open={isSendOpen}
-        onClose={() => setIsSendOpen(false)}
+        open={activeSheet?.kind === "send"}
+        openNonce={activeSheet?.kind === "send" ? activeSheet.nonce : undefined}
+        onClose={() => closeSheet("send")}
         solBalanceLamports={solBalanceLamports}
         solPriceUsd={solPriceUsd}
         tokenHoldings={tokenHoldings}
         tokenDetailsByMint={tokenDetailsByMint}
         onSendComplete={handleActionComplete}
         initialMint={viewModel.mint}
-        initialShowScanner={scanOnOpen}
+        initialShowScanner={
+          activeSheet?.kind === "send" ? activeSheet.scanOnOpen : false
+        }
       />
 
       <ReceiveSheet
-        open={isReceiveOpen}
-        onClose={() => setIsReceiveOpen(false)}
+        open={activeSheet?.kind === "receive"}
+        openNonce={
+          activeSheet?.kind === "receive" ? activeSheet.nonce : undefined
+        }
+        onClose={() => closeSheet("receive")}
         walletAddress={walletAddress}
       />
 
       <SwapSheet
-        open={isSwapOpen}
-        onClose={() => setIsSwapOpen(false)}
+        open={activeSheet?.kind === "swap"}
+        openNonce={activeSheet?.kind === "swap" ? activeSheet.nonce : undefined}
+        onClose={() => closeSheet("swap")}
         walletAddress={walletAddress}
         tokenHoldings={tokenHoldings}
         tokenDetailsByMint={tokenDetailsByMint}
@@ -999,12 +1030,9 @@ export default function TokenDetailScreen() {
         open={isMoreOpen}
         onClose={() => setIsMoreOpen(false)}
         anchor={moreAnchor}
-        onSend={() => {
-          setScanOnOpen(false);
-          setIsSendOpen(true);
-        }}
-        onReceive={() => setIsReceiveOpen(true)}
-        onSwap={() => setIsSwapOpen(true)}
+        onSend={() => openSend(false)}
+        onReceive={openReceive}
+        onSwap={openSwap}
       />
 
       <TokenVerificationSheet

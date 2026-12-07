@@ -146,19 +146,43 @@ export function CategoryScreen({ category }: { category: WalletCategory }) {
   );
   const balance = splitUsd(totalUsd);
 
-  const [isSendOpen, setIsSendOpen] = useState(false);
-  const [scanOnOpen, setScanOnOpen] = useState(false);
-  const [isReceiveOpen, setIsReceiveOpen] = useState(false);
-  const [isSwapOpen, setIsSwapOpen] = useState(false);
-  const [unshieldMint, setUnshieldMint] = useState<string | null>(null);
-  const [isUnshieldOpen, setIsUnshieldOpen] = useState(false);
+  type ActiveCategorySheet =
+    | { kind: "send"; scanOnOpen: boolean; nonce: number }
+    | { kind: "receive"; nonce: number }
+    | { kind: "swap"; nonce: number }
+    | { kind: "unshield"; mint: string | null; nonce: number }
+    | null;
+
+  const [activeSheet, setActiveSheet] = useState<ActiveCategorySheet>(null);
+  const sheetNonceRef = useRef(0);
+  const nextSheetNonce = useCallback(() => {
+    sheetNonceRef.current += 1;
+    return sheetNonceRef.current;
+  }, []);
+  const closeSheet = useCallback(
+    (kind: NonNullable<ActiveCategorySheet>["kind"]) => {
+      setActiveSheet((cur) => (cur?.kind === kind ? null : cur));
+    },
+    [],
+  );
+  const openSend = useCallback(
+    (scanOnOpen: boolean) => {
+      setActiveSheet({ kind: "send", scanOnOpen, nonce: nextSheetNonce() });
+    },
+    [nextSheetNonce],
+  );
+  const openReceive = useCallback(() => {
+    setActiveSheet({ kind: "receive", nonce: nextSheetNonce() });
+  }, [nextSheetNonce]);
+  const openSwap = useCallback(() => {
+    setActiveSheet({ kind: "swap", nonce: nextSheetNonce() });
+  }, [nextSheetNonce]);
   const openUnshield = useCallback(
     (mint: string | null) => {
       void refreshShieldedBalances();
-      setUnshieldMint(mint);
-      setIsUnshieldOpen(true);
+      setActiveSheet({ kind: "unshield", mint, nonce: nextSheetNonce() });
     },
-    [refreshShieldedBalances],
+    [nextSheetNonce, refreshShieldedBalances],
   );
   const [isMoreOpen, setIsMoreOpen] = useState(false);
   const [moreAnchor, setMoreAnchor] = useState<MoreActionsAnchor | null>(null);
@@ -240,8 +264,7 @@ export function CategoryScreen({ category }: { category: WalletCategory }) {
               <Pressable
                 onPress={() => {
                   void Haptics.selectionAsync();
-                  setScanOnOpen(true);
-                  setIsSendOpen(true);
+                  openSend(true);
                 }}
                 accessibilityRole="button"
                 accessibilityLabel="Scan QR code"
@@ -349,8 +372,7 @@ export function CategoryScreen({ category }: { category: WalletCategory }) {
                 icon={<ArrowUp size={24} color="#FFFFFF" strokeWidth={2} />}
                 onPress={() => {
                   void Haptics.selectionAsync();
-                  setScanOnOpen(false);
-                  setIsSendOpen(true);
+                  openSend(false);
                 }}
               />
               <ActionBarButton
@@ -366,7 +388,7 @@ export function CategoryScreen({ category }: { category: WalletCategory }) {
                 }
                 onPress={() => {
                   void Haptics.selectionAsync();
-                  setIsReceiveOpen(true);
+                  openReceive();
                 }}
               />
               <MeasureView ref={moreButtonRef} collapsable={false}>
@@ -389,26 +411,33 @@ export function CategoryScreen({ category }: { category: WalletCategory }) {
       </CardExpandTransition>
 
       <SendSheet
-        open={isSendOpen}
-        onClose={() => setIsSendOpen(false)}
+        open={activeSheet?.kind === "send"}
+        openNonce={activeSheet?.kind === "send" ? activeSheet.nonce : undefined}
+        onClose={() => closeSheet("send")}
         solBalanceLamports={solBalanceLamports}
         solPriceUsd={solPriceUsd}
         tokenHoldings={tokenHoldings}
         tokenDetailsByMint={tokenDetailsByMint}
         onSendComplete={refresh}
         initialMint={initialMint}
-        initialShowScanner={scanOnOpen}
+        initialShowScanner={
+          activeSheet?.kind === "send" ? activeSheet.scanOnOpen : false
+        }
       />
 
       <ReceiveSheet
-        open={isReceiveOpen}
-        onClose={() => setIsReceiveOpen(false)}
+        open={activeSheet?.kind === "receive"}
+        openNonce={
+          activeSheet?.kind === "receive" ? activeSheet.nonce : undefined
+        }
+        onClose={() => closeSheet("receive")}
         walletAddress={walletAddress}
       />
 
       <SwapSheet
-        open={isSwapOpen}
-        onClose={() => setIsSwapOpen(false)}
+        open={activeSheet?.kind === "swap"}
+        openNonce={activeSheet?.kind === "swap" ? activeSheet.nonce : undefined}
+        onClose={() => closeSheet("swap")}
         walletAddress={walletAddress}
         tokenHoldings={tokenHoldings}
         tokenDetailsByMint={tokenDetailsByMint}
@@ -417,13 +446,18 @@ export function CategoryScreen({ category }: { category: WalletCategory }) {
       />
 
       <UnshieldSheet
-        open={isUnshieldOpen}
-        onClose={() => setIsUnshieldOpen(false)}
+        open={activeSheet?.kind === "unshield"}
+        openNonce={
+          activeSheet?.kind === "unshield" ? activeSheet.nonce : undefined
+        }
+        onClose={() => closeSheet("unshield")}
         balances={shieldedBalances}
         executeUnshield={executeUnshield}
         tokenHoldings={tokenHoldings}
         tokenDetailsByMint={tokenDetailsByMint}
-        initialMint={unshieldMint}
+        initialMint={
+          activeSheet?.kind === "unshield" ? activeSheet.mint : null
+        }
         onUnshieldComplete={refresh}
       />
 
@@ -431,12 +465,9 @@ export function CategoryScreen({ category }: { category: WalletCategory }) {
         open={isMoreOpen}
         onClose={() => setIsMoreOpen(false)}
         anchor={moreAnchor}
-        onSend={() => {
-          setScanOnOpen(false);
-          setIsSendOpen(true);
-        }}
-        onReceive={() => setIsReceiveOpen(true)}
-        onSwap={() => setIsSwapOpen(true)}
+        onSend={() => openSend(false)}
+        onReceive={openReceive}
+        onSwap={openSwap}
         onUnshield={
           shieldedBalances.length > 0 ? () => openUnshield(null) : undefined
         }

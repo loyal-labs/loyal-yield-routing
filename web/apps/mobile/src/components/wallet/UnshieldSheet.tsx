@@ -16,6 +16,7 @@ import {
   resolveShieldedRow,
   type ShieldedRow,
 } from "@/components/wallet/shielded-balance";
+import { useControlledBottomSheetModal } from "@/hooks/useControlledBottomSheetModal";
 import { useFixedSheetLayout } from "@/hooks/useFixedSheetLayout";
 import type { TokenDetailsByMint } from "@/hooks/wallet/useTokenDetails";
 import { getSolanaEnv } from "@/lib/solana/rpc/connection";
@@ -29,6 +30,7 @@ const MUTED = "rgba(60,60,67,0.6)";
 
 type UnshieldSheetProps = {
   open: boolean;
+  openNonce?: number;
   onClose: () => void;
   balances: ShieldedBalance[];
   executeUnshield: (tokenMint: string) => Promise<UnshieldResult>;
@@ -42,6 +44,7 @@ type Phase = "confirm" | "pick" | "result";
 
 export function UnshieldSheet({
   open,
+  openNonce,
   onClose,
   balances,
   executeUnshield,
@@ -51,11 +54,21 @@ export function UnshieldSheet({
   onUnshieldComplete,
 }: UnshieldSheetProps) {
   const { sheetHeight, snapPoints } = useFixedSheetLayout(0.6);
-  const bottomSheetRef = useRef<BottomSheetModal>(null);
   const [phase, setPhase] = useState<Phase>("confirm");
   const [selectedMint, setSelectedMint] = useState<string | null>(null);
   const [isPending, setIsPending] = useState(false);
   const [outcome, setOutcome] = useState<{ row: ShieldedRow; result: UnshieldResult } | null>(null);
+
+  const {
+    ref: bottomSheetRef,
+    handleChange: handleModalChange,
+    handleDismiss: handleModalDismiss,
+    requestDismiss,
+  } = useControlledBottomSheetModal({
+    open,
+    openNonce,
+    onDismiss: onClose,
+  });
 
   const rows = useMemo(
     () => balances.map((b) => resolveShieldedRow(b, tokenHoldings, tokenDetailsByMint)),
@@ -64,16 +77,17 @@ export function UnshieldSheet({
   const selected =
     rows.find((r) => r.mint === (selectedMint ?? initialMint)) ?? rows[0] ?? null;
 
+  const prevOpenKeyRef = useRef<number | null>(null);
   useEffect(() => {
+    const nextOpenKey = open ? (openNonce ?? 1) : null;
+    if (prevOpenKeyRef.current === nextOpenKey) return;
+    prevOpenKeyRef.current = nextOpenKey;
     if (open) {
       setPhase("confirm");
       setSelectedMint(initialMint ?? null);
       setOutcome(null);
-      bottomSheetRef.current?.present();
-    } else {
-      bottomSheetRef.current?.dismiss();
     }
-  }, [open, initialMint]);
+  }, [open, openNonce, initialMint]);
 
   const handleUnshield = useCallback(async () => {
     if (!selected || isPending) return;
@@ -106,11 +120,13 @@ export function UnshieldSheet({
   return (
     <BottomSheetModal
       ref={bottomSheetRef}
+      stackBehavior="replace"
       snapPoints={snapPoints}
       enableDynamicSizing={false}
       enablePanDownToClose={!isPending}
       backdropComponent={renderBackdrop}
-      onDismiss={onClose}
+      onChange={handleModalChange}
+      onDismiss={handleModalDismiss}
       handleComponent={null}
       backgroundStyle={{ borderTopLeftRadius: 38, borderTopRightRadius: 38 }}
     >
@@ -143,7 +159,7 @@ export function UnshieldSheet({
           <ResultStep
             row={outcome.row}
             result={outcome.result}
-            onClose={onClose}
+            onClose={requestDismiss}
             onRetry={() => setPhase("confirm")}
           />
         ) : (
@@ -152,7 +168,7 @@ export function UnshieldSheet({
             canPick={rows.length > 1}
             isPending={isPending}
             onPick={() => setPhase("pick")}
-            onClose={onClose}
+            onClose={requestDismiss}
             onConfirm={() => void handleUnshield()}
           />
         )}

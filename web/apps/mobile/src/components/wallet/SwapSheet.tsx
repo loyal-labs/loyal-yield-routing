@@ -27,6 +27,7 @@ import Animated, {
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { useControlledBottomSheetModal } from "@/hooks/useControlledBottomSheetModal";
 import { useFixedSheetLayout } from "@/hooks/useFixedSheetLayout";
 import { useKeyboardRescueFocus } from "@/hooks/useKeyboardRescueFocus";
 
@@ -68,7 +69,6 @@ import {
   formatUsdAmount,
   formatWithCommas,
   MascotReveal,
-  presentSheetWhenOpen,
   SendingSpinner,
   SheetBackdrop,
   solscanExplorerUrl,
@@ -88,6 +88,7 @@ type SwapStep = "form" | "confirm" | "result";
 
 type SwapSheetProps = {
   open: boolean;
+  openNonce?: number;
   onClose: () => void;
   walletAddress: string | null;
   tokenHoldings: TokenHolding[];
@@ -232,6 +233,7 @@ function resolveInitialSwapMints(params: {
 
 export function SwapSheet({
   open,
+  openNonce,
   onClose,
   walletAddress,
   tokenHoldings,
@@ -241,7 +243,6 @@ export function SwapSheet({
   initialToMint,
 }: SwapSheetProps) {
   const { signer } = useWallet();
-  const bottomSheetRef = useRef<BottomSheetModal>(null);
   const { sheetHeight, snapPoints } = useFixedSheetLayout();
   const sheetSettledRef = useRef(false);
   const swapInputRef = useRef<TextInput | null>(null);
@@ -305,11 +306,11 @@ export function SwapSheet({
   const isValidAmount = amountNum > 0 && amountNum <= fromBalance;
   const isFormValid = isValidAmount && !!quote && fromMint !== toMint;
 
-  const prevOpenRef = useRef<boolean | null>(null);
+  const prevOpenKeyRef = useRef<number | null>(null);
   useEffect(() => {
-    const wasOpen = prevOpenRef.current;
-    prevOpenRef.current = open;
-    if (wasOpen === open) return;
+    const nextOpenKey = open ? (openNonce ?? 1) : null;
+    if (prevOpenKeyRef.current === nextOpenKey) return;
+    prevOpenKeyRef.current = nextOpenKey;
     if (open) {
       const initialMints = resolveInitialSwapMints({
         initialFromMint,
@@ -317,7 +318,6 @@ export function SwapSheet({
         holdings: tokenHoldings,
         toPickerTokens,
       });
-      presentSheetWhenOpen(bottomSheetRef.current, open);
       setStep("form");
       setFromMint(initialMints.fromMint);
       setToMint(initialMints.toMint);
@@ -334,10 +334,8 @@ export function SwapSheet({
       setIsSwapping(false);
       setShowFromPicker(false);
       setShowToPicker(false);
-    } else {
-      presentSheetWhenOpen(bottomSheetRef.current, open);
     }
-  }, [open, initialFromMint, initialToMint, tokenHoldings, toPickerTokens]);
+  }, [open, openNonce, initialFromMint, initialToMint, tokenHoldings, toPickerTokens]);
 
   const feeEstimateFlowKey = useMemo(
     () =>
@@ -481,6 +479,18 @@ export function SwapSheet({
   );
   useSheetSettledRefocus(sheetSettledRef, focusActiveInput);
 
+  const {
+    ref: bottomSheetRef,
+    handleChange: handleModalChange,
+    handleDismiss: handleModalDismiss,
+    requestDismiss,
+  } = useControlledBottomSheetModal({
+    open,
+    openNonce,
+    onDismiss: onClose,
+    onChange: handleSheetChange,
+  });
+
   const outAmount = useMemo(() => {
     if (!quote || !toHolding) return null;
     const decimals = toHolding.decimals ?? 9;
@@ -620,9 +630,8 @@ export function SwapSheet({
   ]);
 
   const handleClose = useCallback(() => {
-    bottomSheetRef.current?.dismiss();
-    onClose();
-  }, [onClose]);
+    requestDismiss();
+  }, [requestDismiss]);
 
   const selectFromToken = useCallback(
     (mint: string) => {
@@ -662,12 +671,13 @@ export function SwapSheet({
   return (
     <BottomSheetModal
       ref={bottomSheetRef}
+      stackBehavior="replace"
       snapPoints={snapPoints}
       enableDynamicSizing={false}
       enablePanDownToClose={step !== "result" || !isSwapping}
       backdropComponent={SheetBackdrop}
-      onDismiss={onClose}
-      onChange={handleSheetChange}
+      onDismiss={handleModalDismiss}
+      onChange={handleModalChange}
       handleComponent={null}
       backgroundStyle={{ borderTopLeftRadius: 38, borderTopRightRadius: 38 }}
       keyboardBehavior="extend"
@@ -1228,7 +1238,12 @@ function FormStep({
               >
                 <Text
                   className="font-semibold text-black"
-                  style={{ fontSize: 32, lineHeight: 36, flexShrink: 1 }}
+                  style={{
+                    fontSize: 32,
+                    lineHeight: 40,
+                    includeFontPadding: false,
+                    flexShrink: 1,
+                  }}
                   numberOfLines={1}
                 >
                   {swapBig}

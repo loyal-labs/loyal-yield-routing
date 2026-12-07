@@ -32,6 +32,7 @@ import Animated, {
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { QrScannerModal } from "@/components/wallet/QrScannerModal";
+import { useControlledBottomSheetModal } from "@/hooks/useControlledBottomSheetModal";
 import { useFixedSheetLayout } from "@/hooks/useFixedSheetLayout";
 import { useKeyboardRescueFocus } from "@/hooks/useKeyboardRescueFocus";
 
@@ -47,7 +48,6 @@ import {
   isValidSolanaAddress,
   MascotReveal,
   SCREEN_WIDTH,
-  presentSheetWhenOpen,
   SendingSpinner,
   SheetBackdrop,
   solscanExplorerUrl,
@@ -140,6 +140,7 @@ function deriveRecentRecipients(transactions: Transaction[]): RecentRecipient[] 
 
 type SendSheetProps = {
   open: boolean;
+  openNonce?: number;
   onClose: () => void;
   solBalanceLamports: number | null;
   solPriceUsd: number | null;
@@ -282,6 +283,7 @@ function resolveInitialSendKey(
 
 export function SendSheet({
   open,
+  openNonce,
   onClose,
   solBalanceLamports,
   solPriceUsd,
@@ -292,7 +294,6 @@ export function SendSheet({
   initialShowScanner,
 }: SendSheetProps) {
   const { signer, publicKey } = useWallet();
-  const bottomSheetRef = useRef<BottomSheetModal>(null);
   const { sheetHeight, snapPoints } = useFixedSheetLayout();
   const recipientInputRef = useRef<{ focus: () => void } | null>(null);
   const amountInputRef = useRef<{ focus: () => void } | null>(null);
@@ -399,12 +400,11 @@ export function SendSheet({
     return true;
   }, [cameraPermission, requestCameraPermission]);
 
-  const prevOpenRef = useRef<boolean | null>(null);
+  const prevOpenKeyRef = useRef<number | null>(null);
   useEffect(() => {
-    const wasOpen = prevOpenRef.current;
-    prevOpenRef.current = open;
-    if (wasOpen === open) return;
-    presentSheetWhenOpen(bottomSheetRef.current, open);
+    const nextOpenKey = open ? (openNonce ?? 1) : null;
+    if (prevOpenKeyRef.current === nextOpenKey) return;
+    prevOpenKeyRef.current = nextOpenKey;
     if (open) {
       setStep("recipient");
       setShowQrScanner(false);
@@ -426,7 +426,7 @@ export function SendSheet({
         void openQrScanner();
       }
     }
-  }, [open, sendAssets, initialMint, initialShowScanner, openQrScanner]);
+  }, [open, openNonce, sendAssets, initialMint, initialShowScanner, openQrScanner]);
 
   const handleSend = useCallback(async () => {
     if (!isFormValid || isSending) return;
@@ -487,13 +487,6 @@ export function SendSheet({
     onSendComplete,
     signer,
   ]);
-
-  const handleClose = useCallback(() => {
-    setShowQrScanner(false);
-    setShowTokenPicker(false);
-    bottomSheetRef.current?.dismiss();
-    onClose();
-  }, [onClose]);
 
   const toggleCurrency = useCallback(() => {
     if (!tokenPriceUsd) return;
@@ -590,16 +583,35 @@ export function SendSheet({
   );
   useSheetSettledRefocus(sheetSettledRef, focusActiveInput);
 
+  const {
+    ref: bottomSheetRef,
+    handleChange: handleModalChange,
+    handleDismiss: handleModalDismiss,
+    requestDismiss,
+  } = useControlledBottomSheetModal({
+    open,
+    openNonce,
+    onDismiss: onClose,
+    onChange: handleSheetChange,
+  });
+
+  const handleClose = useCallback(() => {
+    setShowQrScanner(false);
+    setShowTokenPicker(false);
+    requestDismiss();
+  }, [requestDismiss]);
+
   return (
     <>
     <BottomSheetModal
       ref={bottomSheetRef}
+      stackBehavior="replace"
       snapPoints={snapPoints}
       enableDynamicSizing={false}
       enablePanDownToClose={step !== "result" || !isSending}
       backdropComponent={SheetBackdrop}
-      onDismiss={onClose}
-      onChange={handleSheetChange}
+      onDismiss={handleModalDismiss}
+      onChange={handleModalChange}
       handleComponent={null}
       backgroundStyle={{ borderTopLeftRadius: 38, borderTopRightRadius: 38 }}
       keyboardBehavior="extend"
