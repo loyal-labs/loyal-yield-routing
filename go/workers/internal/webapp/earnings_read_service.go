@@ -279,7 +279,8 @@ func loadEarningsSnapshotForRead(ctx context.Context, input earningsReadInput, d
 
 func earningsReadFailure(err error, snapshot *earningsSnapshotRecord, now, startedAt time.Time) (EarningsRangeSet, error) {
 	var history *earningsHistoryError
-	unavailable, isUnavailable := err.(*earningsUnavailableError)
+	var unavailable *earningsUnavailableError
+	isUnavailable := errors.As(err, &unavailable)
 	if errors.As(err, &history) {
 		unavailable = &earningsUnavailableError{
 			code:       earningsIncompleteCode,
@@ -296,10 +297,27 @@ func earningsReadFailure(err error, snapshot *earningsSnapshotRecord, now, start
 		reason = "refresh_in_progress"
 	}
 	if snapshot != nil {
-		slog.Warn("earnings-read stale",
+		attrs := []any{
 			"staleReason", reason,
 			"outcome", snapshot.payload.Outcome,
-			"staleAgeMs", time.Since(startedAt).Milliseconds())
+			"staleAgeMs", time.Since(startedAt).Milliseconds(),
+		}
+		if isUnavailable {
+			if unavailable.detailCode != "" {
+				attrs = append(attrs, "errorDetailCode", unavailable.detailCode)
+			}
+			if unavailable.coverage != nil {
+				attrs = append(attrs,
+					"missingReserves", unavailable.coverage.MissingReserves,
+					"gappedReserves", unavailable.coverage.GappedReserves,
+					"staleReserves", unavailable.coverage.StaleReserves,
+				)
+				if unavailable.coverage.MaxSampleGapMs != nil {
+					attrs = append(attrs, "maxSampleGapMs", *unavailable.coverage.MaxSampleGapMs)
+				}
+			}
+		}
+		slog.Warn("earnings-read stale", attrs...)
 		return staleSnapshotOverlay(*snapshot, now, reason), nil
 	}
 	if isUnavailable {

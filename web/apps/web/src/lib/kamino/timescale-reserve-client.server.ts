@@ -489,7 +489,7 @@ export class TimescaleReserveClient {
       return [];
     }
 
-    const sampleIntervalSeconds = args.sampleIntervalSeconds ?? 24 * 60 * 60;
+    const sampleIntervalSeconds = args.sampleIntervalSeconds ?? 12 * 60 * 60;
     const endIso = args.end.toISOString();
     const startIso = args.start.toISOString();
     const rows = await this.sqlClient<

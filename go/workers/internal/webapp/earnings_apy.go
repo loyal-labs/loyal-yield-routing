@@ -12,6 +12,11 @@ import (
 // rows at or above it are curated-API sentinels, not real yields.
 const earningsDefaultMaxSupplyApy = 0.5
 
+// earningsApySampleIntervalSeconds matches the 12-hour archive cadence in
+// kamino.reserve_apy_backfill so ~21-32h upstream Kamino outages cannot fall
+// between wider sampling buckets and trip the 36-hour coverage gate.
+const earningsApySampleIntervalSeconds = 12 * 60 * 60
+
 const earningsApyQuery = `WITH requested_reserves AS (
   SELECT unnest($1::text[]) AS reserve
 ),
@@ -168,9 +173,8 @@ func newEarningsApyLoader(timescale *pgxpool.Pool) func(context.Context, earning
 		if len(reserves) == 0 {
 			return []reserveApySample{}, nil
 		}
-		const sampleIntervalSeconds = 24 * 60 * 60
 		rows, err := timescale.Query(ctx, earningsApyQuery,
-			reserves, args.start, args.end, earningsDefaultMaxSupplyApy, sampleIntervalSeconds)
+			reserves, args.start, args.end, earningsDefaultMaxSupplyApy, earningsApySampleIntervalSeconds)
 		if err != nil {
 			return nil, err
 		}

@@ -88,6 +88,39 @@ func TestParseAndReduceKaminoHistorySamples(t *testing.T) {
 	}
 }
 
+func TestReduceToHalfDaySamplesPreservesPostOutageBoundary(t *testing.T) {
+	// Mirrors Kamino's real Aug 6 15:00Z -> Aug 7 12:00Z (21h) API outage:
+	// keeping Aug 7 12:00Z alongside Aug 7 23:00Z keeps the stored gap at 21h
+	// instead of bloating it to 32h.
+	points := []archiveAPYSample{
+		{observedAt: time.Date(2026, 8, 6, 11, 0, 0, 0, time.UTC), supplyAPY: 0.05},
+		{observedAt: time.Date(2026, 8, 6, 12, 0, 0, 0, time.UTC), supplyAPY: 0.051},
+		{observedAt: time.Date(2026, 8, 6, 15, 0, 0, 0, time.UTC), supplyAPY: 0.052},
+		{observedAt: time.Date(2026, 8, 7, 12, 0, 0, 0, time.UTC), supplyAPY: 0.06},
+		{observedAt: time.Date(2026, 8, 7, 18, 0, 0, 0, time.UTC), supplyAPY: 0.061},
+		{observedAt: time.Date(2026, 8, 7, 23, 0, 0, 0, time.UTC), supplyAPY: 0.062},
+		{observedAt: time.Date(2026, 8, 8, 0, 0, 0, 0, time.UTC), supplyAPY: 0.063},
+		{observedAt: time.Date(2026, 8, 8, 11, 0, 0, 0, time.UTC), supplyAPY: 0.064},
+	}
+
+	reduced := reduceToHalfDaySamples(points)
+	want := []time.Time{
+		time.Date(2026, 8, 6, 11, 0, 0, 0, time.UTC),
+		time.Date(2026, 8, 6, 15, 0, 0, 0, time.UTC),
+		time.Date(2026, 8, 7, 12, 0, 0, 0, time.UTC),
+		time.Date(2026, 8, 7, 23, 0, 0, 0, time.UTC),
+		time.Date(2026, 8, 8, 11, 0, 0, 0, time.UTC),
+	}
+	if len(reduced) != len(want) {
+		t.Fatalf("reduced len = %d (%+v), want %d", len(reduced), reduced, len(want))
+	}
+	for i := range want {
+		if !reduced[i].observedAt.Equal(want[i]) {
+			t.Fatalf("reduced[%d] = %s, want %s", i, reduced[i].observedAt.Format(time.RFC3339), want[i].Format(time.RFC3339))
+		}
+	}
+}
+
 func TestFetchKaminoHistoryAndEmptyCooldown(t *testing.T) {
 	var gotPath, gotQuery string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -214,6 +247,9 @@ VALUES ('mkt-main', 'USDC', 'res-usdc');
 INSERT INTO loyal_yield.user_yield_position_holding_events (reserve, market, observed_at)
 VALUES ('res-usdc', 'mkt-main', '2026-12-03T12:00:00Z');
 
+INSERT INTO loyal_yield.user_yield_positions (settings, vault_index, wallet_address, initial_reserve, initial_market, current_reserve, current_market, created_at)
+VALUES ('settings-1', 0, 'wallet-1', 'res-usdc', 'zzz-wrong-market', 'res-usdc', 'mkt-main', '2026-12-03T12:00:00Z');
+
 INSERT INTO kamino.reserve_updates (observed_at, reserve, market, reserve_last_update_stale, supply_apy) VALUES
   ('2026-12-05T04:00:00Z', 'res-usdc', 'mkt-main', false, 0.05),
   ('2026-12-05T11:30:00Z', 'res-usdc', 'mkt-main', false, 0.055),
@@ -228,8 +264,10 @@ INSERT INTO kamino.reserve_updates (observed_at, reserve, market, reserve_last_u
 	}
 
 	apiHits := 0
+	var gotPath string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		apiHits++
+		gotPath = r.URL.Path
 		q := r.URL.Query()
 		start, err := time.Parse(time.RFC3339, q.Get("start"))
 		if err != nil {
@@ -278,6 +316,9 @@ INSERT INTO kamino.reserve_updates (observed_at, reserve, market, reserve_last_u
 	}
 	if apiHits != 1 {
 		t.Fatalf("apiHits = %d, want 1", apiHits)
+	}
+	if gotPath != "/kamino-market/mkt-main/reserves/res-usdc/metrics/history" {
+		t.Fatalf("backfill path = %q, want canonical market mkt-main", gotPath)
 	}
 
 	// Second pass must be idempotent (0 new inserts, 0 API hits).
