@@ -159,29 +159,19 @@ WITH vault_first_deposit AS (
   GROUP BY settings, vault_index, wallet_address
 ),
 held AS (
-  SELECT h.reserve, NULLIF(h.market, '') AS market, MIN(h.observed_at) AS earliest_at
-  FROM loyal_yield.user_yield_position_holding_events h
-  WHERE h.reserve <> ''
-  GROUP BY h.reserve, NULLIF(h.market, '')
-  UNION ALL
-  SELECT c.reserve, NULLIF(c.market, '') AS market, MIN(c.observed_at) AS earliest_at
+  SELECT c.reserve, NULLIF(c.market, '') AS market, 1 AS priority, MIN(c.observed_at) AS earliest_at
   FROM loyal_yield.vault_reserve_positions_current c
   WHERE c.has_value = true AND c.amount_raw > 0 AND c.reserve <> ''
   GROUP BY c.reserve, NULLIF(c.market, '')
   UNION ALL
-  SELECT p.initial_reserve AS reserve,
-         NULLIF(p.initial_market, '') AS market,
-         MIN(LEAST(p.created_at, COALESCE(d.first_deposit_at, p.created_at))) AS earliest_at
-  FROM loyal_yield.user_yield_positions p
-  LEFT JOIN vault_first_deposit d
-    ON d.settings = p.settings
-   AND d.vault_index = p.vault_index
-   AND d.wallet_address = p.wallet_address
-  WHERE p.initial_reserve <> ''
-  GROUP BY p.initial_reserve, NULLIF(p.initial_market, '')
+  SELECT h.reserve, NULLIF(h.market, '') AS market, 2 AS priority, MIN(h.observed_at) AS earliest_at
+  FROM loyal_yield.user_yield_position_holding_events h
+  WHERE h.reserve <> ''
+  GROUP BY h.reserve, NULLIF(h.market, '')
   UNION ALL
   SELECT p.current_reserve AS reserve,
          NULLIF(p.current_market, '') AS market,
+         3 AS priority,
          MIN(LEAST(p.created_at, COALESCE(d.first_deposit_at, p.created_at))) AS earliest_at
   FROM loyal_yield.user_yield_positions p
   LEFT JOIN vault_first_deposit d
@@ -190,8 +180,22 @@ held AS (
    AND d.wallet_address = p.wallet_address
   WHERE p.current_reserve IS NOT NULL AND p.current_reserve <> ''
   GROUP BY p.current_reserve, NULLIF(p.current_market, '')
+  UNION ALL
+  SELECT p.initial_reserve AS reserve,
+         NULLIF(p.initial_market, '') AS market,
+         4 AS priority,
+         MIN(LEAST(p.created_at, COALESCE(d.first_deposit_at, p.created_at))) AS earliest_at
+  FROM loyal_yield.user_yield_positions p
+  LEFT JOIN vault_first_deposit d
+    ON d.settings = p.settings
+   AND d.vault_index = p.vault_index
+   AND d.wallet_address = p.wallet_address
+  WHERE p.initial_reserve <> ''
+  GROUP BY p.initial_reserve, NULLIF(p.initial_market, '')
 )
-SELECT reserve, COALESCE(MAX(market), '') AS market, MIN(earliest_at) AS earliest_at
+SELECT reserve,
+       COALESCE((ARRAY_AGG(market ORDER BY priority ASC, earliest_at DESC) FILTER (WHERE market IS NOT NULL))[1], '') AS market,
+       MIN(earliest_at) AS earliest_at
 FROM held
 GROUP BY reserve
 ORDER BY reserve`)
@@ -229,6 +233,7 @@ ORDER BY reserve`)
 	if err != nil {
 		return nil, nil, fmt.Errorf("load supported Kamino reserves: %w", err)
 	}
+	supportedMarkets := make(map[string]bool)
 	for supportedRows.Next() {
 		var reserve, market string
 		if err := supportedRows.Scan(&reserve, &market); err != nil {
@@ -237,13 +242,19 @@ ORDER BY reserve`)
 		}
 		market = strings.TrimSpace(market)
 		if existing, ok := byReserve[reserve]; ok {
-			if existing.market == "" && market != "" {
+			if market != "" {
+				// kamino.supported_reserves holds the canonical on-chain market;
+				// override legacy position rows whose recorded market can be wrong.
 				existing.market = market
+				supportedMarkets[reserve] = true
 			}
 		} else {
 			byReserve[reserve] = &archiveReserveTarget{
 				reserve: reserve,
 				market:  market,
+			}
+			if market != "" {
+				supportedMarkets[reserve] = true
 			}
 		}
 	}
@@ -253,9 +264,10 @@ ORDER BY reserve`)
 	}
 	supportedRows.Close()
 
-	// Fill any held reserve still missing a market from recent reserve_updates.
+	// For held reserves absent from kamino.supported_reserves, prefer the
+	// canonical market on kamino.reserve_updates over legacy loyal_yield rows.
 	for _, target := range byReserve {
-		if !target.held || target.market != "" {
+		if !target.held || supportedMarkets[target.reserve] {
 			continue
 		}
 		mctx, mcancel := context.WithTimeout(ctx, apyArchiveQueryTimeout)
@@ -270,7 +282,9 @@ LIMIT 1`, target.reserve).Scan(&market)
 		if err != nil && err != pgx.ErrNoRows {
 			return nil, nil, fmt.Errorf("resolve market for reserve %s: %w", target.reserve, err)
 		}
-		target.market = strings.TrimSpace(market)
+		if resolved := strings.TrimSpace(market); resolved != "" {
+			target.market = resolved
+		}
 	}
 
 	all := make([]archiveReserveTarget, 0, len(byReserve))
@@ -697,8 +711,9 @@ func buildBackfillWindows(missingDays []time.Time, maxDays int) []archiveDayWind
 }
 
 // reduceToHalfDaySamples keeps the latest valid point per 12-hour UTC slot
-// (00:00-12:00 and 12:00-24:00), keeping reserve_apy_backfill compact (~2 rows
-// per reserve per day) while staying well inside the 36-hour coverage gate.
+// (00:00-12:00 and 12:00-24:00), and also keeps a slot's earliest point when it
+// follows an outage longer than 12 hours so upstream gaps do not bloat across
+// half-day boundaries.
 func reduceToHalfDaySamples(points []archiveAPYSample) []archiveAPYSample {
 	if len(points) == 0 {
 		return nil
@@ -707,23 +722,53 @@ func reduceToHalfDaySamples(points []archiveAPYSample) []archiveAPYSample {
 		day  int64
 		half int
 	}
-	latest := make(map[halfSlot]archiveAPYSample)
+	type slotBounds struct {
+		key      halfSlot
+		earliest archiveAPYSample
+		latest   archiveAPYSample
+	}
+	bySlot := make(map[halfSlot]*slotBounds)
 	for _, point := range points {
 		utc := point.observedAt.UTC()
+		sample := archiveAPYSample{observedAt: utc, supplyAPY: point.supplyAPY}
 		day := utc.Truncate(24 * time.Hour).Unix()
 		half := 0
 		if utc.Hour() >= 12 {
 			half = 1
 		}
 		key := halfSlot{day: day, half: half}
-		if prev, ok := latest[key]; !ok || utc.After(prev.observedAt) {
-			latest[key] = archiveAPYSample{observedAt: utc, supplyAPY: point.supplyAPY}
+		bounds, ok := bySlot[key]
+		if !ok {
+			bySlot[key] = &slotBounds{key: key, earliest: sample, latest: sample}
+			continue
+		}
+		if utc.Before(bounds.earliest.observedAt) {
+			bounds.earliest = sample
+		}
+		if utc.After(bounds.latest.observedAt) {
+			bounds.latest = sample
 		}
 	}
-	out := make([]archiveAPYSample, 0, len(latest))
-	for _, sample := range latest {
-		out = append(out, sample)
+	slots := make([]slotBounds, 0, len(bySlot))
+	for _, bounds := range bySlot {
+		slots = append(slots, *bounds)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].observedAt.Before(out[j].observedAt) })
+	sort.Slice(slots, func(i, j int) bool {
+		if slots[i].key.day != slots[j].key.day {
+			return slots[i].key.day < slots[j].key.day
+		}
+		return slots[i].key.half < slots[j].key.half
+	})
+	out := make([]archiveAPYSample, 0, len(slots))
+	var prevLatest time.Time
+	for i, slot := range slots {
+		if i > 0 &&
+			slot.earliest.observedAt.Sub(prevLatest) > apyArchiveSlotDuration &&
+			!slot.earliest.observedAt.Equal(slot.latest.observedAt) {
+			out = append(out, slot.earliest)
+		}
+		out = append(out, slot.latest)
+		prevLatest = slot.latest.observedAt
+	}
 	return out
 }

@@ -197,3 +197,108 @@ func TestEarningsCheckpointResumesAfterOldApyRetentionDrop(t *testing.T) {
 		t.Fatalf("expected checkpoint resume APY query start at 2026-11-03T00:00:00Z, got %s", got.Format(time.RFC3339))
 	}
 }
+
+func TestEarningsApyHalfDaySamplingClearsOutageGap(t *testing.T) {
+	// Mirrors the real Kamino Aug 6 15:00Z -> Aug 7 23:00Z (32h) archived gap
+	// for a wallet whose first deposit falls at 17:26Z.
+	reserve := "reserve-usdc"
+	start := time.Date(2026, 8, 5, 17, 26, 0, 0, time.UTC)
+	end := time.Date(2026, 8, 9, 12, 0, 0, 0, time.UTC)
+
+	stored := []time.Time{
+		time.Date(2026, 8, 5, 11, 0, 0, 0, time.UTC),
+		time.Date(2026, 8, 5, 23, 0, 0, 0, time.UTC),
+		time.Date(2026, 8, 6, 11, 0, 0, 0, time.UTC),
+		time.Date(2026, 8, 6, 15, 0, 0, 0, time.UTC),
+		// 32h gap across the Aug 6-7 Kamino outage.
+		time.Date(2026, 8, 7, 23, 0, 0, 0, time.UTC),
+		time.Date(2026, 8, 8, 11, 0, 0, 0, time.UTC),
+		time.Date(2026, 8, 8, 23, 0, 0, 0, time.UTC),
+		time.Date(2026, 8, 9, 11, 0, 0, 0, time.UTC),
+	}
+
+	bucket := func(interval time.Duration) []reserveApySample {
+		seen := map[int64]bool{}
+		var out []reserveApySample
+		add := func(ts time.Time) {
+			if seen[ts.UnixNano()] {
+				return
+			}
+			seen[ts.UnixNano()] = true
+			out = append(out, reserveApySample{observedAt: ts, reserve: earningsString(reserve), supplyApy: 0.06})
+		}
+		// Previous sample (< start) and latest sample (<= end).
+		var prev, latest time.Time
+		for _, ts := range stored {
+			if ts.Before(start) {
+				prev = ts
+			}
+			if !ts.After(end) {
+				latest = ts
+			}
+		}
+		if !prev.IsZero() {
+			add(prev)
+		}
+		for bucketStart := start; !bucketStart.After(end); bucketStart = bucketStart.Add(interval) {
+			bucketEnd := bucketStart.Add(interval)
+			var pick time.Time
+			for _, ts := range stored {
+				if !ts.Before(bucketStart) && ts.Before(bucketEnd) && !ts.After(end) {
+					pick = ts
+				}
+			}
+			if !pick.IsZero() {
+				add(pick)
+			}
+		}
+		if !latest.IsZero() {
+			add(latest)
+		}
+		return out
+	}
+
+	snapshots := []earningsPortfolioSnapshot{{
+		observedAt:   start,
+		observedSlot: 1,
+		exposures: []earningsPortfolioExposure{{
+			amountRaw:     100_000_000,
+			kind:          "kamino",
+			liquidityMint: "USDC",
+			reserve:       earningsString(reserve),
+			sourceID:      "reserve:" + reserve,
+		}},
+	}}
+
+	dailyCov := getPortfolioEarningsCoverage(bucket(24*time.Hour), end, snapshots)
+	if len(dailyCov.GappedReserves) != 1 || dailyCov.MaxSampleGapMs == nil || *dailyCov.MaxSampleGapMs <= int64(36*time.Hour/time.Millisecond) {
+		t.Fatalf("24h sampling should trip the 36h gate on a 32h gap, got %+v", dailyCov)
+	}
+
+	halfDayCov := getPortfolioEarningsCoverage(bucket(time.Duration(earningsApySampleIntervalSeconds)*time.Second), end, snapshots)
+	if len(halfDayCov.GappedReserves) != 0 || len(halfDayCov.MissingReserves) != 0 || len(halfDayCov.StaleReserves) != 0 {
+		t.Fatalf("12h sampling should clear a 32h gap cleanly, got %+v", halfDayCov)
+	}
+
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	snap := &earningsSnapshotRecord{generatedAt: start, payload: EarningsRangeSet{Outcome: "ready", Freshness: "fresh"}}
+	_, err := earningsReadFailure(&earningsUnavailableError{
+		code:       earningsIncompleteCode,
+		message:    "Earn APY history coverage is incomplete.",
+		detailCode: "apy_coverage_incomplete",
+		coverage:   &dailyCov,
+	}, snap, end, time.Now())
+	if err != nil {
+		t.Fatalf("stale fallback returned unexpected error: %v", err)
+	}
+	logged := logs.String()
+	for _, want := range []string{`"errorDetailCode":"apy_coverage_incomplete"`, `"gappedReserves":["reserve-usdc"]`, `"maxSampleGapMs":`} {
+		if !strings.Contains(logged, want) {
+			t.Fatalf("stale log %s missing %s", logged, want)
+		}
+	}
+}
