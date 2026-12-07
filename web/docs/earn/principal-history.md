@@ -69,7 +69,12 @@ is recalculated: its daily APY sample can still change. APY reads during
 checkpoint resumption start at the checkpoint boundary (plus the immediately
 preceding seed sample) so 62-day `kamino.reserve_updates` retention cannot
 invalidate verified historical checkpoints; the deposit/withdrawal ledger and
-per-day history revision counters remain verified across the full history.
+per-day history revision counters remain verified across the full history. To
+keep full rebuilds intact past 62 days as well, `loyal-observer` continuously
+rolls up completed UTC half-days from `kamino.reserve_updates` into
+`kamino.reserve_apy_backfill` and backfills any pre-retention historical gaps
+for held reserves from Kamino's history API (`loyal-db-retention` also rolls up
+expiring chunks before calling `drop_chunks`).
 
 Yield routing migration `0115_earn_history_day_revisions` maintains per-vault,
 per-UTC-day revision counters for inserts, updates and deletes in the chart's

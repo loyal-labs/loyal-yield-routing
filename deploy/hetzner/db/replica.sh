@@ -327,11 +327,33 @@ cmd_metrics() {
 }
 
 cmd_retain() {
-  local table dropped
+  local table dropped rolled
   for table in "${HYPERTABLES[@]}"; do
     if [[ ${1:-} == --dry-run ]]; then
       local_sql -d kamino_timescale -F' ' -c "select 'would drop ' || c || ' ' || pg_size_pretty(pg_total_relation_size(c)) from show_chunks('$table', older_than => interval '$TS_RETAIN_DAYS days') c order by c::text"
     else
+      if [[ $table == kamino.reserve_updates ]]; then
+        rolled=$(local_sql -d kamino_timescale -c "
+          WITH expiring AS (
+            SELECT DISTINCT ON (reserve, date_trunc('day', observed_at, 'UTC'), CASE WHEN EXTRACT(HOUR FROM observed_at AT TIME ZONE 'UTC') < 12 THEN 0 ELSE 1 END)
+              reserve, observed_at, supply_apy, NULLIF(market, '') AS market
+            FROM kamino.reserve_updates
+            WHERE observed_at < now() - interval '$((TS_RETAIN_DAYS - 2)) days'
+              AND reserve_last_update_stale = false
+              AND supply_apy >= 0
+              AND supply_apy < 0.5
+            ORDER BY reserve, date_trunc('day', observed_at, 'UTC'), CASE WHEN EXTRACT(HOUR FROM observed_at AT TIME ZONE 'UTC') < 12 THEN 0 ELSE 1 END, observed_at DESC
+          ),
+          ins AS (
+            INSERT INTO kamino.reserve_apy_backfill (reserve, observed_at, supply_apy, market, source)
+            SELECT reserve, observed_at, supply_apy, market, 'daily_retention_rollup'
+            FROM expiring
+            ON CONFLICT (reserve, observed_at) DO NOTHING
+            RETURNING 1
+          )
+          SELECT count(*) FROM ins")
+        echo "retain: kamino.reserve_updates rolled up $rolled half-day APY row(s) into kamino.reserve_apy_backfill"
+      fi
       dropped=$(local_sql -d kamino_timescale -c "select drop_chunks('$table', older_than => interval '$TS_RETAIN_DAYS days')")
       echo "retain: $table dropped $(grep -c . <<<"$dropped") chunk(s) older than $TS_RETAIN_DAYS days"
       [[ -z $dropped ]] || echo "$dropped"
