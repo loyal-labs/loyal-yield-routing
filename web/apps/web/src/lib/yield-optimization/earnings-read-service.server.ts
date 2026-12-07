@@ -1143,6 +1143,7 @@ export async function readEarnEarningsRangeSet(
     }
 
     const apyStartedAt = Date.now();
+    const apyStart = checkpoint ? new Date(checkpoint.at) : firstDepositAt;
     let apySamples: ReserveApySample[];
     try {
       apySamples = await withTimeout(
@@ -1150,8 +1151,7 @@ export async function readEarnEarningsRangeSet(
           end: now,
           pathEvents,
           portfolioSnapshots,
-          reserves: checkpoint?.reserves,
-          start: firstDepositAt,
+          start: apyStart,
         }),
         dependencies.apyTimeoutMs
       );
@@ -1166,13 +1166,6 @@ export async function readEarnEarningsRangeSet(
             (!reserves || (sample.reserve && reserves.includes(sample.reserve)))
         )
       );
-    if (
-      checkpoint &&
-      checkpoint.apyFingerprint !==
-        apyFingerprint(new Date(checkpoint.at), checkpoint.reserves)
-    ) {
-      return readEarnEarningsRangeSet(input, dependencies, false);
-    }
     const coverage = getPortfolioEarningsCoverage({
       apySamples,
       now,
