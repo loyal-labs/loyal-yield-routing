@@ -45,6 +45,7 @@ type Runtime struct {
 	earn          *earn.Handler
 	earnApp       *earn.Application
 	apy           *earn.APYRefresher
+	apyArchive    *earn.APYArchiver
 	handler       *DurableHandler
 }
 
@@ -101,7 +102,8 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger, facts *eng
 		}
 		apy = earn.NewAPYRefresher(timescale, neon, strategies)
 	}
-	runtime := &Runtime{cfg: cfg, logger: logger, facts: facts, neon: neon, timescale: timescale, rpc: client, connector: stream.GRPCConnector{Endpoint: cfg.LaserStreamEndpoint, APIKey: cfg.HeliusAPIKey}, watchLoader: watch.NewLoader(neon, cfg.Cluster), kaminoStore: kaminoStore, kaminoCatalog: kaminoCatalog, kamino: kaminoHandler, ata: ataHandler, earnStore: earnStore, earn: earnHandler, earnApp: earnApp, apy: apy, handler: handler}
+	apyArchive := earn.NewAPYArchiver(timescale, neon, cfg.KaminoAPIBase, logger)
+	runtime := &Runtime{cfg: cfg, logger: logger, facts: facts, neon: neon, timescale: timescale, rpc: client, connector: stream.GRPCConnector{Endpoint: cfg.LaserStreamEndpoint, APIKey: cfg.HeliusAPIKey}, watchLoader: watch.NewLoader(neon, cfg.Cluster), kaminoStore: kaminoStore, kaminoCatalog: kaminoCatalog, kamino: kaminoHandler, ata: ataHandler, earnStore: earnStore, earn: earnHandler, earnApp: earnApp, apy: apy, apyArchive: apyArchive, handler: handler}
 	return runtime, nil
 }
 
@@ -137,9 +139,10 @@ func (r *Runtime) Run(ctx context.Context) error {
 		return err
 	}
 	cancelStartup()
-	appDone.Add(2)
+	appDone.Add(3)
 	go func() { defer appDone.Done(); r.refreshSupportedReserveCatalog(appCtx) }()
 	go func() { defer appDone.Done(); r.refreshSlotRate(appCtx) }()
+	go func() { defer appDone.Done(); r.archiveReserveAPY(appCtx) }()
 	manager, plan, watchObservationSlot, err := r.startSession(ctx, currentWatch, targets, seedSlot, 0, watchObservationConsumer, watchObservationSlot)
 	if err != nil {
 		return err
@@ -354,6 +357,47 @@ func (r *Runtime) refreshEarnAPY(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-time.After(earn.APYRefreshInterval):
+		}
+	}
+}
+
+func (r *Runtime) archiveReserveAPY(ctx context.Context) {
+	if r.apyArchive == nil {
+		return
+	}
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(earn.APYArchiveInitialDelay):
+	}
+	for {
+		report, err := r.apyArchive.Archive(ctx, time.Now())
+		delay := earn.APYArchiveInterval
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			r.logger.Warn("Kamino reserve APY archive pass failed", "event", "kamino_apy_archive_failed", "error", err)
+			delay = 10 * time.Minute
+		} else {
+			r.logger.Info("Kamino reserve APY archive pass completed",
+				"event", "kamino_apy_archive_completed",
+				"held_reserves", report.HeldReserves,
+				"tracked_reserves", report.TrackedReserves,
+				"rollup_inserted", report.RollupInserted,
+				"backfill_windows", report.BackfillWindows,
+				"backfill_inserted", report.BackfillInserted,
+				"backfill_errors", report.BackfillErrors,
+				"more_work", report.MoreWork,
+			)
+			if report.MoreWork {
+				delay = earn.APYArchiveContinueDelay
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
 		}
 	}
 }
