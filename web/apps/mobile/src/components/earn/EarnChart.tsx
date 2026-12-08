@@ -12,6 +12,7 @@ import Animated, {
   Easing,
   Extrapolation,
   interpolate,
+  runOnJS,
   type SharedValue,
   useAnimatedReaction,
   useAnimatedStyle,
@@ -24,11 +25,14 @@ import Animated, {
 
 import { Skeleton } from "@/components/Skeleton";
 import { useEarnEarnings } from "@/hooks/wallet/useEarnEarnings";
-import type {
-  EarnEarningsBar,
-  EarnEarningsFreshness,
-} from "@/lib/solana/earn/earn-api";
+import type { EarnEarningsFreshness } from "@/lib/solana/earn/earn-api";
 import { getShowTips } from "@/lib/settings";
+
+import {
+  buildDailyEarnedValues,
+  resolveLiveAnchorMs,
+  wholeDigitFactors,
+} from "./earnChartModel";
 
 const COLOR_WHITE = "#FFFFFF";
 const COLOR_RED = "#F9363C";
@@ -246,11 +250,30 @@ function RollingDigit({
   );
 }
 
-function RollingOdometer({ value }: { value: SharedValue<number> }) {
+function countWholeDigits(dollars: number): number {
+  "worklet";
+  let n = Math.floor(Math.max(0, dollars));
+  let digits = 1;
+  while (n >= 10) {
+    n = Math.floor(n / 10);
+    digits += 1;
+  }
+  return digits;
+}
+
+function RollingOdometer({
+  value,
+  wholeFactors,
+}: {
+  value: SharedValue<number>;
+  wholeFactors: number[];
+}) {
   return (
     <View style={styles.odometer}>
       <Text style={[styles.odometerChar, styles.odometerWhole]}>$</Text>
-      <RollingDigit value={value} factor={WHOLE_FACTOR} color="#FFF" />
+      {wholeFactors.map((factor) => (
+        <RollingDigit key={factor} value={value} factor={factor} color="#FFF" />
+      ))}
       <Text style={[styles.odometerChar, styles.odometerCents]}>.</Text>
       {DECIMAL_FACTORS.map((factor) => (
         <RollingDigit
@@ -279,6 +302,9 @@ function EarningsValue({
 }) {
   const value = useSharedValue(0);
   const lastTs = useSharedValue(0);
+  const [wholeDigits, setWholeDigits] = useState(() =>
+    countWholeDigits(baseValue)
+  );
 
   const frame = useFrameCallback((info) => {
     if (lastTs.value !== 0) {
@@ -287,12 +313,23 @@ function EarningsValue({
     lastTs.value = info.timestamp;
   }, false);
 
+  useAnimatedReaction(
+    () => countWholeDigits(value.value),
+    (next, prev) => {
+      if (prev !== null && next !== prev) {
+        runOnJS(setWholeDigits)(next);
+      }
+    }
+  );
+
   useEffect(() => {
     if (live) {
       const elapsedSec = anchorMs
         ? Math.max(0, (Date.now() - anchorMs) / 1000)
         : 0;
-      value.value = baseValue + ratePerSecond * elapsedSec;
+      const start = baseValue + ratePerSecond * elapsedSec;
+      value.value = start;
+      setWholeDigits(countWholeDigits(start));
       lastTs.value = 0;
       frame.setActive(true);
     } else {
@@ -302,8 +339,13 @@ function EarningsValue({
     return () => frame.setActive(false);
   }, [live, baseValue, ratePerSecond, anchorMs, frame, value, lastTs]);
 
+  const wholeFactors = useMemo(
+    () => wholeDigitFactors(wholeDigits, WHOLE_FACTOR),
+    [wholeDigits]
+  );
+
   if (live) {
-    return <RollingOdometer value={value} />;
+    return <RollingOdometer value={value} wholeFactors={wholeFactors} />;
   }
 
   const { whole, cents } = splitDollars(staticValue, 5);
@@ -312,23 +354,6 @@ function EarningsValue({
       <Text style={styles.valueWhole}>{whole}</Text>
       <Text style={styles.valueCents}>{cents}</Text>
     </Text>
-  );
-}
-
-function buildDailyValues(
-  bars: EarnEarningsBar[],
-  liveTotal: number
-): number[] {
-  const safeTotal = Math.max(0, liveTotal);
-  const nonCurrentRecorded = bars.reduce(
-    (sum, bar) => (bar.isCurrent ? sum : sum + Math.max(0, bar.earnedUsd)),
-    0
-  );
-  const currentResidual = Math.max(0, safeTotal - nonCurrentRecorded);
-  return bars.map((bar) =>
-    bar.isCurrent
-      ? Math.max(0, bar.earnedUsd, currentResidual)
-      : Math.max(0, bar.earnedUsd)
   );
 }
 
@@ -381,13 +406,14 @@ function ChartUnavailable() {
 }
 
 export function EarnChart({ walletAddress }: { walletAddress: string | null }) {
-  const { earnings, fetchedAtMs, freshness, status } =
+  const { earnings, fetchedAtMs, freshness, generatedAt, status } =
     useEarnEarnings(walletAddress);
   return (
     <EarnChartContent
       earnings={earnings}
       fetchedAtMs={fetchedAtMs}
       freshness={freshness}
+      generatedAt={generatedAt}
       status={status}
     />
   );
@@ -397,10 +423,12 @@ export function EarnChartContent({
   earnings,
   fetchedAtMs,
   freshness = "fresh",
+  generatedAt = null,
   status,
   settled = false,
-}: Omit<ReturnType<typeof useEarnEarnings>, "freshness"> & {
+}: Omit<ReturnType<typeof useEarnEarnings>, "freshness" | "generatedAt"> & {
   freshness?: EarnEarningsFreshness | null;
+  generatedAt?: string | null;
   settled?: boolean;
 }) {
   const bars = useMemo(() => earnings?.bars ?? [], [earnings]);
@@ -412,13 +440,14 @@ export function EarnChartContent({
   const principalUsd = earnings?.principalUsd ?? 0;
   const apyBps = earnings?.currentApyBps ?? 0;
   const ratePerSecond = (apyBps / 10_000) * (principalUsd / SECONDS_PER_YEAR);
-  const baseEarned = earnings?.sinceLastDepositEarnedUsd ?? 0;
+  const todayEarned = earnings?.todayEarnedUsd ?? 0;
   const rangeEarned = earnings?.rangeEarnedUsd ?? 0;
+  const liveAnchorMs = resolveLiveAnchorMs(generatedAt, fetchedAtMs);
 
   const { daily, axisMax } = useMemo(() => {
     const values = settled
       ? bars.map((bar) => bar.earnedUsd)
-      : buildDailyValues(bars, baseEarned);
+      : buildDailyEarnedValues(bars, todayEarned);
     let max = 0;
     for (let i = 0; i < bars.length; i += 1) {
       if (!bars[i].isCurrent) {
@@ -431,7 +460,7 @@ export function EarnChartContent({
       }
     }
     return { daily: values, axisMax: niceAxisMax(max) };
-  }, [bars, baseEarned, settled]);
+  }, [bars, todayEarned, settled]);
 
   const [activeIdx, setActiveIdx] = useState(lastIndex);
   const [scrubbing, setScrubbing] = useState(false);
@@ -583,7 +612,7 @@ export function EarnChartContent({
         live={!settled && !isStale && live}
         baseValue={daily[lastIndex] ?? 0}
         ratePerSecond={ratePerSecond}
-        anchorMs={fetchedAtMs}
+        anchorMs={liveAnchorMs}
         staticValue={
           settled && !scrubbing
             ? earnings?.lifetimeEarnedUsd ?? 0

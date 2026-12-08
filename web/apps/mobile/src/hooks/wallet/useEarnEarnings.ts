@@ -152,6 +152,7 @@ type EarnEarningsSnapshot = {
   earnings: EarnEarningsResponse | null;
   fetchedAtMs: number | null;
   freshness: EarnEarningsFreshness | null;
+  generatedAt: string | null;
   status: EarnEarningsStatus;
 };
 
@@ -159,6 +160,7 @@ const LOADING: EarnEarningsSnapshot = {
   earnings: null,
   fetchedAtMs: null,
   freshness: null,
+  generatedAt: null,
   status: "loading",
 };
 
@@ -167,6 +169,7 @@ function snapshotFromCache(entry: CachedEarnings): EarnEarningsSnapshot {
     earnings: entry.earnings,
     fetchedAtMs: entry.fetchedAtMs,
     freshness: entry.freshness,
+    generatedAt: entry.generatedAt,
     status: entry.status,
   };
 }
@@ -197,6 +200,7 @@ export function useEarnEarnings(walletAddress: string | null) {
         prev.earnings === next.earnings &&
         prev.fetchedAtMs === next.fetchedAtMs &&
         prev.freshness === next.freshness &&
+        prev.generatedAt === next.generatedAt &&
         prev.status === next.status
           ? prev
           : next,
