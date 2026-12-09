@@ -182,6 +182,77 @@ func TestFeeReceiptFinalizedWithdrawStrategyAssessedFeeWire(t *testing.T) {
 	}
 }
 
+func TestFeeReceiptFinalizedRoundedSingleShareHWMWire(t *testing.T) {
+	sig := solana.MustSignatureFromBase58("VhyxNU7Hkrnv9Jfb6STJDgdzB8nSnuy3FgyozDmVssNh5dtj6XT8q59ZNZ3EUZ5gp8C6RtCf4EG1WbeWrJUdGKe")
+	e := loadFeeExecutionFixture(t, "testdata/fee-nav-rounded-hwm-479060229.json", sig)
+	point := FeePoint{Signature: sig.String(), Slot: 479060229, Index: 1, At: *e.BlockTime}
+	treasury, err := feeTreasury()
+	if err != nil {
+		t.Fatal(err)
+	}
+	event, err := decodeFeeEvent(e, point, treasury)
+	if err != nil || event.kind != "strategy" || event.fee != 1 || event.supplyBefore != 80811983 || event.supplyAfter != 80811984 || event.minted != 0 || event.burned != 0 {
+		t.Fatalf("rounded single-share NAV assessment: %+v %v", event, err)
+	}
+
+	var eventIx int
+	for i, line := range e.Logs {
+		if strings.HasPrefix(line, "Program data: ") {
+			eventIx = i
+			break
+		}
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(e.Logs[eventIx], "Program data: "))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mutate := func(fn func(b []byte)) chain.Execution {
+		buf := append([]byte(nil), raw...)
+		fn(buf)
+		out := e
+		out.Logs = append([]string(nil), e.Logs...)
+		out.Logs[eventIx] = "Program data: " + base64.StdEncoding.EncodeToString(buf)
+		return out
+	}
+
+	// Flat HWM with >1 assessed LP share must still fail closed.
+	if _, err := decodeFeeEvent(mutate(func(b []byte) {
+		binary.LittleEndian.PutUint64(b[232:], 80811985)
+	}), point, treasury); err == nil {
+		t.Fatal("flat HWM with multi-share fee accepted")
+	}
+
+	// Flat HWM when pre-fee share price did not exceed hwmBefore must fail closed.
+	if _, err := decodeFeeEvent(mutate(func(b []byte) {
+		hwm := binary.LittleEndian.Uint64(b[240:]) + 50_000_000
+		binary.LittleEndian.PutUint64(b[240:], hwm)
+		binary.LittleEndian.PutUint64(b[256:], hwm)
+	}), point, treasury); err == nil {
+		t.Fatal("flat HWM below pre-fee price accepted")
+	}
+
+	// Flat HWM when post-fee share price still exceeds hwmBefore must fail closed.
+	if _, err := decodeFeeEvent(mutate(func(b []byte) {
+		binary.LittleEndian.PutUint64(b[216:], binary.LittleEndian.Uint64(b[216:])+1000)
+	}), point, treasury); err == nil {
+		t.Fatal("flat HWM despite post-fee price exceeding HWM accepted")
+	}
+
+	// Decreasing HWM must still fail closed.
+	if _, err := decodeFeeEvent(mutate(func(b []byte) {
+		binary.LittleEndian.PutUint64(b[256:], binary.LittleEndian.Uint64(b[240:])-1)
+	}), point, treasury); err == nil {
+		t.Fatal("decreasing HWM accepted")
+	}
+
+	// Non-rising vault value must still fail closed.
+	if _, err := decodeFeeEvent(mutate(func(b []byte) {
+		binary.LittleEndian.PutUint64(b[216:], binary.LittleEndian.Uint64(b[208:]))
+	}), point, treasury); err == nil {
+		t.Fatal("non-rising vault value with flat HWM accepted")
+	}
+}
+
 func TestFeeRangeHistoryPageBudget(t *testing.T) {
 	makeSigs := func(n int, from, to uint64) (oldHead solana.Signature, all []map[string]any) {
 		oldHead = solana.Signature{8: 1}

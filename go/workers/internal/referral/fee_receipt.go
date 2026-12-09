@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math/big"
 	"slices"
 	"strconv"
 	"strings"
@@ -181,9 +182,9 @@ func decodeFeeEvent(e chain.Execution, p FeePoint, treasury solana.PublicKey) (f
 		// Internal strategy deposits/withdrawals move assets between the vault's idle ATA
 		// and a strategy without changing user LP supply (minted == 0, burned == 0 below);
 		// under the pinned 0% management/manager/protocol/redemption fee configuration,
-		// any supply increase with rising vault value and high-water mark is pure admin
-		// performance fee even when strategy capital amount u(200) is non-zero.
-		if out.fee > 0 && (u(216) <= u(208) || (u(264) < u(248) || (u(264) == u(248) && u(256) <= u(240)))) {
+		// any supply increase above the high-water mark with rising vault value is pure
+		// admin performance fee even when strategy capital amount u(200) is non-zero.
+		if out.fee > 0 && !isolatedPerformanceAssessment(u(208), u(216), out.supplyBefore, out.supplyAfter, voltr.U80F48(payload[240:256]), voltr.U80F48(payload[256:272])) {
 			return out, errors.New("performance assessment not isolated above high water mark")
 		}
 	case feeDisc(c.data, "global:deposit_vault") && feeDisc(payload, "event:DepositVaultEvent"):
@@ -298,6 +299,31 @@ func verifyFeeMint(e chain.Execution, calls []feeCall, treasury solana.PublicKey
 		return fmt.Errorf("unexpected treasury mint instruction count %d", mints)
 	}
 	return nil
+}
+
+func isolatedPerformanceAssessment(valueBefore, valueAfter, supplyBefore, supplyAfter uint64, hwmBefore, hwmAfter voltr.U80F48) bool {
+	if valueAfter <= valueBefore || supplyBefore == 0 || supplyAfter <= supplyBefore {
+		return false
+	}
+	before := hwmBefore.Big()
+	after := hwmAfter.Big()
+	switch after.Cmp(before) {
+	case 1:
+		return true
+	case 0:
+		// Under the pinned 15% admin performance fee, a tiny gain above HWM can
+		// round up to 1 raw LP share whose dilution pulls post-fee share price
+		// back to or below hwmBefore, leaving hwmAfter unchanged.
+		if supplyAfter-supplyBefore != 1 || before.Sign() == 0 {
+			return false
+		}
+		scaledValue := new(big.Int).Lsh(new(big.Int).SetUint64(valueAfter), 48)
+		prePrice := new(big.Int).Quo(scaledValue, new(big.Int).SetUint64(supplyBefore))
+		postPrice := new(big.Int).Quo(scaledValue, new(big.Int).SetUint64(supplyAfter))
+		return prePrice.Cmp(before) > 0 && postPrice.Cmp(before) <= 0
+	default:
+		return false
+	}
 }
 
 func feeTreasury() (solana.PublicKey, error) {
