@@ -340,6 +340,31 @@ tests:
   - eval_time: 22m
     alertname: LoyalBackyardTermDebtNearMaturity
     exp_alerts: []
+- name: standing rollover consent pages after ten minutes and not at zero
+  interval: 1m
+  input_series:
+  - series: loyal_backyard_term_debt_rollover_enabled{vault="rwa",unit="loyal-earn-max.service",lane="AUTO/AUTO/wYLDS"}
+    values: 1x30
+  - series: loyal_backyard_term_debt_rollover_enabled{vault="rwa",unit="loyal-earn-max.service",lane="AUTO/AUTO/USDC"}
+    values: 0x30
+  alert_rule_test:
+  - eval_time: 9m
+    alertname: LoyalBackyardTermRolloverConsentStanding
+    exp_alerts: []
+  - eval_time: 11m
+    alertname: LoyalBackyardTermRolloverConsentStanding
+    exp_alerts:
+    - exp_labels:
+        severity: page
+        vault: rwa
+        unit: loyal-earn-max.service
+        lane: AUTO/AUTO/wYLDS
+      exp_annotations:
+        summary: Rollover consent is standing on AUTO/AUTO/wYLDS
+        trigger: The observed term borrow slot has rollover enabled for 10 minutes, outside the renewal transaction.
+        impact: A third-party keeper can move the debt to another reserve.
+        action: Earn MAX revokes consent on the next tick with a term_consent_revoke decision; check it lands. Elsewhere an operator disables rollover with an owner-signed update_obligation_config mode 0 = false.
+        recovery: Verify a fresh observation shows rollover disabled. Missing telemetry is not recovery.
 - name: matured debt pages immediately and explicit zero debt clears the historical maturity
   interval: 1m
   input_series:
