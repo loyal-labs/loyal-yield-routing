@@ -26,6 +26,7 @@ const (
 	PayPerformanceFee          Action = "PAY_PERFORMANCE_FEE"
 	HoldManualRecovery         Action = "HOLD_MANUAL_RECOVERY"
 	InitializeKaminoObligation Action = "INITIALIZE_KAMINO_OBLIGATION"
+	KaminoTermRollover         Action = "KAMINO_TERM_ROLLOVER"
 )
 
 type OperationStatus string

@@ -20,6 +20,7 @@ import (
 var installedLiteralSHA256 = map[string]string{
 	"AUTO/AUTO/PYUSD":                                   "56f71a8e826b667cd1dfd606d87cfcc58c3bb29304e4cbce352571589591cb4f",
 	"AUTO/AUTO/wYLDS":                                   "87f8c04f62efb467f2aac63281d97b409fd8125cf385a3e7f89bf94af9791e10",
+	"AUTO/AUTO/wYLDS KAMINO_TERM_ROLLOVER":              "b45b99488de0d60fe0aeb254ae02a77606bc8d19cf452b7876e8f530adf06b8c",
 	"CollateralLifecycle":                               "cb31f4fcf3f4d3a1a5fbdbf11260853a61daf2d5e996c6d1835829317cc37df1",
 	"DebtLifecycle":                                     "730b23aef4ab468b975ca1a072763ce5738328f15bdea70ac7e0c82134561379",
 	"Ethena/USDe/PYUSD borrow":                          "288921f4fdecefb4bb5480e3463ba6b43480ef3ca866ed47176e16e3112d50f3",
