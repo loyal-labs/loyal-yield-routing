@@ -240,7 +240,9 @@ type RolloverConfig struct {
 	MinDebtTermSeconds                                uint64
 }
 
-func (r Reserve) DebtMaturity() (uint64, bool) { return r.DebtMaturityTimestamp, r.DebtMaturityTimestamp != 0 }
+func (r Reserve) DebtMaturity() (uint64, bool) {
+	return r.DebtMaturityTimestamp, r.DebtMaturityTimestamp != 0
+}
 
 func (b ObligationLiquidity) DebtTermEnd(reserve Reserve) (uint64, bool) {
 	if reserve.DebtTermSeconds == 0 || b.LastBorrowedAtTimestamp == 0 {

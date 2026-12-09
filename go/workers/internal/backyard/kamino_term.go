@@ -23,7 +23,11 @@ func termDebt(obligation decodedKaminoObligation, reserve decodedKaminoReserve) 
 		return nil
 	}
 	c := obligation.debtBorrow.Rollover
-	t := &TermDebt{Config: RolloverConfig{Enabled: c.Enabled, WindowDays: c.WindowDays, MaxBorrowRateBPS: c.MaxBorrowRateBPS, MinDebtTermSeconds: c.MinDebtTermSeconds}}
+	t := &TermDebt{Config: RolloverConfig{Enabled: c.Enabled, WindowDays: c.WindowDays, MaxBorrowRateBPS: c.MaxBorrowRateBPS, MinDebtTermSeconds: c.MinDebtTermSeconds},
+		ReserveTermSeconds: terms.DebtTermSeconds}
+	for _, p := range terms.BorrowRateCurve {
+		t.ReserveMaxRateBPS = max(t.ReserveMaxRateBPS, p.BorrowRateBPS)
+	}
 	end, ok := obligation.debtBorrow.DebtTermEnd(terms)
 	switch {
 	case terms.DebtTermSeconds != 0 && (!ok || end > 1<<62):

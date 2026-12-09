@@ -77,7 +77,7 @@ func UpdateObligationConfigAllowed(a ObligationConfig[squads.Slot], w ConfigWrit
 // and target reserve and supply repeat.
 type Rollover struct {
 	Payer, Obligation, LendingMarket, LendingMarketAuthority solana.PublicKey
-	Reserve, LiquidityMint, LiquiditySupply, TokenProgram   solana.PublicKey
+	Reserve, LiquidityMint, LiquiditySupply, TokenProgram    solana.PublicKey
 }
 
 func RolloverFixedTermBorrow(a Rollover) *solana.GenericInstruction {
