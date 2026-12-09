@@ -54,6 +54,14 @@ func backyardPolicies(v *Vault) (map[policyKey]squads.Policy, error) {
 		policy, err := basicPolicy(v, family)
 		add(policyKey{family: family}, policy, err)
 	}
+	if v.RenewTermDebt {
+		route, err := v.route(autoAUTOWYLDSLane)
+		if err != nil {
+			return nil, err
+		}
+		policy, err := termRolloverPolicy(v, route)
+		add(termRolloverPolicyKey, policy, err)
+	}
 	for _, route := range lanesWithPolicy(v, policyBasic) {
 		policy, err := initializerPolicy(v, route)
 		add(policyKey{lane: route.Lane, action: InitializeKaminoObligation}, policy, err)
@@ -317,6 +325,26 @@ func kaminoLegPolicy(v *Vault, route RuntimeRoute, leg kaminoLeg) (squads.Policy
 		return squads.Policy{}, fmt.Errorf("unknown KLend leg %d", leg)
 	}
 }
+
+func termRolloverPolicy(v *Vault, route RuntimeRoute) (squads.Policy, error) {
+	k := route.Kamino
+	pin := func(address string) squads.Slot { return squads.Pin(kaminoKey(address)) }
+	accounts := kamino.ObligationConfig[squads.Slot]{Owner: pin(k.Vault), Obligation: pin(k.Obligation), BorrowReserve: pin(k.DebtReserve), LendingMarket: pin(k.Market)}
+	var out []squads.InstructionConstraintView
+	for _, write := range termRolloverWrites {
+		out = append(out, kamino.UpdateObligationConfigAllowed(accounts, write))
+	}
+	return vaultPolicy(v, out...), nil
+}
+
+// termRolloverWrites are the rollover policy's constraints by index: a renewal
+// arms consent with 0..3 and disarms it with 4.
+var termRolloverWrites = [...]kamino.ConfigWrite{kamino.MaxBorrowRate(renewMaxRateBPS), kamino.MinDebtTerm(renewMinTermSeconds),
+	kamino.RolloverWindow(renewWindowDays), kamino.EnableRollover(true), kamino.EnableRollover(false)}
+
+const termRolloverDisarm = 4
+
+var termRolloverPolicyKey = policyKey{lane: autoAUTOWYLDSLane, action: KaminoTermRollover}
 
 func initializerPolicy(v *Vault, route RuntimeRoute) (squads.Policy, error) {
 	constraint, err := obligationInitAllowed(route)

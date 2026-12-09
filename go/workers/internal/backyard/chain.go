@@ -221,6 +221,7 @@ type ConfirmedTransactionEvidence struct {
 	ReturnData             *ProgramReturnData
 	Logs                   []string
 	Initialization         *KaminoInitializationReceipt
+	Rollover               *KaminoTermRolloverReceipt
 	foreignSweepExtraRaw   uint64
 	foreignSweepCheckpoint foreignCheckpoint
 }

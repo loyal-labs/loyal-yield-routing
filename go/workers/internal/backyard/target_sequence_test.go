@@ -87,7 +87,7 @@ func (b *book) views() []Snapshot {
 			s.LTVBPS = (l.debt*10_000 + l.coll - 1) / l.coll
 		}
 		if l.debt > 0 && l.termEnd > 0 {
-			s.DebtTermEndUnix = l.termEnd
+			s.Term = &TermDebt{SlotEndUnix: l.termEnd}
 		}
 		equity := l.coll - l.debt
 		for i, r := range leverageLadder[1:] {
@@ -135,7 +135,7 @@ func (b *book) apply(t *testing.T, s Snapshot, d Decision) {
 		l.obligationPresent, l.uninitialized = true, false
 	case OpenRouteStep:
 		switch d.Reason {
-		case leverageUpReason, termKeepAliveReason:
+		case leverageUpReason:
 			// A borrow converts to collateral inside the step; a term
 			// borrow restarts the term.
 			l.debt += d.AmountRaw
@@ -322,22 +322,14 @@ func wyldsBook(left int64, room int64) *book {
 
 func TestTargetTermMaturity(t *testing.T) {
 	t.Parallel()
-	// Under a day left and no room for the keep-alive borrow: debt 0 by one
-	// down step.
+	// Under a day left: debt 0 by one down step.
 	b := wyldsBook(20*3_600, 0)
 	wantSteps(t, b.walk(t, 5), "DELEVER_ROUTE_STEP:"+debtZeroReason, "HOLD:"+string(holdAtTarget))
 	if l := b.lane(autoAUTOWYLDSLane); l.debt != 0 || l.coll <= 0 {
 		t.Fatalf("maturity left debt %d collateral %d", l.debt, l.coll)
 	}
-	// Under three days with room: the minimum up step keeps it alive, and
-	// the restarted term needs nothing more.
+	// More than a day left: nothing.
 	b = wyldsBook(2*86_400, 1<<40)
-	wantSteps(t, b.walk(t, 5), "OPEN_ROUTE_STEP:"+termKeepAliveReason, "HOLD:"+string(holdAtTarget))
-	if l := b.lane(autoAUTOWYLDSLane); l.termEnd != bookNow+30*86_400 || l.debt != 25_260_000_000+int64(termKeepAliveBorrowRaw) {
-		t.Fatalf("keep-alive left term %d debt %d", l.termEnd, l.debt)
-	}
-	// More than three days left: nothing.
-	b = wyldsBook(4*86_400, 1<<40)
 	wantSteps(t, b.walk(t, 5), "HOLD:"+string(holdAtTarget))
 }
 
@@ -514,21 +506,6 @@ func TestTargetOverflowMovesOnlyWhatTheRoomLevers(t *testing.T) {
 	}
 	if moved := wylds.coll - wylds.debt; moves != 1 || moved < 13_000_000_000 || moved > 13_400_000_000 || wylds.room > leverageMinimumBorrowRaw {
 		t.Fatalf("%d moves of %d, room left %d: %s", moves, moved, wylds.room, stepNames(steps))
-	}
-}
-
-// An unfunded withdrawal runs before a term's keep-alive until its last day.
-func TestTargetKeepAliveWaitsForAWithdrawalUntilTheLastDay(t *testing.T) {
-	t.Parallel()
-	b := wyldsBook(2*86_400, 1<<40)
-	b.demand = 5_000_000_000
-	if s, d := b.next(); s.Target.Rule != ruleWithdrawal || d.Reason != releaseReason {
-		t.Fatalf("2 days left: %+v %+v", s.Target, d)
-	}
-	b = wyldsBook(20*3_600, 1<<40)
-	b.demand = 5_000_000_000
-	if s, d := b.next(); s.Target.Rule != ruleTermKeepAlive || d.Reason != termKeepAliveReason {
-		t.Fatalf("20 hours left: %+v %+v", s.Target, d)
 	}
 }
 

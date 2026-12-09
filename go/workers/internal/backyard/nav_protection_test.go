@@ -81,7 +81,7 @@ func TestUnknownNAVPreservesMandatoryRiskAndBlocksAddsReports(t *testing.T) {
 	s.PositionDebtRaw = 40
 	s.PositionDebtValueRaw = 40
 	s.LTVBPS = 4000
-	s.DebtTermEndUnix = 1
+	s.Term = &TermDebt{SlotEndUnix: 1}
 	s.ChainUnix = 2
 	if d := Decide(targeted(s)); d.Action != DeleverRouteStep {
 		t.Fatal("term reduction blocked", d)

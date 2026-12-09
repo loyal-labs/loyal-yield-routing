@@ -28,6 +28,7 @@ type Vault struct {
 	UnleveredNewCash              bool
 	ProtectExecution              bool
 	CheckInvestmentExits          bool
+	RenewTermDebt                 bool
 
 	squads, cash                               string
 	protocol, idleAuth, idleATA, lpMint        string
@@ -44,7 +45,7 @@ const transitionAdminPerformanceFeeBPS = 1500
 var rwa = newVault(Vault{Name: "rwa", VoltrVault: "HXtk15EA5pBg3rSKxBm8sWPExScPkTknSRp37fXNHgNA",
 	Strategy: "DCpR24Eb6xCWxDyaZvCBTkadkxCB2vkqJN1EfYNWtLxY", Adaptor: fsj27Program, SquadsIndex: 0,
 	RouteKey: "rwa-multiply:ST999VUTo5QExYEX9bz1oDDoKGkjXG9zpphy4Hj7VWh", AdminPerformanceFeeBPS: transitionAdminPerformanceFeeBPS, IssuanceFeeBPS: 40,
-	IdleBufferRaw: 5_000_000_000, IdleBufferBPS: 1000, IdleBufferCapRaw: 25_000_000_000, EconomicHorizon: 7 * 24 * time.Hour, DiversifyNewCash: true, ProtectExecution: true, CheckInvestmentExits: true})
+	IdleBufferRaw: 5_000_000_000, IdleBufferBPS: 1000, IdleBufferCapRaw: 25_000_000_000, EconomicHorizon: 7 * 24 * time.Hour, DiversifyNewCash: true, ProtectExecution: true, CheckInvestmentExits: true, RenewTermDebt: true})
 
 var looping = newVault(Vault{Name: "looping", VoltrVault: "GrHZD15bMiUwrVPsmBwz8GRoQeDZN6wNEQVdW8k8SxV1",
 	Strategy: "GUCvzfn1hqThWp5uQNF7CqoxC1XckCPTjsRGKVXHPxu1", Adaptor: voltr.TrustfulProgramID.String(), SquadsIndex: 2,

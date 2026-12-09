@@ -46,6 +46,10 @@ func observeQuotingRouteSnapshot(ctx context.Context, rpc *chain.Client, view *V
 		stageAllowance: func(ctx context.Context, slot, chainNow int64) (*StageAllowance, error) {
 			return observeStageAllowance(ctx, rpc, v, slot, chainNow)
 		},
+		renewPolicyOnce: func(ctx context.Context, slot int64) (bool, error) {
+			policies, err := observeInstalledPolicies(ctx, rpc, v, slot)
+			return err == nil && policies[termRolloverPolicyKey].matches == 1, err
+		},
 		feeAllowance: func(ctx context.Context, slot, at, cap int64) (*StageAllowance, error) {
 			p, err := installedFeePolicy(ctx, rpc, v, slot, cap)
 			if err != nil {
@@ -101,6 +105,7 @@ type routeObservationRuntime struct {
 	minSlot          int64
 	stageAllowance   func(context.Context, int64, int64) (*StageAllowance, error)
 	feeAllowance     func(context.Context, int64, int64, int64) (*StageAllowance, error)
+	renewPolicyOnce  func(context.Context, int64) (bool, error)
 	now              func() time.Time
 	inputs           targetInputs
 	state            *vaultState
@@ -115,7 +120,7 @@ func observeConfirmedRouteSnapshotWithAccounts(ctx context.Context, manifest Rou
 			return observation, accounts, err
 		}
 		for _, s := range observation.lanes {
-			if s.HasPosition && (s.LTVBPS >= hardLTVBPS(s.LiquidationThresholdBPS, s.MaxLTVBPS) || termDebtUnknown(s) || s.DebtTermEndUnix > 0 && s.DebtTermEndUnix <= s.ChainUnix) {
+			if s.HasPosition && (s.LTVBPS >= hardLTVBPS(s.LiquidationThresholdBPS, s.MaxLTVBPS) || termDebtUnknown(s) || termMatured(s)) {
 				return observation, accounts, nil
 			}
 		}
@@ -261,7 +266,7 @@ func observeRouteSnapshotOnce(ctx context.Context, manifest RouteManifest, runti
 	for _, o := range views {
 		s := o.Snapshot
 		needsQuotes = needsQuotes || !s.netKnown(runtime.now())
-		urgent = urgent || s.HasPosition && (s.LTVBPS >= hardLTVBPS(s.LiquidationThresholdBPS, s.MaxLTVBPS) || termDebtUnknown(s) || s.DebtTermEndUnix > 0 && s.DebtTermEndUnix <= s.ChainUnix)
+		urgent = urgent || s.HasPosition && (s.LTVBPS >= hardLTVBPS(s.LiquidationThresholdBPS, s.MaxLTVBPS) || termDebtUnknown(s) || termMatured(s))
 	}
 	if runtime.exits != nil && !urgent && needsQuotes {
 		// Both vaults share two valuation requests/second; a held-lane batch must fit that pacing.
@@ -297,6 +302,20 @@ func observeRouteSnapshotOnce(ctx context.Context, manifest RouteManifest, runti
 		if err != nil {
 			feeAllowance = nil
 		} // Policy unavailability defers payment; withdrawals and reports remain live.
+	}
+	for i := range views {
+		s := &views[i].Snapshot
+		if s.Term == nil || !v.RenewTermDebt || s.RouteLane != autoAUTOWYLDSLane {
+			continue
+		}
+		s.Term.Renewable = true
+		if renewWindowOpen(*s) && runtime.renewPolicyOnce != nil {
+			once, err := runtime.renewPolicyOnce(ctx, slot)
+			if runtime.state.renewPolicyNote.changed(fmt.Sprint(once, err)) && err != nil {
+				_, _ = fmt.Fprintf(os.Stderr, "backyard-rwa-worker: rollover policy unknown: %v\n", err)
+			}
+			s.Term.RenewPolicyOnce = once
+		}
 	}
 	snapshots := make([]Snapshot, len(views))
 	for i := range views {

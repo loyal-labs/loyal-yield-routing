@@ -227,6 +227,21 @@ type ObligationLiquidity struct {
 	LastBorrowedAtTimestamp    uint64
 	BorrowedAmountSF           ScaledFraction
 	BorrowedAmountAtExpiration uint64
+	Rollover                   RolloverConfig
+}
+
+// RolloverConfig is a borrow slot's fixed-term rollover consent. KLend renews
+// only the slot's own term, so it is read apart from the reserve's maturity
+// (Reserve.DebtMaturity), which a rollover does not move.
+type RolloverConfig struct {
+	Enabled, OpenTermAllowed, MigrationToFixedEnabled bool
+	WindowDays                                        uint8
+	MaxBorrowRateBPS                                  uint32
+	MinDebtTermSeconds                                uint64
+}
+
+func (r Reserve) DebtMaturity() (uint64, bool) {
+	return r.DebtMaturityTimestamp, r.DebtMaturityTimestamp != 0
 }
 
 func (b ObligationLiquidity) DebtTermEnd(reserve Reserve) (uint64, bool) {
@@ -269,7 +284,7 @@ func DecodeObligation(a *chain.Account) (Obligation, error) {
 		offset := 1208 + i*200
 		o.Borrows[i] = ObligationLiquidity{Reserve: key(d, offset), CumulativeBorrowRateBSF: BigScaledFraction(d[offset+32 : offset+64]),
 			LastBorrowedAtTimestamp: u64(d, offset+80), BorrowedAmountSF: ScaledFraction(d[offset+88 : offset+104]),
-			BorrowedAmountAtExpiration: u64(d, offset+160)}
+			BorrowedAmountAtExpiration: u64(d, offset+160), Rollover: rolloverConfig(d[offset+144 : offset+160])}
 	}
 	return o, nil
 }
@@ -379,4 +394,9 @@ func oracle(data []byte, offset int) solana.PublicKey {
 
 func withdrawalCap(d []byte) WithdrawalCap {
 	return WithdrawalCap{int64(u64(d, 0)), int64(u64(d, 8)), u64(d, 16), u64(d, 24)}
+}
+
+func rolloverConfig(c []byte) RolloverConfig {
+	return RolloverConfig{Enabled: c[0] != 0, OpenTermAllowed: c[1] != 0, MigrationToFixedEnabled: c[2] != 0, WindowDays: c[3],
+		MaxBorrowRateBPS: binary.LittleEndian.Uint32(c[4:8]), MinDebtTermSeconds: u64(c, 8)}
 }

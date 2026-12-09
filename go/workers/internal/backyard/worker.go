@@ -36,6 +36,7 @@ type tickRuntime struct {
 	observeWithdrawalHealth func(context.Context) (Observation, error)
 	persistedNAVReport      func(context.Context, string) (navReport, bool, error)
 	prepareInitialization   func(context.Context, RouteManifest, Decision, Observation) (Observation, KaminoInitializationRequest, error)
+	prepareTermRollover     func(context.Context, RouteManifest, Decision, Observation) (Observation, KaminoTermRolloverRequest, error)
 	loadNonterminal         func(context.Context, string) (*PersistedOperation, error)
 	advance                 func(context.Context, PersistedOperation) error
 	observe                 func(context.Context) (Observation, error)
@@ -207,6 +208,9 @@ func productionTickRuntime(database *Database, rpc *chain.Client, view *View, ju
 		watchRoom: func(watches []roomWatch, on func(roomUpdate)) { view.WatchRoom(v, watches, on) },
 		prepareInitialization: func(ctx context.Context, m RouteManifest, d Decision, o Observation) (Observation, KaminoInitializationRequest, error) {
 			return prepareKaminoInitialization(ctx, rpc, m, d, o)
+		},
+		prepareTermRollover: func(ctx context.Context, m RouteManifest, d Decision, o Observation) (Observation, KaminoTermRolloverRequest, error) {
+			return prepareKaminoTermRollover(ctx, rpc, m, d, o)
 		},
 		loadNonterminal: func(ctx context.Context, routeKey string) (*PersistedOperation, error) {
 			return database.LoadNonterminal(ctx, routeKey)
@@ -527,6 +531,12 @@ func (w *Worker) prepare(ctx context.Context, decision Decision, observation Obs
 		}
 		prepared, r, err := w.runtime.prepareInitialization(ctx, w.manifest, wireDecision, observation)
 		return r, kaminoInitializationEffects(r), prepared, err
+	case KaminoTermRollover:
+		if w.runtime.prepareTermRollover == nil {
+			return nil, ExpectedEffects{}, observation, staleHold("term_rollover_preparation_unavailable")
+		}
+		prepared, r, err := w.runtime.prepareTermRollover(ctx, w.manifest, wireDecision, observation)
+		return r, kaminoTermRolloverEffects(r), prepared, err
 	case VoltrAllocateToSquads, StageSquadsToVoltr, VoltrRestoreIdle, ReportNAV, PayPerformanceFee:
 		prepared, e, err := w.runtime.prepareBridge(ctx, w.manifest, wireDecision, observation)
 		return e.Request, e.ExpectedEffects, prepared, err
@@ -666,6 +676,7 @@ type vaultState struct {
 	staleHeld     staleStreak
 
 	stageAllowanceNote changeNote
+	renewPolicyNote    changeNote
 	unpricedExitNote   changeNote
 }
 

@@ -12,43 +12,56 @@ func kaminoReserveTermOpen(reserve decodedKaminoReserve, now int64) bool {
 	return t.SupportedInterestTerms() == nil && (t.DebtMaturityTimestamp == 0 || now >= 0 && uint64(now) < t.DebtMaturityTimestamp)
 }
 
-// debtTermEnd is an obligation's borrow maturity on reserve: its own term end
-// (last borrow plus the reserve's debt term), or the reserve's market-wide
-// maturity when that is earlier. Zero when it owes nothing there or the
-// reserve has no term; termMaturityUnknown when term debt carries no borrow
-// time.
-func debtTermEnd(obligation decodedKaminoObligation, reserve decodedKaminoReserve) int64 {
+// termDebt reads an obligation's borrow on reserve as chain keeps it: the
+// slot's renewable end (last borrow plus the reserve's debt term), the
+// reserve's market-wide maturity, which a renewal does not move, and the
+// slot's rollover consent. Nil when it owes nothing there or the reserve has
+// no term; SlotUnknown when term debt carries no borrow time.
+func termDebt(obligation decodedKaminoObligation, reserve decodedKaminoReserve) *TermDebt {
 	terms := reserve.terms
 	if obligation.debtRaw == 0 || terms.DebtTermSeconds == 0 && terms.DebtMaturityTimestamp == 0 {
-		return 0
+		return nil
+	}
+	c := obligation.debtBorrow.Rollover
+	t := &TermDebt{Config: RolloverConfig{Enabled: c.Enabled, WindowDays: c.WindowDays, MaxBorrowRateBPS: c.MaxBorrowRateBPS, MinDebtTermSeconds: c.MinDebtTermSeconds},
+		ReserveTermSeconds: terms.DebtTermSeconds}
+	for _, p := range terms.BorrowRateCurve {
+		t.ReserveMaxRateBPS = max(t.ReserveMaxRateBPS, p.BorrowRateBPS)
 	}
 	end, ok := obligation.debtBorrow.DebtTermEnd(terms)
-	if terms.DebtTermSeconds != 0 && (!ok || end > 1<<62) {
-		return termMaturityUnknown
+	switch {
+	case terms.DebtTermSeconds != 0 && (!ok || end > 1<<62):
+		t.SlotUnknown = true
+	case ok:
+		t.SlotEndUnix = int64(end)
 	}
-	if market := terms.DebtMaturityTimestamp; market != 0 && market <= 1<<62 && (!ok || market < end) {
-		end = market
+	if market, has := terms.DebtMaturity(); has && market <= 1<<62 {
+		t.ReserveMaturityUnix = int64(market)
 	}
-	return int64(end)
+	if t.SlotEndUnix == 0 && t.ReserveMaturityUnix == 0 && !t.SlotUnknown {
+		return nil
+	}
+	return t
 }
 
 func kaminoObligationTermOpen(obligation decodedKaminoObligation, reserve decodedKaminoReserve, now int64) bool {
-	end := debtTermEnd(obligation, reserve)
-	return kaminoReserveTermOpen(reserve, now) && end != termMaturityUnknown && (end == 0 || now < end)
+	t := termDebt(obligation, reserve)
+	end, known := t.Deadline()
+	return kaminoReserveTermOpen(reserve, now) && !t.Unknown() && (!known || now < end)
 }
 
-func observedDebtTermEnd(accounts []ConfirmedAccount, route RuntimeRoute) (int64, error) {
+func observedTermDebt(accounts []ConfirmedAccount, route RuntimeRoute) (*TermDebt, error) {
 	account := accountAt(accounts, route.Kamino.Obligation)
 	if account.Address != route.Kamino.Obligation || account.Lamports == 0 {
-		return 0, nil
+		return nil, nil
 	}
 	reserve, err := decodeKaminoReserve(accountAt(accounts, route.Kamino.DebtReserve), route.Kamino.DebtMint, route.Kamino)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	obligation, err := decodeKaminoObligation(account, route.Kamino)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return debtTermEnd(obligation, reserve), nil
+	return termDebt(obligation, reserve), nil
 }

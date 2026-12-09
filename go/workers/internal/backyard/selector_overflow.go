@@ -106,11 +106,11 @@ func overflowRoom(accounts []ConfirmedAccount, overflow RuntimeRoute) (uint64, i
 		return 0, 0, err
 	}
 	receive := kaminoReceiveWithinRoom(room, debt.terms.BorrowFeeSF)
-	end, err := observedDebtTermEnd(accounts, overflow)
+	term, err := observedTermDebt(accounts, overflow)
 	if err != nil {
 		return 0, 0, err
 	}
-	if now := clockUnixTimestamp(accounts); end == termMaturityUnknown || end > 0 && end <= now {
+	if end, known := term.Deadline(); term.Unknown() || known && end > 0 && end <= clockUnixTimestamp(accounts) {
 		receive = 0
 	}
 	reference := usdcReference

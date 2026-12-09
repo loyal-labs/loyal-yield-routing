@@ -11,18 +11,19 @@ import (
 type targetRule string
 
 const (
-	ruleHardLTV       targetRule = "hard_ltv"
-	ruleTermUnknown   targetRule = "term_unknown"
-	ruleTermMaturity  targetRule = "term_maturity"
-	ruleTermKeepAlive targetRule = "term_keepalive"
-	ruleOperatorExit  targetRule = "operator_exit"
-	ruleCustody       targetRule = "custody"
-	ruleWithdrawal    targetRule = "withdrawal"
-	ruleOverflow      targetRule = "overflow"
-	ruleLevel         targetRule = "level"
-	ruleRotate        targetRule = "rotate"
-	ruleEntry         targetRule = "entry"
-	ruleHold          targetRule = "at_target"
+	ruleHardLTV      targetRule = "hard_ltv"
+	ruleTermUnknown  targetRule = "term_unknown"
+	ruleTermMaturity targetRule = "term_maturity"
+	ruleTermRenew    targetRule = "term_renew"
+	ruleTermRevoke   targetRule = "term_consent_revoke"
+	ruleOperatorExit targetRule = "operator_exit"
+	ruleCustody      targetRule = "custody"
+	ruleWithdrawal   targetRule = "withdrawal"
+	ruleOverflow     targetRule = "overflow"
+	ruleLevel        targetRule = "level"
+	ruleRotate       targetRule = "rotate"
+	ruleEntry        targetRule = "entry"
+	ruleHold         targetRule = "at_target"
 )
 
 const (
@@ -52,7 +53,6 @@ type LaneTarget struct {
 	Level      float64      `json:"level,omitempty"`
 	UpApproved bool         `json:"upApproved,omitempty"`
 	Down       downApproval `json:"down,omitzero"`
-	KeepAlive  bool         `json:"keepAlive,omitempty"`
 	EquityZero bool         `json:"equityZero,omitempty"`
 	Outbound   bool         `json:"outbound,omitempty"`
 	ReleaseRaw int64        `json:"releaseRaw,omitempty"`
@@ -117,7 +117,7 @@ func storedTarget(l targetLane) LaneTarget {
 }
 
 var targetRules = [...]func(targetTick) (int, LaneTarget, bool){
-	hardLTVTarget, termTarget, operatorExitTarget, custodyTarget, withdrawalTarget,
+	hardLTVTarget, termTarget, operatorExitTarget, custodyTarget, withdrawalTarget, termRenewTarget,
 	rotateTarget, overflowTarget, entryTarget, homeEntryTarget, levelTarget, homeHoldTarget,
 }
 
@@ -163,16 +163,26 @@ func termTarget(k targetTick) (int, LaneTarget, bool) {
 		if !l.held || s.PositionDebtRaw <= 0 {
 			continue
 		}
-		if termDebtUnknown(s) {
+		switch termPhaseOf(s) {
+		case termUnknown:
 			return i, LaneTarget{Rule: ruleTermUnknown}, true
-		}
-		if termDeleverDue(s) {
+		case termMaturity:
 			return i, LaneTarget{Rule: ruleTermMaturity, Level: levelDebtZero}, true
 		}
-		if left, ok := termSecondsLeft(s); ok && left < termKeepAliveSeconds && termKeepAliveRoom(s) && (!k.outbound() || left < termDeleverSeconds) {
-			t := storedTarget(l)
-			t.Rule, t.KeepAlive = ruleTermKeepAlive, true
-			return i, t, true
+	}
+	return 0, LaneTarget{}, false
+}
+
+func termRenewTarget(k targetTick) (int, LaneTarget, bool) {
+	for i, l := range k.lanes {
+		if !l.held {
+			continue
+		}
+		switch termPhaseOf(l.s) {
+		case termConsentStanding:
+			return i, LaneTarget{Rule: ruleTermRevoke}, true
+		case termRenewDue:
+			return i, LaneTarget{Rule: ruleTermRenew}, true
 		}
 	}
 	return 0, LaneTarget{}, false
@@ -597,6 +607,12 @@ func decideSnapshot(s Snapshot, initializationReady func(Snapshot) bool) Decisio
 	if t.Level == levelDebtZero && s.PositionDebtRaw > 0 {
 		return d(DeleverRouteStep, debtZeroReason, stepDownMarker)
 	}
+	switch t.Rule {
+	case ruleTermRenew:
+		return d(KaminoTermRollover, termRenewReason, 0)
+	case ruleTermRevoke:
+		return d(KaminoTermRollover, termConsentRevokeReason, 0)
+	}
 	if s.WithdrawalDemandRaw > 0 && withdrawalShortfallRaw(s) == 0 &&
 		(s.Trustful && trustfulReportDue(s) || !s.Trustful && (s.CapitalMutated || s.LastReportAgeSeconds >= capitalMutationReportAgeSeconds)) {
 		return report("withdrawal_covered_nav_due")
@@ -755,9 +771,6 @@ func inboundStep(s Snapshot, t LaneTarget, hard int64, d func(Action, string, in
 			return d(OpenRouteStep, topupDepositReason, s.CollateralIdleRaw)
 		}
 		return d(OpenRouteStep, entryDepositReason, s.CollateralIdleRaw)
-	}
-	if t.KeepAlive {
-		return d(OpenRouteStep, termKeepAliveReason, int64(termKeepAliveBorrowRaw))
 	}
 	if receive := leverageUpReceive(s, t); receive >= leverageMinimumBorrowRaw && !s.BorrowUtilizationBlocked && s.HasPosition && s.PositionCollateralRaw > 0 && earnActiveLane(s.RouteLane) {
 		return d(OpenRouteStep, leverageUpReason, int64(receive))

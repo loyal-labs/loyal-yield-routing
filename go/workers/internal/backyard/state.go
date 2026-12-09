@@ -26,6 +26,7 @@ const (
 	PayPerformanceFee          Action = "PAY_PERFORMANCE_FEE"
 	HoldManualRecovery         Action = "HOLD_MANUAL_RECOVERY"
 	InitializeKaminoObligation Action = "INITIALIZE_KAMINO_OBLIGATION"
+	KaminoTermRollover         Action = "KAMINO_TERM_ROLLOVER"
 )
 
 type OperationStatus string
@@ -115,12 +116,10 @@ type Snapshot struct {
 	// HeldLanes is every lane holding exposure in this batch, in registry
 	// order and comma separated ("" when none). RouteLane is the working
 	// lane: the one lane this per-lane view describes.
-	HeldLanes    string              `json:",omitempty"`
-	OverflowRoom *overflowBorrowRoom `json:",omitempty"`
-	// DebtTermEndUnix is KLend's term-debt maturity: the last borrow plus the
-	// reserve's debt term, or the market-wide maturity when earlier.
-	DebtTermEndUnix                int64 `json:",omitempty"`
-	ChainUnix                      int64 `json:",omitempty"`
+	HeldLanes                      string              `json:",omitempty"`
+	OverflowRoom                   *overflowBorrowRoom `json:",omitempty"`
+	Term                           *TermDebt           `json:",omitempty"`
+	ChainUnix                      int64               `json:",omitempty"`
 	VoltrStrategyIdleRaw           int64
 	VoltrIdleRaw                   int64
 	HasPosition                    bool
@@ -279,6 +278,11 @@ func (d Decision) Validate() error {
 		return nil
 	case InitializeKaminoObligation:
 		return validateSelectorInitializerDecision(d)
+	case KaminoTermRollover:
+		if d.StrategyKey != autoAUTOWYLDSLane || d.AmountRaw != 0 || d.MaxSlippageBPS != 0 || d.Reason != termRenewReason && d.Reason != termConsentRevokeReason {
+			return fmt.Errorf("invalid term rollover decision")
+		}
+		return nil
 	case Hold, HoldManualRecovery, RecoverTransaction, VoltrAllocateToSquads, StageSquadsToVoltr, VoltrRestoreIdle, ReportNAV:
 		if d.StrategyKey != "" && !earnHeldLane(d.StrategyKey) && d.Action != HoldManualRecovery {
 			return fmt.Errorf("decision strategy is not installed")
@@ -342,4 +346,41 @@ type SimulationResult struct {
 	Slot          int64
 	UnitsConsumed uint64
 	Logs          []string
+}
+
+// TermDebt is a lane's term debt as chain keeps it. Only the slot end is
+// renewable; the reserve maturity is market-wide and a renewal does not move it.
+type TermDebt struct {
+	SlotEndUnix         int64 `json:",omitempty"`
+	SlotUnknown         bool  `json:",omitempty"`
+	ReserveMaturityUnix int64 `json:",omitempty"`
+	Config              RolloverConfig
+	// ReserveTermSeconds and ReserveMaxRateBPS are what KLend checks a
+	// renewal's reserve against: its debt term and its curve's highest rate.
+	ReserveTermSeconds uint64 `json:",omitempty"`
+	ReserveMaxRateBPS  uint32 `json:",omitempty"`
+	// Renewable: the vault renews this lane's term. RenewPolicyOnce: its
+	// rollover policy was observed installed exactly once.
+	Renewable       bool `json:",omitempty"`
+	RenewPolicyOnce bool `json:",omitempty"`
+}
+
+type RolloverConfig struct {
+	Enabled            bool
+	WindowDays         uint8
+	MaxBorrowRateBPS   uint32
+	MinDebtTermSeconds uint64
+}
+
+func (t *TermDebt) Unknown() bool { return t != nil && t.SlotUnknown }
+
+func (t *TermDebt) Deadline() (int64, bool) {
+	if t == nil || t.SlotUnknown {
+		return 0, false
+	}
+	end := t.SlotEndUnix
+	if m := t.ReserveMaturityUnix; m != 0 && (end == 0 || m < end) {
+		end = m
+	}
+	return end, end != 0
 }

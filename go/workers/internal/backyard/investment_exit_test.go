@@ -194,7 +194,6 @@ func TestInvestmentExitDoesNotControlWithdrawalsOrExistingPositions(t *testing.T
 		{Action: SwapCollateralToStableStep, StrategyKey: onreONycUSDC},
 		{Action: SwapCollateralToDebtStep, StrategyKey: onreONycUSDC},
 		{Action: DeleverRouteStep, Reason: hardLTVDeleverReason, StrategyKey: onreONycUSDC},
-		{Action: OpenRouteStep, Reason: termKeepAliveReason, StrategyKey: onreONycUSDC},
 		{Action: OpenRouteStep, StrategyKey: onreONycUSDC},
 		{Action: ReportNAV},
 	} {

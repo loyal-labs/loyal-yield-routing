@@ -86,6 +86,8 @@ type laneLeverage struct {
 	gap             float64
 	termDays        float64
 	termOwed        bool
+	termSlot        bool
+	rolloverEnabled bool
 }
 
 func heldLaneLeverage(o Observation) []laneLeverage {
@@ -97,6 +99,7 @@ func heldLaneLeverage(o Observation) []laneLeverage {
 		}
 		l := laneLeverage{lane: s.RouteLane, current: float64(s.PositionCollateralValueRaw) / float64(equity)}
 		l.termDays, l.termOwed = termDays(s)
+		l.termSlot, l.rolloverEnabled = s.Term != nil, s.Term != nil && s.Term.Config.Enabled
 		if s.LeverageTargetLevel > 0 {
 			l.targeted, l.target = true, min(s.LeverageTargetLevel, laneMaxLevel(s.RouteLane))
 			l.gap = max(l.target-l.current, 0)

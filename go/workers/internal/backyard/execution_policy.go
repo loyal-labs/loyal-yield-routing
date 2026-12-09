@@ -20,7 +20,7 @@ const (
 // Loan emergencies keep their existing execution path, including recovery of
 // already signed transactions. Ordinary sales and new investments may wait.
 func protectedExecution(v *Vault, s Snapshot, d Decision) bool {
-	if v == nil || !v.ProtectExecution || d.Reason == hardLTVDeleverReason || d.Reason == termKeepAliveReason {
+	if v == nil || !v.ProtectExecution || d.Reason == hardLTVDeleverReason {
 		return false
 	}
 	switch s.Target.Rule {
@@ -79,7 +79,7 @@ func executionEntryLimit(v *Vault, lane string) uint64 {
 
 func boundedExecutionDecision(v *Vault, o Observation, d Decision) (Decision, error) {
 	s := o.Snapshot
-	if v != nil && v.LeverageSlippageBPS > 0 && (stepKind(d) == stepUp && d.Reason != termKeepAliveReason || d.Reason == leverageDownPartialReason || d.Reason == debtZeroReason && s.Target.Rule == ruleLevel) {
+	if v != nil && v.LeverageSlippageBPS > 0 && (stepKind(d) == stepUp || d.Reason == leverageDownPartialReason || d.Reason == debtZeroReason && s.Target.Rule == ruleLevel) {
 		d.MaxSlippageBPS = min(effectiveJupiterSlippage(d.MaxSlippageBPS), v.LeverageSlippageBPS)
 	}
 	if !protectedExecution(v, s, d) {
