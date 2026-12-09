@@ -40,6 +40,7 @@ type Facts struct {
 	leverageReaction    *prometheus.HistogramVec
 	leverageOutages     *prometheus.CounterVec
 	termDebtDays        *prometheus.GaugeVec
+	termRollover        *prometheus.GaugeVec
 	stepNoRoom          *prometheus.CounterVec
 	hold                *prometheus.GaugeVec
 	privyGasSpend       *prometheus.GaugeVec
@@ -145,6 +146,9 @@ func NewFacts(registerer prometheus.Registerer) *Facts {
 		termDebtDays: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "loyal_backyard_term_debt_days_to_maturity", Help: "A held Earn Max lane's days from the chain clock to its term debt's maturity (negative once matured); no series without term debt.",
 		}, []string{"vault", "lane"}),
+		termRollover: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "loyal_backyard_term_debt_rollover_enabled", Help: "1 while a held Earn Max lane's observed borrow slot has rollover enabled, else 0; no series without term debt. Consent stands only inside a renewal transaction, so 1 is a fault.",
+		}, []string{"vault", "lane"}),
 		stepNoRoom: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "loyal_backyard_step_no_room_total", Help: "Backyard ticks whose step held because the chain had no room for the move its target wants, by lane and target rule.",
 		}, []string{"vault", "lane", "rule"}),
@@ -188,7 +192,7 @@ func NewFacts(registerer prometheus.Registerer) *Facts {
 	}
 	registerer.MustRegister(f.withdrawalAttention, f.withdrawalObserved, f.navReported, f.landed, f.failed, f.inflight, f.progress, f.lane, f.payer, f.oldestDue, f.fleetReplans, f.fleetSimulations, f.fleetMovable,
 		f.vaultRecovery, f.vaultValue, f.vaultShareValue, f.vaultShareSupply, f.vaultValued, f.laneDebt, f.laneSafetyMargin, f.laneLiquidation, f.laneRiskObserved,
-		f.leverageRoom, f.leverageGap, f.leverageLanded, f.leverageReaction, f.leverageOutages, f.termDebtDays, f.stepNoRoom, f.hold, f.privyGasSpend, f.privyGasRead,
+		f.leverageRoom, f.leverageGap, f.leverageLanded, f.leverageReaction, f.leverageOutages, f.termDebtDays, f.termRollover, f.stepNoRoom, f.hold, f.privyGasSpend, f.privyGasRead,
 		f.bridgePolled, f.bridgeAdvanced, f.bridgeSeen, f.bridgeRecorded, f.bridgeBatchFailed, f.bridgeDetected, f.bridgeUnmoved, f.bridgeScanned, f.bridgeScanFailed)
 	return f
 }
@@ -238,7 +242,20 @@ func (f *Facts) BackyardTermDebtDays(vault, lane string, days float64, owed bool
 	f.termDebtDays.WithLabelValues(vault, lane).Set(days)
 }
 
+func (f *Facts) BackyardTermRollover(vault, lane string, enabled, observed bool) {
+	if !observed {
+		f.termRollover.DeleteLabelValues(vault, lane)
+		return
+	}
+	v := 0.0
+	if enabled {
+		v = 1
+	}
+	f.termRollover.WithLabelValues(vault, lane).Set(v)
+}
+
 func (f *Facts) BackyardLeverageLaneGone(vault, lane string) {
+	f.termRollover.DeleteLabelValues(vault, lane)
 	f.leverageGap.DeleteLabelValues(vault, lane)
 	f.leverageRoom.DeleteLabelValues(vault, lane)
 	f.termDebtDays.DeleteLabelValues(vault, lane)

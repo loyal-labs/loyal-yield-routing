@@ -115,7 +115,7 @@ func observeConfirmedRouteSnapshotWithAccounts(ctx context.Context, manifest Rou
 			return observation, accounts, err
 		}
 		for _, s := range observation.lanes {
-			if s.HasPosition && (s.LTVBPS >= hardLTVBPS(s.LiquidationThresholdBPS, s.MaxLTVBPS) || termDebtUnknown(s) || s.DebtTermEndUnix > 0 && s.DebtTermEndUnix <= s.ChainUnix) {
+			if s.HasPosition && (s.LTVBPS >= hardLTVBPS(s.LiquidationThresholdBPS, s.MaxLTVBPS) || termDebtUnknown(s) || termMatured(s)) {
 				return observation, accounts, nil
 			}
 		}
@@ -261,7 +261,7 @@ func observeRouteSnapshotOnce(ctx context.Context, manifest RouteManifest, runti
 	for _, o := range views {
 		s := o.Snapshot
 		needsQuotes = needsQuotes || !s.netKnown(runtime.now())
-		urgent = urgent || s.HasPosition && (s.LTVBPS >= hardLTVBPS(s.LiquidationThresholdBPS, s.MaxLTVBPS) || termDebtUnknown(s) || s.DebtTermEndUnix > 0 && s.DebtTermEndUnix <= s.ChainUnix)
+		urgent = urgent || s.HasPosition && (s.LTVBPS >= hardLTVBPS(s.LiquidationThresholdBPS, s.MaxLTVBPS) || termDebtUnknown(s) || termMatured(s))
 	}
 	if runtime.exits != nil && !urgent && needsQuotes {
 		// Both vaults share two valuation requests/second; a held-lane batch must fit that pacing.

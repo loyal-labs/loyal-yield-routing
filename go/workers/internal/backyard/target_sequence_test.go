@@ -87,7 +87,7 @@ func (b *book) views() []Snapshot {
 			s.LTVBPS = (l.debt*10_000 + l.coll - 1) / l.coll
 		}
 		if l.debt > 0 && l.termEnd > 0 {
-			s.DebtTermEndUnix = l.termEnd
+			s.Term = &TermDebt{SlotEndUnix: l.termEnd}
 		}
 		equity := l.coll - l.debt
 		for i, r := range leverageLadder[1:] {
