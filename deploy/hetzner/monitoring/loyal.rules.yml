@@ -235,6 +235,21 @@ groups:
             in-flight signatures before intervening; do not manually roll the loan.
           recovery: Verify a fresh observation proving zero debt or a renewed maturity. Missing telemetry is not repayment.
 
+      # Rollover consent is enabled and disabled inside one atomic renewal
+      # transaction, so a scrape never sees 1 from a correct renewal.
+      - alert: LoyalBackyardTermRolloverConsentStanding
+        expr: loyal_backyard_term_debt_rollover_enabled == 1
+        for: 10m
+        labels:
+          severity: page
+        annotations:
+          summary: Rollover consent is standing on {{ $labels.lane }}
+          trigger: The observed term borrow slot has rollover enabled for 10 minutes, outside the renewal transaction.
+          impact: A third-party keeper can move the debt to another reserve.
+          action: Earn MAX revokes consent on the next tick with a term_consent_revoke decision; check it lands. Elsewhere an
+            operator disables rollover with an owner-signed update_obligation_config mode 0 = false.
+          recovery: Verify a fresh observation shows rollover disabled. Missing telemetry is not recovery.
+
       # The target wants a safety move (hard LTV, term maturity, a
       # withdrawal, an operator exit) the chain has no room for: no withdraw
       # room on the obligation, no borrow room for a keep-alive, a release a
