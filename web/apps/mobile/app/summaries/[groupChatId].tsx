@@ -302,7 +302,7 @@ export default function SummaryFeedScreen() {
               className="w-11 h-11 rounded-full items-center justify-center"
               style={{ backgroundColor: avatarColor }}
             >
-              <Text className="text-base font-medium text-white">
+              <Text className="text-[16px] leading-[22px] font-medium text-white">
                 {firstLetter}
               </Text>
             </View>

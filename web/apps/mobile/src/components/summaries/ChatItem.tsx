@@ -47,7 +47,7 @@ export function ChatItem({
           className="w-12 h-12 rounded-full items-center justify-center"
           style={{ backgroundColor: avatarColor }}
         >
-          <Text className="text-lg font-medium text-white">{firstLetter}</Text>
+          <Text className="text-[18px] leading-[24px] font-medium text-white">{firstLetter}</Text>
         </View>
       )}
 

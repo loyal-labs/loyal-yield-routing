@@ -529,7 +529,12 @@ function PrivyOnboardingGate({ mode = "setup", onReplayDone }: Props) {
     setFinalizing(true);
     await finalizeMwaSigner(account);
     await linkToPrivy(
-      new MwaSigner(account.authToken, account.publicKey, account.label),
+      new MwaSigner(
+        account.authToken,
+        account.publicKey,
+        account.label,
+        account.walletUriBase,
+      ),
     );
     authFlowRef.current?.complete("completion");
   }, [assertExpected, finalizeMwaSigner, linkToPrivy]);

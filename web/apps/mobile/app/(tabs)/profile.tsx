@@ -12,16 +12,27 @@ import {
   Globe,
   Heart,
   Key,
+  KeyRound,
   Lightbulb,
+  Lock,
+  LogOut,
   Mail,
   MessageSquare,
   RotateCcw,
   Trash2,
   UserPlus,
 } from "lucide-react-native";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { PostHogMaskView } from "posthog-react-native";
-import { Alert, Modal, StyleSheet, Switch } from "react-native";
+import {
+  ActivityIndicator,
+  Alert,
+  Modal,
+  Platform,
+  StyleSheet,
+  Switch,
+  useWindowDimensions,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { LogoHeader } from "@/components/LogoHeader";
@@ -32,8 +43,11 @@ import { PrivyAccountCell } from "@/components/wallet/PrivyAccountCell";
 import { PinPadInput } from "@/components/wallet/PinPadInput";
 import { getShowTips, setShowTips } from "@/lib/settings";
 import { analyticsEnabled, setAnalyticsEnabled } from "@/lib/analytics/analytics";
+import { isAppLockBiometricAvailable } from "@/lib/wallet/app-lock";
 import { isBiometricAvailable } from "@/lib/wallet/biometrics";
+import { PinLockedError } from "@/lib/wallet/keypair-storage";
 import { WALLET_PIN_LENGTH } from "@/lib/wallet/pin";
+import { getResetWalletCopy } from "@/lib/wallet/reset-copy";
 import { isWalletUnlocked, useWallet } from "@/lib/wallet/wallet-provider";
 import { Pressable, ScrollView, Text, View } from "@/tw";
 import { TAB_BAR_HEIGHT } from "@/components/TabBar";
@@ -42,8 +56,39 @@ const SUPPORT_URL = "https://t.me/spacesymmetry";
 const FEEDBACK_URL = "https://tally.so/r/ZjRpev";
 
 function ExportSecretKeyCell({ readKey }: { readKey: () => string | null }) {
+  const { height: windowHeight } = useWindowDimensions();
   const [key, setKey] = useState<string | null>(null);
-  const close = () => setKey(null);
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const close = useCallback(() => {
+    if (copyTimerRef.current) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setKey(null);
+    setCopied(false);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const handleCopy = useCallback(async () => {
+    if (!key) return;
+    if (process.env.EXPO_OS !== "web") {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    }
+    await Clipboard.setStringAsync(key);
+    setCopied(true);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => {
+      close();
+    }, 600);
+  }, [key, close]);
+
   return (
     <>
       <ProfileCell
@@ -55,44 +100,64 @@ function ExportSecretKeyCell({ readKey }: { readKey: () => string | null }) {
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
           }
           const hex = readKey();
-          if (hex) setKey(hex);
-          else Alert.alert("Error", "Unable to export secret key");
+          if (hex) {
+            setCopied(false);
+            setKey(hex);
+          } else {
+            Alert.alert("Error", "Unable to export secret key");
+          }
         }}
       />
-      {key && (
-        <Modal transparent animationType="fade" onRequestClose={close}>
-          <View className="flex-1 items-center justify-center bg-black/40 px-8">
+      {key !== null && (
+        <Modal
+          visible
+          transparent
+          statusBarTranslucent
+          animationType="fade"
+          onRequestClose={close}
+        >
+          <View style={styles.exportBackdrop}>
             <PostHogMaskView
               accessibilityViewIsModal
               onAccessibilityEscape={close}
-              style={{ width: "100%", maxWidth: 360, maxHeight: "90%" }}
+              style={[
+                styles.exportCard,
+                { maxHeight: Math.round(windowHeight * 0.85) },
+              ]}
             >
               <ScrollView
-                className="rounded-2xl bg-white"
-                contentContainerClassName="gap-4 p-5"
+                style={styles.exportScroll}
+                contentContainerStyle={styles.exportContent}
                 bounces={false}
               >
-                <Text accessibilityRole="header" className="text-lg font-semibold">
+                <Text accessibilityRole="header" style={styles.exportTitle}>
                   Secret Key
                 </Text>
-                <Text className="font-mono text-sm">{key}</Text>
-                <View className="flex-row justify-end gap-4">
+                <Text style={styles.exportWarning}>
+                  Anyone with this key can access your funds. Keep it private
+                  and never share it.
+                </Text>
+                <View style={styles.exportKeyBox}>
+                  <Text selectable style={styles.exportKeyText}>
+                    {key}
+                  </Text>
+                </View>
+                <View style={styles.exportActions}>
                   <Pressable
                     accessibilityRole="button"
-                    className="min-h-11 min-w-11 items-center justify-center"
-                    onPress={() => {
-                      void Clipboard.setStringAsync(key);
-                      close();
-                    }}
+                    style={styles.exportPrimaryButton}
+                    onPress={() => void handleCopy()}
                   >
-                    <Text>Copy</Text>
+                    <Text style={styles.exportPrimaryButtonText}>
+                      {copied ? "Copied" : "Copy"}
+                    </Text>
                   </Pressable>
                   <Pressable
                     accessibilityRole="button"
-                    className="min-h-11 min-w-11 items-center justify-center"
+                    style={styles.exportSecondaryButton}
                     onPress={close}
                   >
-                    <Text>Done</Text>
+                    <Text style={styles.exportSecondaryButtonText}>Done</Text>
                   </Pressable>
                 </View>
               </ScrollView>
@@ -102,6 +167,70 @@ function ExportSecretKeyCell({ readKey }: { readKey: () => string | null }) {
       )}
     </>
   );
+}
+
+type PinFlow =
+  | { kind: "enable-biometrics" }
+  | { kind: "enable-passcode"; stage: "enter"; alsoEnableBiometrics: boolean }
+  | {
+      kind: "enable-passcode";
+      stage: "confirm";
+      firstPin: string;
+      alsoEnableBiometrics: boolean;
+    }
+  | { kind: "disable-passcode" }
+  | { kind: "change-passcode"; stage: "current" }
+  | { kind: "change-passcode"; stage: "new"; currentPin: string }
+  | {
+      kind: "change-passcode";
+      stage: "confirm";
+      currentPin: string;
+      newPin: string;
+    };
+
+function getPinFlowCopy(flow: PinFlow): { title: string; subtitle: string } {
+  switch (flow.kind) {
+    case "enable-biometrics":
+      return {
+        title: "Biometric Unlock",
+        subtitle: "Enter your 4-digit PIN to enable biometric unlock",
+      };
+    case "enable-passcode":
+      if (flow.stage === "confirm") {
+        return {
+          title: "Confirm Passcode",
+          subtitle: "Re-enter your 4-digit PIN to confirm",
+        };
+      }
+      return {
+        title: "Set Passcode",
+        subtitle: flow.alsoEnableBiometrics
+          ? "Create a 4-digit PIN to enable biometric unlock"
+          : "Create a 4-digit PIN to lock Loyal",
+      };
+    case "disable-passcode":
+      return {
+        title: "Turn Off Passcode",
+        subtitle: "Enter your current 4-digit PIN",
+      };
+    case "change-passcode":
+      if (flow.stage === "current") {
+        return {
+          title: "Change Passcode",
+          subtitle: "Enter your current 4-digit PIN",
+        };
+      }
+      if (flow.stage === "new") {
+        return {
+          title: "New Passcode",
+          subtitle: "Enter a new 4-digit PIN",
+        };
+      }
+      return {
+        title: "Confirm New Passcode",
+        subtitle: "Re-enter your new 4-digit PIN",
+      };
+  }
 }
 
 function SettingsSection({ children }: { children: React.ReactNode }) {
@@ -219,9 +348,10 @@ export default function ProfileScreen() {
   const [analyticsOptIn, setAnalyticsOptIn] = useState(analyticsEnabled);
   const [showTips, setShowTipsState] = useState(getShowTips);
   const [biometricsAvailable, setBiometricsAvailable] = useState(false);
-  const [showBioPinInput, setShowBioPinInput] = useState(false);
-  const [bioPin, setBioPin] = useState("");
-  const [bioPinError, setBioPinError] = useState<string | null>(null);
+  const [pinFlow, setPinFlow] = useState<PinFlow | null>(null);
+  const [pinValue, setPinValue] = useState("");
+  const [pinError, setPinError] = useState<string | null>(null);
+  const [pinSubmitting, setPinSubmitting] = useState(false);
   const [versionCopied, setVersionCopied] = useState(false);
   const buildInfo = getBuildInfo();
 
@@ -229,10 +359,21 @@ export default function ProfileScreen() {
   const router = useRouter();
   const isUnlocked = isWalletUnlocked(wallet.state);
   const isVaultBacked = wallet.state === "vault-unlocked";
+  const resetCopy = getResetWalletCopy(wallet.signer?.kind);
+  const isLocalWallet = wallet.signer?.kind === "local";
 
   useEffect(() => {
-    isBiometricAvailable().then(setBiometricsAvailable);
-  }, []);
+    let active = true;
+    const check = isVaultBacked
+      ? isAppLockBiometricAvailable()
+      : isBiometricAvailable();
+    void check.then((available) => {
+      if (active) setBiometricsAvailable(available);
+    });
+    return () => {
+      active = false;
+    };
+  }, [isVaultBacked]);
 
   const handleSupport = useCallback(() => {
     if (process.env.EXPO_OS !== "web") {
@@ -278,42 +419,217 @@ export default function ProfileScreen() {
     setShowTips(value);
   }, []);
 
+  const openPinFlow = useCallback((next: PinFlow) => {
+    setPinValue("");
+    setPinError(null);
+    setPinSubmitting(false);
+    setPinFlow(next);
+  }, []);
+
+  const closePinFlow = useCallback(() => {
+    if (pinSubmitting) return;
+    setPinFlow(null);
+    setPinValue("");
+    setPinError(null);
+  }, [pinSubmitting]);
+
+  const handlePasscodeToggle = useCallback(
+    (value: boolean) => {
+      if (process.env.EXPO_OS !== "web") {
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      }
+      if (value) {
+        openPinFlow({
+          kind: "enable-passcode",
+          stage: "enter",
+          alsoEnableBiometrics: false,
+        });
+      } else {
+        openPinFlow({ kind: "disable-passcode" });
+      }
+    },
+    [openPinFlow],
+  );
+
+  const handleChangePasscode = useCallback(() => {
+    if (process.env.EXPO_OS !== "web") {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    }
+    openPinFlow({ kind: "change-passcode", stage: "current" });
+  }, [openPinFlow]);
+
   const handleBiometricToggle = useCallback(
     (value: boolean) => {
       if (process.env.EXPO_OS !== "web") {
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
       }
       if (!value) {
-        wallet.setBiometricEnabled("", false);
+        void wallet.setBiometricEnabled("", false);
         return;
       }
-      setBioPin("");
-      setBioPinError(null);
-      setShowBioPinInput(true);
+      if (isVaultBacked && !wallet.hasPasscode) {
+        openPinFlow({
+          kind: "enable-passcode",
+          stage: "enter",
+          alsoEnableBiometrics: true,
+        });
+        return;
+      }
+      openPinFlow({ kind: "enable-biometrics" });
     },
-    [wallet],
+    [wallet, isVaultBacked, openPinFlow],
   );
 
-  const handleBioPinSubmit = useCallback(async () => {
-    if (bioPin.length !== WALLET_PIN_LENGTH) {
-      setBioPinError("PIN must be 4 digits");
-      return;
-    }
-    try {
-      await wallet.setBiometricEnabled(bioPin, true);
-      setShowBioPinInput(false);
-      setBioPin("");
-      setBioPinError(null);
-    } catch {
-      setBioPinError("Incorrect PIN or biometric setup failed");
-    }
-  }, [bioPin, wallet]);
+  const handlePinFlowComplete = useCallback(
+    async (enteredPin: string) => {
+      if (!pinFlow || pinSubmitting) return;
+      if (enteredPin.length !== WALLET_PIN_LENGTH) {
+        setPinError("PIN must be 4 digits");
+        return;
+      }
 
-  const handleBioPinCancel = useCallback(() => {
-    setShowBioPinInput(false);
-    setBioPin("");
-    setBioPinError(null);
-  }, []);
+      const formatPinError = (error: unknown, fallback: string) => {
+        if (error instanceof PinLockedError) {
+          return `Wallet locked for ${Math.ceil(error.remainingMs / 1000)}s`;
+        }
+        return fallback;
+      };
+
+      if (pinFlow.kind === "enable-passcode") {
+        if (pinFlow.stage === "enter") {
+          setPinValue("");
+          setPinError(null);
+          setPinFlow({
+            kind: "enable-passcode",
+            stage: "confirm",
+            firstPin: enteredPin,
+            alsoEnableBiometrics: pinFlow.alsoEnableBiometrics,
+          });
+          return;
+        }
+        if (enteredPin !== pinFlow.firstPin) {
+          setPinValue("");
+          setPinError("PINs did not match. Try again.");
+          setPinFlow({
+            kind: "enable-passcode",
+            stage: "enter",
+            alsoEnableBiometrics: pinFlow.alsoEnableBiometrics,
+          });
+          return;
+        }
+        setPinSubmitting(true);
+        try {
+          await wallet.setAppPasscode(enteredPin, {
+            enableBiometrics: pinFlow.alsoEnableBiometrics,
+          });
+          setPinFlow(null);
+          setPinValue("");
+          setPinError(null);
+        } catch (error) {
+          setPinValue("");
+          setPinError(formatPinError(error, "Unable to set passcode"));
+        } finally {
+          setPinSubmitting(false);
+        }
+        return;
+      }
+
+      if (pinFlow.kind === "disable-passcode") {
+        setPinSubmitting(true);
+        try {
+          await wallet.removeAppPasscode(enteredPin);
+          setPinFlow(null);
+          setPinValue("");
+          setPinError(null);
+        } catch (error) {
+          setPinValue("");
+          setPinError(formatPinError(error, "Incorrect PIN"));
+        } finally {
+          setPinSubmitting(false);
+        }
+        return;
+      }
+
+      if (pinFlow.kind === "enable-biometrics") {
+        setPinSubmitting(true);
+        try {
+          await wallet.setBiometricEnabled(enteredPin, true);
+          setPinFlow(null);
+          setPinValue("");
+          setPinError(null);
+        } catch (error) {
+          setPinValue("");
+          setPinError(
+            formatPinError(error, "Incorrect PIN or biometric setup failed"),
+          );
+        } finally {
+          setPinSubmitting(false);
+        }
+        return;
+      }
+
+      if (pinFlow.kind === "change-passcode") {
+        if (pinFlow.stage === "current") {
+          setPinSubmitting(true);
+          try {
+            const valid = await wallet.verifyPin(enteredPin);
+            if (!valid) {
+              setPinValue("");
+              setPinError("Incorrect PIN");
+              return;
+            }
+            setPinValue("");
+            setPinError(null);
+            setPinFlow({
+              kind: "change-passcode",
+              stage: "new",
+              currentPin: enteredPin,
+            });
+          } catch (error) {
+            setPinValue("");
+            setPinError(formatPinError(error, "Incorrect PIN"));
+          } finally {
+            setPinSubmitting(false);
+          }
+          return;
+        }
+        if (pinFlow.stage === "new") {
+          setPinValue("");
+          setPinError(null);
+          setPinFlow({
+            kind: "change-passcode",
+            stage: "confirm",
+            currentPin: pinFlow.currentPin,
+            newPin: enteredPin,
+          });
+          return;
+        }
+        if (enteredPin !== pinFlow.newPin) {
+          setPinValue("");
+          setPinError("PINs did not match. Try again.");
+          setPinFlow({
+            kind: "change-passcode",
+            stage: "new",
+            currentPin: pinFlow.currentPin,
+          });
+          return;
+        }
+        setPinSubmitting(true);
+        try {
+          await wallet.changePin(pinFlow.currentPin, enteredPin);
+          setPinFlow(null);
+          setPinValue("");
+          setPinError(null);
+        } catch (error) {
+          setPinValue("");
+          setPinError(formatPinError(error, "Unable to change passcode"));
+        } finally {
+          setPinSubmitting(false);
+        }
+      }
+    },
+    [pinFlow, pinSubmitting, wallet],
+  );
 
   const handleCopyBuildInfo = useCallback(async () => {
     if (process.env.EXPO_OS !== "web") {
@@ -332,19 +648,15 @@ export default function ProfileScreen() {
       await wallet.resetWallet();
       router.replace("/");
     };
-    Alert.alert(
-      "Reset Wallet",
-      "This will permanently delete your wallet from this device. Make sure you have backed up your secret key. This action cannot be undone.",
-      [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: "Reset",
-          style: "destructive",
-          onPress: () => void finishReset(),
-        },
-      ],
-    );
-  }, [router, wallet]);
+    Alert.alert(resetCopy.alertTitle, resetCopy.alertMessage, [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: resetCopy.confirmLabel,
+        style: "destructive",
+        onPress: () => void finishReset(),
+      },
+    ]);
+  }, [router, wallet, resetCopy]);
 
   return (
     <View className="flex-1 bg-white">
@@ -434,53 +746,50 @@ export default function ProfileScreen() {
                 />
               )}
             />
-            {biometricsAvailable && !isVaultBacked && (
-              <>
-                <ProfileCell
-                  icon={
-                    <Fingerprint size={28} strokeWidth={1.5} color="rgba(0,0,0,0.6)" />
-                  }
-                  title="Biometric Unlock"
-                  toggle={{
-                    value: wallet.biometricEnabled,
-                    onValueChange: handleBiometricToggle,
-                  }}
-                />
-                {showBioPinInput && (
-                  <View style={styles.bioPinContainer}>
-                    <Text style={styles.bioPinLabel}>
-                      Enter PIN to enable biometrics
-                    </Text>
-                    <PinPadInput
-                      value={bioPin}
-                      onChange={(value) => {
-                        setBioPin(value);
-                        if (bioPinError) setBioPinError(null);
-                      }}
-                      error={bioPinError}
-                    />
-                    <View style={styles.bioPinActions}>
-                      <Pressable
-                        onPress={handleBioPinSubmit}
-                        style={[
-                          styles.bioPinButton,
-                          bioPin.length !== WALLET_PIN_LENGTH &&
-                            styles.bioPinButtonDisabled,
-                        ]}
-                        disabled={bioPin.length !== WALLET_PIN_LENGTH}
-                      >
-                        <Text style={styles.bioPinButtonText}>Confirm</Text>
-                      </Pressable>
-                      <Pressable
-                        onPress={handleBioPinCancel}
-                        style={styles.bioPinCancelButton}
-                      >
-                        <Text style={styles.bioPinCancelText}>Cancel</Text>
-                      </Pressable>
-                    </View>
-                  </View>
-                )}
-              </>
+            {isVaultBacked && (
+              <ProfileCell
+                icon={
+                  <Lock size={28} strokeWidth={1.5} color="rgba(0,0,0,0.6)" />
+                }
+                title="Passcode Lock"
+                subtitle="Require a 4-digit PIN to open Loyal"
+                toggle={{
+                  value: wallet.hasPasscode,
+                  onValueChange: handlePasscodeToggle,
+                }}
+              />
+            )}
+
+            {wallet.hasPasscode && (
+              <ProfileCell
+                icon={
+                  <KeyRound
+                    size={28}
+                    strokeWidth={1.5}
+                    color="rgba(0,0,0,0.6)"
+                  />
+                }
+                title="Change Passcode"
+                showChevron
+                onPress={handleChangePasscode}
+              />
+            )}
+
+            {biometricsAvailable && (
+              <ProfileCell
+                icon={
+                  <Fingerprint
+                    size={28}
+                    strokeWidth={1.5}
+                    color="rgba(0,0,0,0.6)"
+                  />
+                }
+                title="Biometric Unlock"
+                toggle={{
+                  value: wallet.biometricEnabled,
+                  onValueChange: handleBiometricToggle,
+                }}
+              />
             )}
 
             {!isVaultBacked && (
@@ -488,8 +797,14 @@ export default function ProfileScreen() {
             )}
 
             <ProfileCell
-              icon={<Trash2 size={28} strokeWidth={1.5} color="#f9363c" />}
-              title="Reset Wallet"
+              icon={
+                isLocalWallet ? (
+                  <Trash2 size={28} strokeWidth={1.5} color="#f9363c" />
+                ) : (
+                  <LogOut size={28} strokeWidth={1.5} color="#f9363c" />
+                )
+              }
+              title={resetCopy.cellTitle}
               danger
               onPress={handleResetWallet}
             />
@@ -513,6 +828,62 @@ export default function ProfileScreen() {
         </Pressable>
         </View>
       </ScrollView>
+      {pinFlow && (
+        <Modal
+          visible
+          animationType="slide"
+          statusBarTranslucent
+          onRequestClose={closePinFlow}
+        >
+          <View
+            style={[
+              styles.pinModalContainer,
+              {
+                paddingTop: Math.max(insets.top, 16),
+                paddingBottom: Math.max(insets.bottom, 24),
+              },
+            ]}
+          >
+            <View style={styles.pinModalHeader}>
+              <Pressable
+                accessibilityRole="button"
+                onPress={closePinFlow}
+                disabled={pinSubmitting}
+                style={styles.pinModalCancelButton}
+              >
+                <Text style={styles.pinModalCancelText}>Cancel</Text>
+              </Pressable>
+            </View>
+            <View style={styles.pinModalBody}>
+              <Text style={styles.pinModalTitle}>
+                {getPinFlowCopy(pinFlow).title}
+              </Text>
+              <Text style={styles.pinModalSubtitle}>
+                {getPinFlowCopy(pinFlow).subtitle}
+              </Text>
+              <View style={styles.pinModalPad}>
+                <PinPadInput
+                  value={pinValue}
+                  onChange={(value) => {
+                    setPinValue(value);
+                    if (pinError) setPinError(null);
+                  }}
+                  onComplete={(value) => void handlePinFlowComplete(value)}
+                  error={pinError}
+                  disabled={pinSubmitting}
+                />
+              </View>
+              {pinSubmitting && (
+                <ActivityIndicator
+                  size="small"
+                  color="#000"
+                  style={styles.pinModalSpinner}
+                />
+              )}
+            </View>
+          </View>
+        </Modal>
+      )}
     </View>
   );
 }
@@ -593,48 +964,139 @@ const styles = StyleSheet.create({
     height: 40,
     paddingVertical: 8,
   },
-  bioPinContainer: {
-    paddingHorizontal: 16,
-    paddingBottom: 12,
-    gap: 8,
+  exportBackdrop: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "rgba(0,0,0,0.45)",
+    paddingHorizontal: 24,
   },
-  bioPinLabel: {
+  exportCard: {
+    width: "100%",
+    maxWidth: 360,
+    borderRadius: 20,
+    backgroundColor: "#fff",
+    overflow: "hidden",
+  },
+  exportScroll: {
+    flexGrow: 0,
+  },
+  exportContent: {
+    padding: 20,
+    gap: 14,
+  },
+  exportTitle: {
+    fontFamily: "Geist_600SemiBold",
+    fontSize: 18,
+    lineHeight: 24,
+    color: "#000",
+  },
+  exportWarning: {
     fontFamily: "Geist_400Regular",
     fontSize: 14,
-    lineHeight: 18,
-    color: "rgba(60,60,67,0.6)",
+    lineHeight: 20,
+    color: "rgba(60,60,67,0.7)",
   },
-  bioPinActions: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
-  bioPinButton: {
-    flex: 1,
-    backgroundColor: "#f9363c",
+  exportKeyBox: {
+    backgroundColor: "#f2f2f7",
     borderRadius: 12,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
+    padding: 14,
+  },
+  exportKeyText: {
+    fontFamily: Platform.select({
+      ios: "Menlo",
+      android: "monospace",
+      default: "monospace",
+    }),
+    fontSize: 13,
+    lineHeight: 20,
+    color: "#000",
+  },
+  exportActions: {
+    flexDirection: "row",
+    gap: 10,
+    paddingTop: 4,
+  },
+  exportPrimaryButton: {
+    flex: 1,
+    minHeight: 44,
+    borderRadius: 12,
+    backgroundColor: "#000",
     alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 16,
   },
-  bioPinButtonDisabled: {
-    opacity: 0.5,
-  },
-  bioPinButtonText: {
+  exportPrimaryButtonText: {
     fontFamily: "Geist_500Medium",
     fontSize: 15,
-    lineHeight: 22,
+    lineHeight: 20,
     color: "#fff",
   },
-  bioPinCancelButton: {
-    paddingHorizontal: 12,
-    paddingVertical: 10,
+  exportSecondaryButton: {
+    flex: 1,
+    minHeight: 44,
+    borderRadius: 12,
+    backgroundColor: "rgba(0,0,0,0.06)",
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 16,
   },
-  bioPinCancelText: {
+  exportSecondaryButtonText: {
     fontFamily: "Geist_500Medium",
     fontSize: 15,
+    lineHeight: 20,
+    color: "#000",
+  },
+  pinModalContainer: {
+    flex: 1,
+    backgroundColor: "#fff",
+  },
+  pinModalHeader: {
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+  },
+  pinModalCancelButton: {
+    minHeight: 44,
+    minWidth: 44,
+    justifyContent: "center",
+    alignItems: "center",
+    paddingHorizontal: 8,
+  },
+  pinModalCancelText: {
+    fontFamily: "Geist_500Medium",
+    fontSize: 16,
     lineHeight: 22,
-    color: "rgba(60,60,67,0.6)",
+    color: "rgba(60,60,67,0.7)",
+  },
+  pinModalBody: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 24,
+  },
+  pinModalTitle: {
+    fontFamily: "Geist_700Bold",
+    fontSize: 24,
+    lineHeight: 30,
+    color: "#000",
+    textAlign: "center",
+  },
+  pinModalSubtitle: {
+    fontFamily: "Geist_400Regular",
+    fontSize: 15,
+    lineHeight: 22,
+    color: "rgba(0,0,0,0.5)",
+    textAlign: "center",
+    marginTop: 8,
+  },
+  pinModalPad: {
+    width: "100%",
+    marginTop: 28,
+  },
+  pinModalSpinner: {
+    marginTop: 16,
   },
   versionRow: {
     alignItems: "center",
