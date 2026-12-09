@@ -450,6 +450,7 @@ func (e *events) leverageObserved(lanes []laneLeverage) {
 		held[l.lane] = true
 		e.facts.BackyardLeverageGap(e.vault, l.lane, l.gap, l.targeted)
 		e.facts.BackyardTermDebtDays(e.vault, l.lane, l.termDays, l.termOwed)
+		e.facts.BackyardTermRollover(e.vault, l.lane, l.rolloverEnabled, l.termSlot)
 	}
 	e.mu.Lock()
 	previous := e.heldLanes

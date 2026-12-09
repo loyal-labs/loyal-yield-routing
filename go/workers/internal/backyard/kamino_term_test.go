@@ -41,7 +41,8 @@ func TestWYLDSTermReadersFollowTheLiveTerm(t *testing.T) {
 	}
 	route := autoAUTOWYLDS
 	route.Kamino.Obligation, route.Kamino.Vault = multiply, owner.Owner.String()
-	end, err := observedDebtTermEnd(accounts, route)
+	term, err := observedTermDebt(accounts, route)
+	end, _ := term.Deadline()
 	if err != nil || end != 1_791_697_379+2_592_000 {
 		t.Fatalf("term end %d (%v)", end, err)
 	}
