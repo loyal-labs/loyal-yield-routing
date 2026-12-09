@@ -46,6 +46,7 @@ names the vault and provides the condition, impact and next investigation step.
 | Loan breaches the worker's safety LTV | Two minutes | Establish why automatic debt reduction has not restored the margin |
 | A required safety repayment is held for insufficient room | Current hard-LTV or maturity hold for two minutes, with a recent failed attempt | Inspect the precise constraint and executable repayment path |
 | Term loan remains unpaid inside its automatic repayment window | Under 24 hours to maturity for fifteen minutes; expired debt pages immediately | Check renewal/repayment progress and signatures; do not manually roll the term |
+| Term rollover consent stands outside the renewal transaction | `loyal_backyard_term_debt_rollover_enabled` is 1 for ten minutes | Earn MAX revokes it on the next tick (`term_consent_revoke`); elsewhere an operator disables rollover with an owner-signed `update_obligation_config` mode 0 = false. A third-party keeper can move the debt to another reserve while it stands |
 | Management is paused for manual recovery | One minute | Reconcile the persisted operation and chain effects before clearing the latch |
 | Expected vault worker is unavailable | Two minutes, including a missing scrape target | Inspect the service and its first failure; reconcile signed operations before restarting |
 | Pending transaction stops completing | Existing in-flight duration, scoped to service and instance | Check the persisted operation and finality; a selector error cannot clear this page |

@@ -13,7 +13,7 @@ Status as of 2026-11-05. Partner handoffs are `docs/backyard-looping-partner-han
 
 ## Next step
 
-Check the wYLDS term lane before its maturity. The Oct 13 note says maturity 2026-11-10 23:23 UTC with a keep-alive check on or after 2026-11-07. The Oct 20 gauge said 2026-11-14 03:09 UTC. The engine does not close the lane at maturity: it keeps the lane alive or delevers to zero debt, then re-levers on a new term.
+Check the wYLDS term lane before its maturity. The Oct 13 note says maturity 2026-11-10 23:23 UTC with a keep-alive check on or after 2026-11-07. The Oct 20 gauge said 2026-11-14 03:09 UTC. Before the slot's term ends, the engine renews the same-reserve term in one transaction (enable rollover with an 800 bps rate cap, 30-day minimum term and a 4-day window, roll over, disable), with no token move and no person acting. With under 1 day left on either deadline, or when renewal is not possible (reserve maturity, rate above cap, policy missing), it delevers to zero debt.
 
 ## Open
 
