@@ -30,6 +30,9 @@ func compileRequest(m RouteManifest, request any) (message []byte, blockhash str
 	case KaminoInitializationRequest:
 		message, err = m.compileKaminoInitializationMessage(r)
 		blockhash, height = r.RecentBlockhash, r.LastValidBlockHeight
+	case KaminoTermRolloverRequest:
+		message, err = m.compileKaminoTermRolloverMessage(r)
+		blockhash, height = r.RecentBlockhash, r.LastValidBlockHeight
 	case JupiterSwapRequest:
 		message, err = compileJupiterMessageForDelegate(v, r, delegate)
 		blockhash, height = r.RecentBlockhash, r.LastValidBlockHeight

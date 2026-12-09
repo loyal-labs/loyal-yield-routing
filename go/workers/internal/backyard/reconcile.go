@@ -45,18 +45,20 @@ type ExpectedEffects struct {
 	Repayment         *ExpectedRepayment           `json:"repayment,omitempty"`
 	Deposit           *ExpectedDeposit             `json:"deposit,omitempty"`
 	Initialization    *KaminoInitializationRequest `json:"initialization,omitempty"`
+	Rollover          *KaminoTermRolloverRequest   `json:"rollover,omitempty"`
 	ForeignCustodyRaw *uint64                      `json:"foreignCustodyRaw,omitempty"`
 }
 
 type effectsKind string
 
 const (
-	effectsCrossMintSwap    effectsKind = "cross-mint-swap"
-	effectsAtomicStep       effectsKind = "atomic-step"
-	effectsKaminoDeposit    effectsKind = "kamino-deposit"
-	effectsKaminoRepay      effectsKind = "kamino-repay"
-	effectsKaminoInitialize effectsKind = "kamino-initialize"
-	effectsBridge           effectsKind = "bridge"
+	effectsCrossMintSwap      effectsKind = "cross-mint-swap"
+	effectsAtomicStep         effectsKind = "atomic-step"
+	effectsKaminoDeposit      effectsKind = "kamino-deposit"
+	effectsKaminoRepay        effectsKind = "kamino-repay"
+	effectsKaminoInitialize   effectsKind = "kamino-initialize"
+	effectsKaminoTermRollover effectsKind = "kamino-term-rollover"
+	effectsBridge             effectsKind = "bridge"
 )
 
 func (k effectsKind) minimums() bool { return k == effectsCrossMintSwap || k == effectsAtomicStep }
@@ -115,6 +117,12 @@ func DecodeExpectedEffects(v *Vault, data []byte) (ExpectedEffects, error) {
 	}
 	if expected.Kind == effectsKaminoInitialize || expected.Initialization != nil {
 		if err := v.manifest.validateInitializationEffects(expected); err != nil {
+			return ExpectedEffects{}, err
+		}
+		return expected, nil
+	}
+	if expected.Kind == effectsKaminoTermRollover || expected.Rollover != nil {
+		if err := v.manifest.validateRolloverEffects(expected); err != nil {
 			return ExpectedEffects{}, err
 		}
 		return expected, nil
@@ -213,6 +221,9 @@ func ReconcileConfirmedTransaction(v *Vault, expected ExpectedEffects, receipt C
 	}
 	if expected.Kind == effectsKaminoInitialize || expected.Initialization != nil {
 		return v.manifest.reconcileKaminoInitialization(expected, receipt)
+	}
+	if expected.Kind == effectsKaminoTermRollover || expected.Rollover != nil {
+		return v.manifest.reconcileKaminoTermRollover(expected, receipt)
 	}
 	if err := validateRepaymentEffects(expected); err != nil {
 		return Reconciliation{}, nil, err

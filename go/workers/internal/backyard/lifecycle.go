@@ -227,10 +227,16 @@ func (d *Database) reconcile(ctx context.Context, manifest RouteManifest, rpc *c
 		return d.MarkManualRecovery(ctx, operation.ID, operation.Status, "invalid_expected_effects")
 	}
 	var receipt ConfirmedTransactionEvidence
-	if expected.Initialization != nil {
+	switch {
+	case expected.Initialization != nil:
 		receipt, err = manifest.observeFinalizedKaminoInitialization(ctx, rpc, *expected.Initialization, operation)
-	} else {
+	case expected.Rollover != nil:
+		receipt, err = manifest.observeFinalizedKaminoTermRollover(ctx, rpc, *expected.Rollover, operation)
+	default:
 		receipt, err = finalizedTransaction(ctx, rpc, operation.TransactionSignature)
+	}
+	if fault := (rolloverReceiptFault{}); errors.As(err, &fault) {
+		return d.MarkManualRecovery(ctx, operation.ID, operation.Status, "term_rollover_receipt_differs")
 	}
 	if err != nil {
 		return err
