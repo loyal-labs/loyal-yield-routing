@@ -37,7 +37,7 @@ type investmentExit struct {
 }
 
 func investmentExitRequired(v *Vault, d Decision) bool {
-	if v == nil || !v.CheckInvestmentExits || !requiresNAVForAdd(d) || d.Reason == termKeepAliveReason {
+	if v == nil || !v.CheckInvestmentExits || !requiresNAVForAdd(d) {
 		return false
 	}
 	return d.Action == SwapStableToCollateralStep || d.Action == SwapDebtToCollateralStep || stepKind(d) == stepUp

@@ -62,7 +62,7 @@ func stepKind(d Decision) StepKind {
 	switch d.Action {
 	case OpenRouteStep:
 		switch d.Reason {
-		case leverageUpReason, termKeepAliveReason:
+		case leverageUpReason:
 			return stepUp
 		}
 	case DeleverRouteStep:
@@ -324,11 +324,9 @@ func prepareStepFromTickObservation(ctx context.Context, rpc *chain.Client, view
 		return observation, evidence, err
 	case stepUp:
 		borrow := uint64(decision.AmountRaw)
-		if decision.Reason != termKeepAliveReason {
-			upLevel, _ := leverageUpLevel(s)
-			if capped, capErr := capacitySizedBorrow(st.position, accounts, route, upLevel); capErr != nil || borrow > capped || borrow < leverageMinimumBorrowRaw {
-				err = staleHoldFrom(capErr, "borrow_capacity_shrank")
-			}
+		upLevel, _ := leverageUpLevel(s)
+		if capped, capErr := capacitySizedBorrow(st.position, accounts, route, upLevel); capErr != nil || borrow > capped || borrow < leverageMinimumBorrowRaw {
+			err = staleHoldFrom(capErr, "borrow_capacity_shrank")
 		}
 		if err == nil {
 			borrow, err = stepUpBorrowWithinCap(st, borrow)

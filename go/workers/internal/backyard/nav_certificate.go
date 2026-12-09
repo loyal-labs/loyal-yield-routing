@@ -135,25 +135,25 @@ func authorizeAddRequest(request any, d Decision, s Snapshot) (any, error) {
 		if required {
 			r.admission = a
 		}
-		r.riskOnly = !required && (d.Reason == termKeepAliveReason || d.Action == SwapDebtToCollateralStep || d.Action == SwapUSDCToDebtStep)
+		r.riskOnly = !required && (d.Action == SwapDebtToCollateralStep || d.Action == SwapUSDCToDebtStep)
 		return r, nil
 	case JupiterSwapRequest:
 		if required {
 			r.admission = a
 		}
-		r.riskOnly = !required && (d.Reason == termKeepAliveReason || d.Action == SwapDebtToCollateralStep || d.Action == SwapUSDCToDebtStep)
+		r.riskOnly = !required && (d.Action == SwapDebtToCollateralStep || d.Action == SwapUSDCToDebtStep)
 		return r, nil
 	case HastraConversionRequest:
 		if required {
 			r.admission = a
 		}
-		r.riskOnly = !required && (d.Reason == termKeepAliveReason || d.Action == SwapDebtToCollateralStep || d.Action == SwapUSDCToDebtStep)
+		r.riskOnly = !required && (d.Action == SwapDebtToCollateralStep || d.Action == SwapUSDCToDebtStep)
 		return r, nil
 	case StepRequest:
 		if required {
 			r.admission = a
 		}
-		r.riskOnly = !required && (d.Reason == termKeepAliveReason || d.Action == SwapDebtToCollateralStep || d.Action == SwapUSDCToDebtStep)
+		r.riskOnly = !required && (d.Action == SwapDebtToCollateralStep || d.Action == SwapUSDCToDebtStep)
 		return r, nil
 	}
 	return request, nil

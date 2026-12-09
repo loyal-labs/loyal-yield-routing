@@ -11,18 +11,17 @@ import (
 type targetRule string
 
 const (
-	ruleHardLTV       targetRule = "hard_ltv"
-	ruleTermUnknown   targetRule = "term_unknown"
-	ruleTermMaturity  targetRule = "term_maturity"
-	ruleTermKeepAlive targetRule = "term_keepalive"
-	ruleOperatorExit  targetRule = "operator_exit"
-	ruleCustody       targetRule = "custody"
-	ruleWithdrawal    targetRule = "withdrawal"
-	ruleOverflow      targetRule = "overflow"
-	ruleLevel         targetRule = "level"
-	ruleRotate        targetRule = "rotate"
-	ruleEntry         targetRule = "entry"
-	ruleHold          targetRule = "at_target"
+	ruleHardLTV      targetRule = "hard_ltv"
+	ruleTermUnknown  targetRule = "term_unknown"
+	ruleTermMaturity targetRule = "term_maturity"
+	ruleOperatorExit targetRule = "operator_exit"
+	ruleCustody      targetRule = "custody"
+	ruleWithdrawal   targetRule = "withdrawal"
+	ruleOverflow     targetRule = "overflow"
+	ruleLevel        targetRule = "level"
+	ruleRotate       targetRule = "rotate"
+	ruleEntry        targetRule = "entry"
+	ruleHold         targetRule = "at_target"
 )
 
 const (
@@ -52,7 +51,6 @@ type LaneTarget struct {
 	Level      float64      `json:"level,omitempty"`
 	UpApproved bool         `json:"upApproved,omitempty"`
 	Down       downApproval `json:"down,omitzero"`
-	KeepAlive  bool         `json:"keepAlive,omitempty"`
 	EquityZero bool         `json:"equityZero,omitempty"`
 	Outbound   bool         `json:"outbound,omitempty"`
 	ReleaseRaw int64        `json:"releaseRaw,omitempty"`
@@ -168,11 +166,6 @@ func termTarget(k targetTick) (int, LaneTarget, bool) {
 		}
 		if termDeleverDue(s) {
 			return i, LaneTarget{Rule: ruleTermMaturity, Level: levelDebtZero}, true
-		}
-		if left, ok := termSecondsLeft(s); ok && left < termKeepAliveSeconds && termKeepAliveRoom(s) && (!k.outbound() || left < termDeleverSeconds) {
-			t := storedTarget(l)
-			t.Rule, t.KeepAlive = ruleTermKeepAlive, true
-			return i, t, true
 		}
 	}
 	return 0, LaneTarget{}, false
@@ -755,9 +748,6 @@ func inboundStep(s Snapshot, t LaneTarget, hard int64, d func(Action, string, in
 			return d(OpenRouteStep, topupDepositReason, s.CollateralIdleRaw)
 		}
 		return d(OpenRouteStep, entryDepositReason, s.CollateralIdleRaw)
-	}
-	if t.KeepAlive {
-		return d(OpenRouteStep, termKeepAliveReason, int64(termKeepAliveBorrowRaw))
 	}
 	if receive := leverageUpReceive(s, t); receive >= leverageMinimumBorrowRaw && !s.BorrowUtilizationBlocked && s.HasPosition && s.PositionCollateralRaw > 0 && earnActiveLane(s.RouteLane) {
 		return d(OpenRouteStep, leverageUpReason, int64(receive))
