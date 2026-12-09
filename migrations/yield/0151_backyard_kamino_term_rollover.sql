@@ -39,3 +39,6 @@ ALTER TABLE loyal_yield.multiply_operations
             'HOLD_MANUAL_RECOVERY', 'HOLD_CLEARED',
             'POLICY_SETUP_PREFUND', 'POLICY_SETUP_CREATE', 'INITIALIZE_KAMINO_OBLIGATION', 'PAY_PERFORMANCE_FEE', 'KAMINO_TERM_ROLLOVER'
         ))
+    ) NOT VALID;
+ALTER TABLE loyal_yield.multiply_operations
+    VALIDATE CONSTRAINT multiply_operations_backyard_action_scope;
