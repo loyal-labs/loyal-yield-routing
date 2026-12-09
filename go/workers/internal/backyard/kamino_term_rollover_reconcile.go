@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/chain"
+	"github.com/solana-foundation/solana-go/v2"
 )
 
 // KaminoTermRolloverReceipt is the finalized transaction and the obligation
@@ -54,7 +55,7 @@ func (m RouteManifest) reconcileKaminoTermRollover(e ExpectedEffects, receipt Co
 	}
 	r, n := *e.Rollover, receipt.Rollover
 	if !receipt.Finalized || receipt.Slot <= 0 || receipt.Signature == "" || n == nil || receipt.Initialization != nil ||
-		len(receipt.PreTokenBalances) != 0 || len(receipt.PostTokenBalances) != 0 || receipt.ReturnData != nil ||
+		!tokenBalancesUnchanged(receipt.PreTokenBalances, receipt.PostTokenBalances) || receipt.ReturnData != nil ||
 		n.AccountReadSlot < receipt.Slot || n.FeeLamports == 0 || n.FeeLamports > r.MaximumFeeLamports || !validSHA256(n.SignedWireSHA256) {
 		return Reconciliation{}, nil, fmt.Errorf("term rollover receipt is incomplete")
 	}
@@ -134,7 +135,7 @@ func (m RouteManifest) observeFinalizedKaminoTermRollover(ctx context.Context, r
 	if receipt.Slot == 0 || int64(receipt.Slot) != op.ConfirmedSlot || receipt.Err != nil {
 		return fault("term rollover finalized receipt differs")
 	}
-	if len(receipt.Pre) != 0 || len(receipt.Post) != 0 || !receipt.ReturnProgram.IsZero() || !bytes.Equal(receipt.Wire, wire) {
+	if !chainTokenBalancesUnchanged(receipt.Pre, receipt.Post) || !receipt.ReturnProgram.IsZero() || !bytes.Equal(receipt.Wire, wire) {
 		return fault("term rollover finalized transaction differs")
 	}
 	route, _ := m.route(r.RouteLane)
@@ -150,4 +151,32 @@ func (m RouteManifest) observeFinalizedKaminoTermRollover(ctx context.Context, r
 			PreBalances: receipt.PreLamports, PostBalances: receipt.PostLamports, AccountReadSlot: batch.Slot,
 			Obligation: accountAt(batch.Accounts, route.Kamino.Obligation), DebtReserve: accountAt(batch.Accounts, route.Kamino.DebtReserve)}}
 	return out, nil
+}
+
+// tokenBalancesUnchanged holds when no listed token account moved; the cluster
+// lists read-only token accounts such as the reserve supply with equal sides.
+func tokenBalancesUnchanged(pre, post []TransactionTokenBalance) bool {
+	before, err := transactionBalancesByAddress(pre)
+	if err != nil {
+		return false
+	}
+	after, err := transactionBalancesByAddress(post)
+	if err != nil || len(before) != len(after) {
+		return false
+	}
+	for address, b := range before {
+		if a, ok := after[address]; !ok || a.Raw != b.Raw {
+			return false
+		}
+	}
+	return true
+}
+
+func chainTokenBalancesUnchanged(pre, post map[solana.PublicKey]chain.TokenBalance) bool {
+	before, err := transactionTokenBalances(pre)
+	if err != nil {
+		return false
+	}
+	after, err := transactionTokenBalances(post)
+	return err == nil && tokenBalancesUnchanged(before, after)
 }
