@@ -278,6 +278,11 @@ func (d Decision) Validate() error {
 		return nil
 	case InitializeKaminoObligation:
 		return validateSelectorInitializerDecision(d)
+	case KaminoTermRollover:
+		if d.StrategyKey != autoAUTOWYLDSLane || d.AmountRaw != 0 || d.MaxSlippageBPS != 0 || d.Reason != termRenewReason && d.Reason != termConsentRevokeReason {
+			return fmt.Errorf("invalid term rollover decision")
+		}
+		return nil
 	case Hold, HoldManualRecovery, RecoverTransaction, VoltrAllocateToSquads, StageSquadsToVoltr, VoltrRestoreIdle, ReportNAV:
 		if d.StrategyKey != "" && !earnHeldLane(d.StrategyKey) && d.Action != HoldManualRecovery {
 			return fmt.Errorf("decision strategy is not installed")
@@ -350,6 +355,14 @@ type TermDebt struct {
 	SlotUnknown         bool  `json:",omitempty"`
 	ReserveMaturityUnix int64 `json:",omitempty"`
 	Config              RolloverConfig
+	// ReserveTermSeconds and ReserveMaxRateBPS are what KLend checks a
+	// renewal's reserve against: its debt term and its curve's highest rate.
+	ReserveTermSeconds uint64 `json:",omitempty"`
+	ReserveMaxRateBPS  uint32 `json:",omitempty"`
+	// Renewable: the vault renews this lane's term. RenewPolicyOnce: its
+	// rollover policy was observed installed exactly once.
+	Renewable       bool `json:",omitempty"`
+	RenewPolicyOnce bool `json:",omitempty"`
 }
 
 type RolloverConfig struct {

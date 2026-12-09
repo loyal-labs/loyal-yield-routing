@@ -666,6 +666,7 @@ type vaultState struct {
 	staleHeld     staleStreak
 
 	stageAllowanceNote changeNote
+	renewPolicyNote    changeNote
 	unpricedExitNote   changeNote
 }
 
