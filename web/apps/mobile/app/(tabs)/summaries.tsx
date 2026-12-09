@@ -99,7 +99,7 @@ export default function SummariesListScreen() {
             className="px-4 py-2 bg-black/5 rounded-lg"
             onPress={() => loadSummaries()}
           >
-            <Text className="text-sm text-black">Retry</Text>
+            <Text className="text-[14px] leading-[20px] text-black">Retry</Text>
           </Pressable>
         </View>
       </View>

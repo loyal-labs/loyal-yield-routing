@@ -37,12 +37,25 @@ jest.mock("@/config/env", () => ({ env: { solanaEnv: "mainnet" } }));
 jest.mock("../mwa-account-storage", () => ({
   clearMwaAccount: jest.fn(),
   storeMwaAccount: jest.fn(),
+  sanitizeMwaWalletUriBase: (value: unknown) => {
+    if (typeof value !== "string") return undefined;
+    const trimmed = value.trim();
+    if (!trimmed) return undefined;
+    try {
+      const parsed = new URL(trimmed);
+      return parsed.protocol === "https:" && parsed.hostname
+        ? trimmed
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  },
 }));
 
 // eslint-disable-next-line import/first
-import { clearMwaAccount } from "../mwa-account-storage";
+import { clearMwaAccount, storeMwaAccount } from "../mwa-account-storage";
 // eslint-disable-next-line import/first
-import { MwaSigner } from "../mwa-signer";
+import { connectMwaWallet, MwaSigner } from "../mwa-signer";
 // eslint-disable-next-line import/first
 import { WalletRejectedError } from "../rejection";
 // eslint-disable-next-line import/first
@@ -317,5 +330,98 @@ describe("MWA session error classification", () => {
     const error = await failureOf(signer().signMessage(new Uint8Array([1])));
 
     expect((error as Error).cause).toBe(raw);
+  });
+
+  describe("wallet_uri_base persistence and baseUri routing", () => {
+    it("persists a valid https wallet_uri_base returned by connectMwaWallet", async () => {
+      mockTransact.mockImplementationOnce(
+        async (callback: (wallet: unknown) => unknown) =>
+          callback({
+            authorize: async () => ({
+              accounts: [
+                {
+                  address: Buffer.from(new PublicKey(publicKey).toBytes()).toString(
+                    "base64",
+                  ),
+                  label: "Phantom",
+                },
+              ],
+              auth_token: authToken,
+              wallet_uri_base: "https://phantom.app/ul/v1/",
+            }),
+          }),
+      );
+
+      const account = await connectMwaWallet();
+
+      expect(account).toEqual({
+        authToken,
+        publicKey,
+        label: "Phantom",
+        walletUriBase: "https://phantom.app/ul/v1/",
+      });
+    });
+
+    it("ignores non-https wallet_uri_base values", async () => {
+      mockTransact.mockImplementationOnce(
+        async (callback: (wallet: unknown) => unknown) =>
+          callback({
+            authorize: async () => ({
+              accounts: [
+                {
+                  address: Buffer.from(new PublicKey(publicKey).toBytes()).toString(
+                    "base64",
+                  ),
+                },
+              ],
+              auth_token: authToken,
+              wallet_uri_base: "http://insecure.example/",
+            }),
+          }),
+      );
+
+      const account = await connectMwaWallet();
+
+      expect(account?.walletUriBase).toBeUndefined();
+    });
+
+    it("passes stored baseUri to transact on subsequent MwaSigner calls and updates learned wallet_uri_base", async () => {
+      const signature = new Uint8Array(64).fill(7);
+      mockTransact.mockImplementationOnce(
+        async (callback: (wallet: unknown) => unknown) =>
+          callback({
+            authorize: async () => ({
+              accounts: [
+                {
+                  address: Buffer.from(new PublicKey(publicKey).toBytes()).toString(
+                    "base64",
+                  ),
+                },
+              ],
+              auth_token: authToken,
+              wallet_uri_base: "https://solflare.com/ul/v1/",
+            }),
+            signMessages: async () => [signature],
+          }),
+      );
+
+      const mwa = new MwaSigner(
+        authToken,
+        publicKey,
+        "Solflare",
+        "https://phantom.app/ul/v1/",
+      );
+      await mwa.signMessage(new Uint8Array([1, 2, 3]));
+
+      expect(mockTransact).toHaveBeenCalledWith(expect.any(Function), {
+        baseUri: "https://phantom.app/ul/v1/",
+      });
+      expect(storeMwaAccount).toHaveBeenCalledWith({
+        authToken,
+        publicKey,
+        label: "Solflare",
+        walletUriBase: "https://solflare.com/ul/v1/",
+      });
+    });
   });
 });

@@ -43,6 +43,16 @@ import {
 } from "@/lib/solana/wallet/wallet-details";
 
 import {
+  authenticateAppLockWithBiometrics,
+  clearAppLock,
+  disableAppLockBiometrics,
+  enableAppLockBiometrics,
+  hasAppLockPin,
+  isAppLockBiometricEnabled,
+  setAppLockPin,
+  verifyAppLockPin,
+} from "./app-lock";
+import {
   authenticateWithBiometrics,
   disableBiometrics,
   enableBiometrics,
@@ -65,14 +75,14 @@ import {
   storeDeeplinkSession,
   type StoredDeeplinkSession,
 } from "./deeplink-session-storage";
-import { DeeplinkSigner, disconnectDeeplinkWallet } from "./deeplink-signer";
+import { DeeplinkSigner } from "./deeplink-signer";
 import {
   clearMwaAccount,
   loadMwaAccount,
   storeMwaAccount,
   type StoredMwaAccount,
 } from "./mwa-account-storage";
-import { deauthorizeMwaWallet, MwaSigner } from "./mwa-signer";
+import { MwaSigner } from "./mwa-signer";
 import {
   migrateSignerToPrivy,
   PRIVY_MIGRATION_DONE_KEY,
@@ -125,10 +135,18 @@ interface WalletContextValue {
   unlockWithBiometrics: () => Promise<boolean>;
   lock: () => void;
 
+  hasPasscode: boolean;
+  lockedWalletKind: Signer["kind"] | null;
   biometricEnabled: boolean;
   setBiometricEnabled: (pin: string, enabled: boolean) => Promise<void>;
+  verifyPin: (pin: string) => Promise<boolean>;
+  setAppPasscode: (
+    pin: string,
+    opts?: { enableBiometrics?: boolean },
+  ) => Promise<void>;
+  removeAppPasscode: (currentPin: string) => Promise<void>;
 
-  changePin: (newPin: string) => Promise<void>;
+  changePin: (currentPin: string, newPin: string) => Promise<void>;
   resetWallet: () => Promise<void>;
   getSecretKeyHex: () => string | null;
   startOnboardingReplay: () => void;
@@ -175,6 +193,20 @@ function WalletProviderWithPrivy({ children }: { children: ReactNode }) {
   return <WalletProviderCore privy={privy}>{children}</WalletProviderCore>;
 }
 
+type VaultIdentifySource = "mwa" | "deeplink" | "vault" | "privy";
+
+type PendingVaultSession = {
+  signer: Signer;
+  publicKey: string;
+  identifySource: VaultIdentifySource;
+};
+
+function identifySourceForVaultKind(
+  kind: Exclude<Signer["kind"], "local">,
+): VaultIdentifySource {
+  return kind === "seed-vault" ? "vault" : kind;
+}
+
 function WalletProviderCore({
   children,
   privy,
@@ -188,8 +220,42 @@ function WalletProviderCore({
   >("idle");
   const [signer, setSigner] = useState<Signer | null>(null);
   const [publicKey, setPublicKey] = useState<string | null>(null);
+  const [hasPasscode, setHasPasscode] = useState(false);
+  const [lockedWalletKind, setLockedWalletKind] = useState<
+    Signer["kind"] | null
+  >(null);
   const [biometricEnabled, setBiometricEnabledState] = useState(false);
   const [onboardingReplayActive, setOnboardingReplayActive] = useState(false);
+  const pendingVaultSessionRef = useRef<PendingVaultSession | null>(null);
+
+  const hydrateVaultSession = useCallback(
+    async (session: PendingVaultSession) => {
+      const appPinSet = await hasAppLockPin();
+      if (appPinSet) {
+        const appBioEnabled = await isAppLockBiometricEnabled();
+        pendingVaultSessionRef.current = session;
+        setSigner(null);
+        clearWalletSignerCache();
+        setPublicKey(session.publicKey);
+        setHasPasscode(true);
+        setBiometricEnabledState(appBioEnabled);
+        setLockedWalletKind(session.signer.kind);
+        setState("locked");
+        return;
+      }
+
+      pendingVaultSessionRef.current = null;
+      setSigner(session.signer);
+      setPublicKey(session.publicKey);
+      setWalletSigner(session.signer);
+      setHasPasscode(false);
+      setBiometricEnabledState(false);
+      setLockedWalletKind(null);
+      identifyWallet(session.publicKey, session.identifySource);
+      setState("vault-unlocked");
+    },
+    [],
+  );
 
   // Initialize — check if a wallet exists (external-wallet metadata wins over
   // local encrypted storage; they are mutually exclusive on disk because
@@ -207,23 +273,28 @@ function WalletProviderCore({
     (async () => {
       const mwa = await loadMwaAccount();
       if (mwa) {
-        const next = new MwaSigner(mwa.authToken, mwa.publicKey, mwa.label);
-        setSigner(next);
-        setPublicKey(mwa.publicKey);
-        setWalletSigner(next);
-        identifyWallet(mwa.publicKey, "mwa");
-        setState("vault-unlocked");
+        const next = new MwaSigner(
+          mwa.authToken,
+          mwa.publicKey,
+          mwa.label,
+          mwa.walletUriBase,
+        );
+        await hydrateVaultSession({
+          signer: next,
+          publicKey: mwa.publicKey,
+          identifySource: "mwa",
+        });
         return;
       }
 
       const deeplink = await loadDeeplinkSession();
       if (deeplink) {
         const next = new DeeplinkSigner(deeplink);
-        setSigner(next);
-        setPublicKey(deeplink.publicKey);
-        setWalletSigner(next);
-        identifyWallet(deeplink.publicKey, "deeplink");
-        setState("vault-unlocked");
+        await hydrateVaultSession({
+          signer: next,
+          publicKey: deeplink.publicKey,
+          identifySource: "deeplink",
+        });
         return;
       }
 
@@ -236,11 +307,11 @@ function WalletProviderCore({
             vault.derivationPath,
             vault.publicKey,
           );
-          setSigner(next);
-          setPublicKey(vault.publicKey);
-          setWalletSigner(next);
-          identifyWallet(vault.publicKey, "vault");
-          setState("vault-unlocked");
+          await hydrateVaultSession({
+            signer: next,
+            publicKey: vault.publicKey,
+            identifySource: "vault",
+          });
           return;
         }
       }
@@ -249,6 +320,8 @@ function WalletProviderCore({
       if (exists) {
         const pk = await getStoredPublicKey();
         setPublicKey(pk);
+        setHasPasscode(true);
+        setLockedWalletKind("local");
         const bioEnabled = await isBiometricEnabled();
         setBiometricEnabledState(bioEnabled);
         setState("locked");
@@ -256,7 +329,7 @@ function WalletProviderCore({
         setNoLegacyWallet(true);
       }
     })();
-  }, []);
+  }, [hydrateVaultSession]);
 
   const privyBootDone = useRef(false);
   useEffect(() => {
@@ -266,37 +339,65 @@ function WalletProviderCore({
       if (privyHasUser && privyEmbedded && mmkv.getBoolean(PRIVY_EMBEDDED_KEY)) {
         const provider = await privyEmbedded.getProvider();
         const next = new PrivyEmbeddedSigner(provider, privyEmbedded.address);
-        setSigner(next);
-        setPublicKey(privyEmbedded.address);
-        setWalletSigner(next);
-        identifyWallet(privyEmbedded.address, "privy");
-        setState("vault-unlocked");
+        await hydrateVaultSession({
+          signer: next,
+          publicKey: privyEmbedded.address,
+          identifySource: "privy",
+        });
       } else {
         setState("noWallet");
       }
     })();
-  }, [noLegacyWallet, privyReady, privyHasUser, privyEmbedded]);
+  }, [
+    noLegacyWallet,
+    privyReady,
+    privyHasUser,
+    privyEmbedded,
+    hydrateVaultSession,
+  ]);
 
   const backgroundedAt = useRef<number | null>(null);
   const AUTO_LOCK_GRACE_MS = 30_000;
   const lockInternal = useCallback(() => {
-    if (state === "vault-unlocked") return;
-    setSigner(null);
-    clearWalletSignerCache();
-    setState("locked");
-  }, [state]);
+    if (state === "unlocked") {
+      setSigner(null);
+      clearWalletSignerCache();
+      setLockedWalletKind("local");
+      setState("locked");
+      return;
+    }
+    if (
+      state === "vault-unlocked" &&
+      hasPasscode &&
+      signer &&
+      publicKey &&
+      signer.kind !== "local"
+    ) {
+      pendingVaultSessionRef.current = {
+        signer,
+        publicKey,
+        identifySource: identifySourceForVaultKind(signer.kind),
+      };
+      setSigner(null);
+      clearWalletSignerCache();
+      setLockedWalletKind(signer.kind);
+      setState("locked");
+    }
+  }, [state, hasPasscode, signer, publicKey]);
   const lock = useCallback(() => {
     lockInternal();
   }, [lockInternal]);
 
   useEffect(() => {
+    const canAutoLock =
+      state === "unlocked" || (state === "vault-unlocked" && hasPasscode);
     const subscription = AppState.addEventListener("change", (nextState) => {
-      if (nextState === "background" && state === "unlocked") {
+      if (nextState === "background" && canAutoLock) {
         backgroundedAt.current = Date.now();
       }
       if (
         nextState === "active" &&
-        state === "unlocked" &&
+        canAutoLock &&
         backgroundedAt.current
       ) {
         const elapsed = Date.now() - backgroundedAt.current;
@@ -307,7 +408,7 @@ function WalletProviderCore({
       }
     });
     return () => subscription.remove();
-  }, [state, lockInternal]);
+  }, [state, hasPasscode, lockInternal]);
 
   const importWallet = useCallback(
     async (secretKey: Uint8Array, pin: string, expectedPublicKey?: string) => {
@@ -327,11 +428,14 @@ function WalletProviderCore({
       if (!opts?.alreadyStored) {
         await storeKeypair(kp, pin);
       }
+      pendingVaultSessionRef.current = null;
       const next = new LocalKeypairSigner(kp);
       const pk = kp.publicKey.toBase58();
       setSigner(next);
       setPublicKey(pk);
       setWalletSigner(next);
+      setHasPasscode(true);
+      setLockedWalletKind(null);
       setState("unlocked");
       const source: "created" | "imported" = opts?.alreadyStored
         ? "imported"
@@ -349,14 +453,19 @@ function WalletProviderCore({
 
   const finalizeMwaSigner = useCallback(async (account: StoredMwaAccount) => {
     await storeMwaAccount(account);
+    pendingVaultSessionRef.current = null;
     const next = new MwaSigner(
       account.authToken,
       account.publicKey,
       account.label,
+      account.walletUriBase,
     );
     setSigner(next);
     setPublicKey(account.publicKey);
     setWalletSigner(next);
+    setHasPasscode(false);
+    setBiometricEnabledState(false);
+    setLockedWalletKind(null);
     setState("vault-unlocked");
     identifyWallet(account.publicKey, "mwa");
     track(WALLET_SETUP_EVENTS.walletCreated, { source: "mwa" });
@@ -365,10 +474,14 @@ function WalletProviderCore({
   const finalizeDeeplinkSigner = useCallback(
     async (session: StoredDeeplinkSession) => {
       await storeDeeplinkSession(session);
+      pendingVaultSessionRef.current = null;
       const next = new DeeplinkSigner(session);
       setSigner(next);
       setPublicKey(session.publicKey);
       setWalletSigner(next);
+      setHasPasscode(false);
+      setBiometricEnabledState(false);
+      setLockedWalletKind(null);
       setState("vault-unlocked");
       identifyWallet(session.publicKey, "deeplink");
       track(WALLET_SETUP_EVENTS.walletCreated, { source: session.provider });
@@ -385,6 +498,7 @@ function WalletProviderCore({
       derivationPath: account.derivationPath,
       publicKey: account.publicKey,
     });
+    pendingVaultSessionRef.current = null;
     const next = new SeedVaultSigner(
       account.authToken,
       account.derivationPath,
@@ -393,6 +507,9 @@ function WalletProviderCore({
     setSigner(next);
     setPublicKey(account.publicKey);
     setWalletSigner(next);
+    setHasPasscode(false);
+    setBiometricEnabledState(false);
+    setLockedWalletKind(null);
     setState("vault-unlocked");
     identifyWallet(account.publicKey, "vault");
     track(WALLET_SETUP_EVENTS.walletCreated, { source: "vault" });
@@ -459,12 +576,16 @@ function WalletProviderCore({
         entropyId,
         entropyIdVerifier,
       );
+      pendingVaultSessionRef.current = null;
       const next = new PrivyEmbeddedSigner(provider, account.address);
       mmkv.setBoolean(PRIVY_EMBEDDED_KEY, true);
       void exchangeSession(next);
       setSigner(next);
       setPublicKey(account.address);
       setWalletSigner(next);
+      setHasPasscode(false);
+      setBiometricEnabledState(false);
+      setLockedWalletKind(null);
       setState("vault-unlocked");
       identifyWallet(account.address, "privy");
       track(WALLET_SETUP_EVENTS.walletCreated, { source: "privy" });
@@ -490,6 +611,20 @@ function WalletProviderCore({
   }, [privy, signer, exchangeSession]);
 
   const unlock = useCallback(async (pin: string) => {
+    const pendingVault = pendingVaultSessionRef.current;
+    if (pendingVault) {
+      const valid = await verifyAppLockPin(pin);
+      if (!valid) throw new Error("Incorrect PIN");
+      pendingVaultSessionRef.current = null;
+      setSigner(pendingVault.signer);
+      setPublicKey(pendingVault.publicKey);
+      setWalletSigner(pendingVault.signer);
+      setLockedWalletKind(null);
+      setState("vault-unlocked");
+      identifyWallet(pendingVault.publicKey, pendingVault.identifySource);
+      return;
+    }
+
     const kp = await loadKeypair(pin);
     if (!kp) throw new Error("Incorrect PIN");
     const next = new LocalKeypairSigner(kp);
@@ -497,11 +632,30 @@ function WalletProviderCore({
     setSigner(next);
     setPublicKey(pk);
     setWalletSigner(next);
+    setHasPasscode(true);
+    setLockedWalletKind(null);
     setState("unlocked");
     identifyWallet(pk, "imported");
   }, []);
 
   const unlockWithBiometrics = useCallback(async () => {
+    const pendingVault = pendingVaultSessionRef.current;
+    if (pendingVault) {
+      const ok = await authenticateAppLockWithBiometrics();
+      if (!ok) {
+        setBiometricEnabledState(await isAppLockBiometricEnabled());
+        return false;
+      }
+      pendingVaultSessionRef.current = null;
+      setSigner(pendingVault.signer);
+      setPublicKey(pendingVault.publicKey);
+      setWalletSigner(pendingVault.signer);
+      setLockedWalletKind(null);
+      setState("vault-unlocked");
+      identifyWallet(pendingVault.publicKey, pendingVault.identifySource);
+      return true;
+    }
+
     if ((await getLockoutRemaining()) > 0) return false;
     const secretKey = await authenticateWithBiometrics();
     if (!secretKey) {
@@ -516,6 +670,8 @@ function WalletProviderCore({
       setSigner(next);
       setPublicKey(pk);
       setWalletSigner(next);
+      setHasPasscode(true);
+      setLockedWalletKind(null);
       setState("unlocked");
       identifyWallet(pk, "imported");
       await resetAttempts();
@@ -525,8 +681,49 @@ function WalletProviderCore({
     }
   }, []);
 
+  const verifyPin = useCallback(
+    async (pin: string) => {
+      if (state === "vault-unlocked") {
+        return verifyAppLockPin(pin);
+      }
+      return (await loadKeypair(pin)) !== null;
+    },
+    [state],
+  );
+
+  const setAppPasscode = useCallback(
+    async (pin: string, opts?: { enableBiometrics?: boolean }) => {
+      await setAppLockPin(pin);
+      setHasPasscode(true);
+      if (opts?.enableBiometrics) {
+        setBiometricEnabledState(await enableAppLockBiometrics());
+      }
+    },
+    [],
+  );
+
+  const removeAppPasscode = useCallback(async (currentPin: string) => {
+    const valid = await verifyAppLockPin(currentPin);
+    if (!valid) throw new Error("Incorrect PIN");
+    await clearAppLock();
+    setHasPasscode(false);
+    setBiometricEnabledState(false);
+  }, []);
+
   const setBiometricEnabled = useCallback(
     async (pin: string, enabled: boolean) => {
+      if (state === "vault-unlocked") {
+        if (enabled) {
+          const valid = await verifyAppLockPin(pin);
+          if (!valid) throw new Error("Incorrect PIN");
+          setBiometricEnabledState(await enableAppLockBiometrics());
+        } else {
+          await disableAppLockBiometrics();
+          setBiometricEnabledState(false);
+        }
+        return;
+      }
+
       if (enabled) {
         const kp = await loadKeypair(pin);
         if (!kp) throw new Error("Incorrect PIN");
@@ -536,40 +733,39 @@ function WalletProviderCore({
         setBiometricEnabledState(false);
       }
     },
-    [],
+    [state],
   );
 
   const changePinAction = useCallback(
-    async (newPin: string) => {
+    async (currentPin: string, newPin: string) => {
+      if (state === "vault-unlocked") {
+        const valid = await verifyAppLockPin(currentPin);
+        if (!valid) throw new Error("Incorrect PIN");
+        await setAppLockPin(newPin);
+        return;
+      }
       if (!signer || !(signer instanceof LocalKeypairSigner)) {
         throw new Error("Wallet must be unlocked");
       }
+      const verified = await loadKeypair(currentPin);
+      if (!verified) throw new Error("Incorrect PIN");
       await changeKeypairPin(signer.keypair, newPin);
     },
-    [signer],
+    [state, signer],
   );
 
   const resetWallet = useCallback(
     async () => {
-      if (signer instanceof SeedVaultSigner) {
+      // Only perform silent in-process cleanup on reset. Calling MWA
+      // deauthorize or Phantom/Solflare deeplink disconnect opens the external
+      // wallet app and pulls the user out of Loyal; dropping our local session
+      // tokens disconnects cleanly without switching apps.
+      const activeSigner = signer ?? pendingVaultSessionRef.current?.signer;
+      if (activeSigner instanceof SeedVaultSigner) {
         try {
-          await SeedVault.deauthorize(signer.authToken);
+          await SeedVault.deauthorize(activeSigner.authToken);
         } catch (error) {
           console.warn("[wallet] SeedVault.deauthorize failed", error);
-        }
-      }
-      if (signer instanceof MwaSigner) {
-        try {
-          await deauthorizeMwaWallet(signer.authToken);
-        } catch (error) {
-          console.warn("[wallet] MWA deauthorize failed", error);
-        }
-      }
-      if (signer instanceof DeeplinkSigner) {
-        try {
-          await disconnectDeeplinkWallet(signer.session);
-        } catch (error) {
-          console.warn("[wallet] deeplink disconnect failed", error);
         }
       }
 
@@ -589,8 +785,12 @@ function WalletProviderCore({
       await clearVaultAccount();
       await clearStoredKeypair();
       await disableBiometrics();
+      await clearAppLock();
+      pendingVaultSessionRef.current = null;
       setSigner(null);
       setPublicKey(null);
+      setHasPasscode(false);
+      setLockedWalletKind(null);
       clearWalletSignerCache();
       await clearEarnSession();
       setBiometricEnabledState(false);
@@ -630,8 +830,13 @@ function WalletProviderCore({
       unlock,
       unlockWithBiometrics,
       lock,
+      hasPasscode,
+      lockedWalletKind,
       biometricEnabled,
       setBiometricEnabled,
+      verifyPin,
+      setAppPasscode,
+      removeAppPasscode,
       changePin: changePinAction,
       resetWallet,
       getSecretKeyHex,
@@ -653,8 +858,13 @@ function WalletProviderCore({
       unlock,
       unlockWithBiometrics,
       lock,
+      hasPasscode,
+      lockedWalletKind,
       biometricEnabled,
       setBiometricEnabled,
+      verifyPin,
+      setAppPasscode,
+      removeAppPasscode,
       changePinAction,
       resetWallet,
       getSecretKeyHex,

@@ -10,6 +10,7 @@ import { WalletRejectedError } from "./rejection";
 import { adoptWalletReturnedTransaction, type Signer } from "./signer";
 import {
   clearMwaAccount,
+  sanitizeMwaWalletUriBase,
   storeMwaAccount,
   type StoredMwaAccount,
 } from "./mwa-account-storage";
@@ -169,10 +170,12 @@ export async function connectMwaWallet(): Promise<StoredMwaAccount | null> {
       });
       const account = result.accounts[0];
       if (!account) throw new Error("The wallet did not share an account.");
+      const walletUriBase = sanitizeMwaWalletUriBase(result.wallet_uri_base);
       return {
         authToken: result.auth_token,
         publicKey: fromBase64Address(account.address),
         label: account.label,
+        ...(walletUriBase ? { walletUriBase } : {}),
       };
     });
   } catch (error) {
@@ -192,12 +195,16 @@ export class MwaSigner implements Signer {
   readonly kind = "mwa" as const;
   readonly publicKey: PublicKey;
 
+  public walletUriBase?: string;
+
   constructor(
     public authToken: string,
     publicKeyBase58: string,
     readonly label?: string,
+    walletUriBase?: string,
   ) {
     this.publicKey = new PublicKey(publicKeyBase58);
+    this.walletUriBase = sanitizeMwaWalletUriBase(walletUriBase);
   }
 
   async signMessage(bytes: Uint8Array): Promise<Uint8Array> {
@@ -252,11 +259,14 @@ export class MwaSigner implements Signer {
     // from one that connected and then failed the signing call.
     let sessionEstablished = false;
     try {
-      return await transact(async (wallet) => {
+      const runSession = async (wallet: Web3MobileWallet) => {
         sessionEstablished = true;
         await this.reauthorize(wallet);
         return op(wallet);
-      });
+      };
+      return this.walletUriBase
+        ? await transact(runSession, { baseUri: this.walletUriBase })
+        : await transact(runSession);
     } catch (error) {
       if (isSessionCancellation(error)) {
         throw new WalletRejectedError(SIGNING_CANCELLED_MESSAGE);
@@ -309,12 +319,19 @@ export class MwaSigner implements Signer {
         undefined,
       );
     }
-    if (result.auth_token !== this.authToken) {
+    const nextWalletUriBase =
+      sanitizeMwaWalletUriBase(result.wallet_uri_base) ?? this.walletUriBase;
+    if (
+      result.auth_token !== this.authToken ||
+      nextWalletUriBase !== this.walletUriBase
+    ) {
       this.authToken = result.auth_token;
+      this.walletUriBase = nextWalletUriBase;
       await storeMwaAccount({
         authToken: result.auth_token,
         publicKey: this.publicKey.toBase58(),
         label: this.label,
+        ...(nextWalletUriBase ? { walletUriBase: nextWalletUriBase } : {}),
       });
     }
   }

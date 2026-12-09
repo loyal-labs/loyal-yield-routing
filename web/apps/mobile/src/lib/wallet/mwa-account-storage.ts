@@ -6,7 +6,22 @@ export type StoredMwaAccount = {
   authToken: string;
   publicKey: string;
   label?: string;
+  walletUriBase?: string;
 };
+
+export function sanitizeMwaWalletUriBase(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    // MWA 2.0 spec requires https: App Links for wallet_uri_base.
+    if (parsed.protocol !== "https:" || !parsed.hostname) return undefined;
+    return trimmed;
+  } catch {
+    return undefined;
+  }
+}
 
 function parseStoredMwaAccount(value: unknown): StoredMwaAccount | null {
   if (typeof value !== "object" || value === null) return null;
@@ -14,10 +29,12 @@ function parseStoredMwaAccount(value: unknown): StoredMwaAccount | null {
   if (typeof v.authToken !== "string" || typeof v.publicKey !== "string") {
     return null;
   }
+  const walletUriBase = sanitizeMwaWalletUriBase(v.walletUriBase);
   return {
     authToken: v.authToken,
     publicKey: v.publicKey,
     label: typeof v.label === "string" ? v.label : undefined,
+    ...(walletUriBase ? { walletUriBase } : {}),
   };
 }
 

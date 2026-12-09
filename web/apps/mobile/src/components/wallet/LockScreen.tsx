@@ -1,6 +1,6 @@
 import { Fingerprint, Scan } from "lucide-react-native";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, AppState, StyleSheet } from "react-native";
+import { ActivityIndicator, Alert, AppState, StyleSheet } from "react-native";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 
 import { LogoHeader } from "@/components/LogoHeader";
@@ -9,11 +9,20 @@ import { PinPadInput } from "@/components/wallet/PinPadInput";
 import { getBiometricType } from "@/lib/wallet/biometrics";
 import { PinLockedError, WalletKeyReadError, WalletKeyUnavailableError } from "@/lib/wallet/keypair-storage";
 import { WALLET_PIN_LENGTH } from "@/lib/wallet/pin";
+import { getForgotPasscodeCopy } from "@/lib/wallet/reset-copy";
 import { useWallet } from "@/lib/wallet/wallet-provider";
 import { Pressable, Text, View } from "@/tw";
 
 export function LockScreen() {
-  const { unlock, unlockWithBiometrics, biometricEnabled, publicKey, finalizeSigner } = useWallet();
+  const {
+    unlock,
+    unlockWithBiometrics,
+    biometricEnabled,
+    publicKey,
+    finalizeSigner,
+    lockedWalletKind,
+    resetWallet,
+  } = useWallet();
   const [pin, setPin] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [unlocking, setUnlocking] = useState(false);
@@ -163,6 +172,27 @@ export function LockScreen() {
     }
   }, [unlockWithBiometrics]);
 
+  const forgotPasscodeCopy =
+    lockedWalletKind && lockedWalletKind !== "local"
+      ? getForgotPasscodeCopy(lockedWalletKind)
+      : null;
+
+  const handleForgotPasscode = useCallback(() => {
+    if (!forgotPasscodeCopy) return;
+    Alert.alert(
+      forgotPasscodeCopy.alertTitle,
+      forgotPasscodeCopy.alertMessage,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: forgotPasscodeCopy.confirmLabel,
+          style: "destructive",
+          onPress: () => void resetWallet(),
+        },
+      ],
+    );
+  }, [forgotPasscodeCopy, resetWallet]);
+
   const isLocked = lockCountdown > 0;
   const showBiometricButton =
     biometricEnabled && biometricFailed && biometricType !== "none" && !unlocking;
@@ -273,6 +303,18 @@ export function LockScreen() {
               </Text>
             </Pressable>
           )}
+
+          {forgotPasscodeCopy && (
+            <Pressable
+              style={styles.forgotButton}
+              onPress={handleForgotPasscode}
+              accessibilityRole="button"
+            >
+              <Text style={styles.forgotButtonText}>
+                {forgotPasscodeCopy.buttonLabel}
+              </Text>
+            </Pressable>
+          )}
         </View>
       </View>
     </Animated.View>
@@ -338,5 +380,17 @@ const styles = StyleSheet.create({
     fontFamily: "Geist_500Medium",
     fontSize: 16,
     color: "#000",
+  },
+  forgotButton: {
+    minHeight: 44,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 12,
+  },
+  forgotButtonText: {
+    fontFamily: "Geist_500Medium",
+    fontSize: 14,
+    lineHeight: 20,
+    color: "rgba(0,0,0,0.5)",
   },
 });

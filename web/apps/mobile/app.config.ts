@@ -239,6 +239,7 @@ const config: ExpoConfig = {
     // `analytics` module is autolinked natively from the dependency alone.
     ...(FIREBASE_ENABLED ? ["@react-native-firebase/app"] : []),
     "expo-apple-authentication",
+    "./plugins/with-mwa-wallet-chooser",
   ],
   experiments: {
     typedRoutes: true,
