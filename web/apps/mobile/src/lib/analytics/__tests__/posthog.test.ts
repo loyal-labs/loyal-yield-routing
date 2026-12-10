@@ -10,6 +10,7 @@ import {
   identifyWallet,
   inReplayCohort,
   initAnalytics,
+  pauseReplay,
   resetAnalytics,
   setAnalyticsEnabled,
   track,
@@ -201,8 +202,22 @@ test("the native SDK sends existing and bridge events and enforces account and c
     await stop.mock.results[0].value;
     expect(await native.isEnabled()).toBe(false);
     expect(c.getDistinctId()).toBe(id);
+    const unlock = pauseReplay();
     identifyWallet(address(true), "mwa");
+    expect(start).toHaveBeenCalledTimes(1);
+    unlock();
     await start.mock.results[1].value;
+    expect(await native.isEnabled()).toBe(true);
+    const outer = pauseReplay();
+    await stop.mock.results[1].value;
+    expect(await native.isEnabled()).toBe(false);
+    const inner = pauseReplay();
+    outer();
+    outer();
+    expect(start).toHaveBeenCalledTimes(2);
+    inner();
+    await start.mock.results[2].value;
+    expect(start.mock.lastCall).toEqual([true]);
     expect(await native.isEnabled()).toBe(true);
     const optOut = jest.spyOn(PostHog.prototype, "optOut");
     const nativeOptedOut = new Promise<void>((resolve) => {
