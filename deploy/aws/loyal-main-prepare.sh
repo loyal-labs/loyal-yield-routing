@@ -277,6 +277,24 @@ node_exporter_step() {
   fi
 }
 
+needrestart_step() {
+  dir 0755 root:root /etc/needrestart/conf.d
+  put 0644 /etc/needrestart/conf.d/99-loyal.conf <<'EOF'
+# Never auto-restart daemons during unattended-upgrades; list pending restarts instead.
+$nrconf{restart} = 'l';
+
+# Belt-and-suspenders: defer Loyal, Postgres, PgBouncer, ingress, and observability units even under -r a.
+$nrconf{override_rc}{qr(^loyal-)} = 0;
+$nrconf{override_rc}{qr(^postgresql)} = 0;
+$nrconf{override_rc}{qr(^pgbouncer)} = 0;
+$nrconf{override_rc}{qr(^cloudflared)} = 0;
+$nrconf{override_rc}{qr(^caddy)} = 0;
+$nrconf{override_rc}{qr(^prometheus)} = 0;
+$nrconf{override_rc}{qr(^otelcol-contrib)} = 0;
+$nrconf{override_rc}{qr(^containerd)} = 0;
+EOF
+}
+
 hostname_step
 disks_step
 tree_step
@@ -284,5 +302,6 @@ packages_step
 postgres_dirs_step
 quiet_step
 node_exporter_step
+needrestart_step
 
 echo "loyal-main: $changes change(s)"

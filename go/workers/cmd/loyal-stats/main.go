@@ -58,23 +58,59 @@ var snapshotYieldGrants = []webapp.Grant{
 	webapp.TableGrant("loyal_yield.balance_sweep_targets", "SELECT"),
 }
 
-func snapshotWriter(ctx context.Context, cfg stats.Config) (*earnstats.Refresher, error) {
-	slackURL, err := engine.OptionalCredential("STATS_SLACK_WEBHOOK_URL")
-	if err != nil {
-		return nil, err
-	}
-	for _, c := range []struct {
+var (
+	snapshotGrantRetryInitial = 250 * time.Millisecond
+	snapshotGrantRetryCap     = 15 * time.Second
+)
+
+func waitSnapshotGrants(
+	ctx context.Context,
+	check func(context.Context, string, *pgxpool.Pool, []webapp.Grant) ([]webapp.Grant, error),
+	cfg stats.Config,
+) bool {
+	checks := []struct {
 		name   string
 		pool   *pgxpool.Pool
 		grants []webapp.Grant
-	}{{"App", cfg.App, snapshotAppGrants}, {"Yield", cfg.Yield, snapshotYieldGrants}} {
-		missing, err := webapp.MissingGrants(ctx, c.pool, c.grants)
-		if err != nil || len(missing) > 0 {
-			slog.Warn("stats snapshot writer disabled", "database", c.name, "missing", missing, "error", err)
-			return nil, nil
+	}{{"App", cfg.App, snapshotAppGrants}, {"Yield", cfg.Yield, snapshotYieldGrants}}
+
+	waited := false
+	lastErr := ""
+	for delay := snapshotGrantRetryInitial; ; delay = min(2*delay, snapshotGrantRetryCap) {
+		var retryErr error
+		var retryDB string
+		for _, c := range checks {
+			missing, err := check(ctx, c.name, c.pool, c.grants)
+			if err != nil {
+				retryErr = err
+				retryDB = c.name
+				break
+			}
+			if len(missing) > 0 {
+				slog.Warn("stats snapshot writer disabled", "database", c.name, "missing", missing)
+				return false
+			}
+		}
+		if retryErr == nil {
+			if waited {
+				slog.Info("stats snapshot writer enabled")
+			}
+			return true
+		}
+		if ctx.Err() != nil {
+			return false
+		}
+		if msg := retryDB + ":" + retryErr.Error(); msg != lastErr {
+			slog.Warn("stats snapshot writer waiting for database grants", "database", retryDB, "error", retryErr)
+			lastErr = msg
+		}
+		waited = true
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(delay):
 		}
 	}
-	return earnstats.NewRefresher(cfg.App, cfg.Yield, slackURL), nil
 }
 
 func run(ctx context.Context) error {
@@ -94,7 +130,7 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer cfg.Yield.Close()
-	writer, err := snapshotWriter(ctx, cfg)
+	slackURL, err := engine.OptionalCredential("STATS_SLACK_WEBHOOK_URL")
 	if err != nil {
 		return err
 	}
@@ -102,9 +138,14 @@ func run(ctx context.Context) error {
 	defer writing.Wait()
 	writerCtx, stopWriter := context.WithCancel(ctx)
 	defer stopWriter()
-	if writer != nil {
-		writing.Go(func() { writer.Run(writerCtx) })
-	}
+	writing.Go(func() {
+		if !waitSnapshotGrants(writerCtx, func(ctx context.Context, _ string, pool *pgxpool.Pool, grants []webapp.Grant) ([]webapp.Grant, error) {
+			return webapp.MissingGrants(ctx, pool, grants)
+		}, cfg) {
+			return
+		}
+		earnstats.NewRefresher(cfg.App, cfg.Yield, slackURL).Run(writerCtx)
+	})
 	server := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           stats.New(cfg),
@@ -116,9 +157,11 @@ func run(ctx context.Context) error {
 	slog.Info("loyal-stats listening", "address", cfg.Addr, "release", cfg.Release)
 	select {
 	case err := <-failed:
+		stopWriter()
 		return err
 	case <-ctx.Done():
 	}
+	stopWriter()
 	shutdown, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	if err := server.Shutdown(shutdown); err != nil {
