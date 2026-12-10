@@ -219,6 +219,23 @@ test("the native SDK sends existing and bridge events and enforces account and c
     await start.mock.results[2].value;
     expect(start.mock.lastCall).toEqual([true]);
     expect(await native.isEnabled()).toBe(true);
+    const pin = pauseReplay();
+    await stop.mock.results.at(-1)?.value;
+    const startNative = native.startRecording.getMockImplementation();
+    native.startRecording.mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await startNative();
+    });
+    const nativeStarts = native.startRecording.mock.calls.length;
+    pin();
+    while (native.startRecording.mock.calls.length === nativeStarts)
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    const nextPin = pauseReplay();
+    await stop.mock.results.at(-1)?.value;
+    expect(await native.isEnabled()).toBe(false);
+    nextPin();
+    await start.mock.results.at(-1)?.value;
+    expect(await native.isEnabled()).toBe(true);
     const optOut = jest.spyOn(PostHog.prototype, "optOut");
     const nativeOptedOut = new Promise<void>((resolve) => {
       native.setOptOut.mockImplementation(async (off: boolean) => {
