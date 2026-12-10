@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -48,6 +49,7 @@ CREATE TABLE earn_yield_push_state (
 	sent_campaigns jsonb NOT NULL,
 	recent_pushed_at timestamptz[] NOT NULL DEFAULT '{}'::timestamptz[],
 	rule_version smallint NOT NULL DEFAULT 1,
+	daily_totals jsonb NOT NULL DEFAULT '[]'::jsonb,
 	created_at timestamptz NOT NULL DEFAULT now(),
 	updated_at timestamptz NOT NULL DEFAULT now()
 );
@@ -217,6 +219,97 @@ VALUES ('W3', $1, 5, '[]'::jsonb)`, old)
 	}
 	if row, _ = readJoyRow(t, pool, "W4"); row.earned != "0.000000" {
 		t.Fatalf("underwater rebaselined row = %+v", row)
+	}
+}
+
+func TestEarnJoyDigestReportsTheLastDay(t *testing.T) {
+	pool := joyTestPool(t)
+	ctx := context.Background()
+	if _, err := pool.Exec(ctx, `INSERT INTO earn_yield_push_state (wallet_public_key, last_pushed_earned_usd, sent_campaigns, rule_version) VALUES ('W1', 0, '["yield-total-500"]'::jsonb, 2)`); err != nil {
+		t.Fatal(err)
+	}
+	push, requests := oneSignalStub(t, reply{200, `{"id":"n"}`})
+	c := joyCrons(pool)
+	c.h.CampaignPush = push
+	lifetime := 0.0
+	c.Earnings = func(context.Context, string, string, string) (joyEarnings, bool, error) {
+		return joyEarnings{earnLifetimeUSD: lifetime}, true, nil
+	}
+	candidate := joyCandidate{wallet: "W1", settingsPda: "settings-W1", createdAt: time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)}
+	visit := func(now time.Time, usd float64) EarnYieldJoyOutcome {
+		t.Helper()
+		lifetime = usd
+		states, err := c.joyStates(ctx, []string{"W1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		state := states["W1"]
+		outcome, err := c.processJoyCandidate(ctx, candidate, "mainnet", false, now, &state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return outcome
+	}
+	samples := func() []joySample {
+		t.Helper()
+		states, err := c.joyStates(ctx, []string{"W1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return states["W1"].dailyTotals
+	}
+	start := time.Date(2026, 12, 1, 15, 41, 0, 0, time.UTC)
+	day := 24 * time.Hour
+
+	// No sample yet: the first visit only records one, and a replay in the same cycle replaces it.
+	if got := visit(start, 800); got.Status != "quiet" {
+		t.Fatalf("first visit = %+v", got)
+	}
+	if got := visit(start.Add(20*time.Minute), 800.1); got.Status != "quiet" || len(samples()) != 1 || samples()[0].USD != 800.1 {
+		t.Fatalf("replay = %+v, samples = %+v", got, samples())
+	}
+	// Each later day reports that day; skipped pushes never pile up in the title.
+	usd := 800.1
+	for i := 1; i <= 7; i++ {
+		usd += 9.8
+		got := visit(start.Add(time.Duration(i)*day), usd)
+		if i <= 4 && (got.Status != "pushed" || got.AmountUSD == nil || math.Abs(*got.AmountUSD-9.8) > 1e-6) {
+			t.Fatalf("day %d = %+v", i, got)
+		}
+		if i > 4 && got.Status != "quiet" {
+			t.Fatalf("day %d past the weekly cap = %+v", i, got)
+		}
+	}
+	if n := len(samples()); n != 8 {
+		t.Fatalf("kept %d samples, want 8", n)
+	}
+	sent := requests()
+	if len(sent) != 4 {
+		t.Fatalf("sent %d pushes, want 4", len(sent))
+	}
+	headings, _ := sent[0].body["headings"].(map[string]any)
+	contents, _ := sent[0].body["contents"].(map[string]any)
+	if headings["en"] != "+$9.80 earned today" || contents["en"] != "$809.90 earned with Loyal so far." {
+		t.Fatalf("first push = %v / %v", headings, contents)
+	}
+
+	// Days 8 and 9: one missed visit, then a visit with no yesterday.
+	startNext := start.Add(9 * day)
+	usd += 2 * 9.8
+	// Day 8 was missed, so day 9 has no sample from 24 hours before: no push.
+	got := visit(startNext, usd)
+	if got.Status != "quiet" {
+		t.Fatalf("after a missed day = %+v", got)
+	}
+	usd += 9.8
+	got = visit(startNext.Add(day), usd)
+	if got.Status != "pushed" || math.Abs(*got.AmountUSD-9.8) > 1e-6 {
+		t.Fatalf("next day = %+v", got)
+	}
+	sent = requests()
+	contents, _ = sent[len(sent)-1].body["contents"].(map[string]any)
+	if contents["en"] != "$68.60 this week · $898.10 total" {
+		t.Fatalf("week body = %v", contents)
 	}
 }
 

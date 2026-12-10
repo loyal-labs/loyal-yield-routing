@@ -602,9 +602,9 @@ export const pushTokens = pgTable(
 );
 
 // Per-wallet bookkeeping for the automated Earn "joy" pushes (ASK-2091).
-// One row per wallet holds both halves of the decision: the lifetime earnings
-// the user was last told about (so a digest reports the delta, not the total)
-// and the one-time pushes already sent. The joy cron is the only writer, so a
+// One row per wallet holds the daily lifetime totals the digest is measured
+// against, the lifetime earnings at the last push, and the one-time pushes
+// already sent. The joy cron is the only writer, so a
 // JSON set is enough and keeps this to a single upsert per wallet.
 export const earnYieldPushState = pgTable(
   "earn_yield_push_state",
@@ -624,6 +624,12 @@ export const earnYieldPushState = pgTable(
       .notNull()
       .default(sql`'{}'::timestamptz[]`),
     ruleVersion: smallint("rule_version").notNull().default(1),
+    // Lifetime earnings at each daily visit, newest last, about eight days:
+    // the digest's "today" and "this week" are differences against them.
+    dailyTotals: jsonb("daily_totals")
+      .$type<{ at: string; usd: number }[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
