@@ -22,14 +22,23 @@ import (
 // and earn-yield-joy.shared.ts. At most one push per wallet per run.
 
 const (
-	joyDay                = 24 * time.Hour
-	joyWalletConcurrency  = 5
-	joyTimeBudget         = 240 * time.Second
-	joyRuleVersion        = 2
-	joyThresholdUSD       = 1.0
-	joyWeeklyCap          = 4
-	joyCapWindow          = 7 * 24 * time.Hour
-	joyAnniversaryMinUSD  = 1.0
+	joyDay               = 24 * time.Hour
+	joyWalletConcurrency = 5
+	joyTimeBudget        = 240 * time.Second
+	joyRuleVersion       = 2
+	joyThresholdUSD      = 1.0
+	joyWeeklyCap         = 4
+	joyCapWindow         = 7 * 24 * time.Hour
+	joyAnniversaryMinUSD = 1.0
+	// The cron visits each wallet once a day and keeps its lifetime total, so
+	// "today" is the change since yesterday's visit and "this week" the change
+	// since the visit seven days back. A visit counts within the slack of that
+	// age; samples older than joySampleKeep are dropped.
+	joyTodaySlack         = 6 * time.Hour
+	joyWeek               = 7 * 24 * time.Hour
+	joyWeekSlack          = 12 * time.Hour
+	joySampleKeep         = 8 * 24 * time.Hour
+	joySameCycleSpan      = 12 * time.Hour
 	joyDecisionSeed       = "seed"
 	joyDecisionRebaseline = "rebaseline"
 	joyDecisionPush       = "push"
@@ -59,6 +68,43 @@ type joyState struct {
 	sentCampaigns       []string
 	recentPushedAt      []time.Time
 	ruleVersion         int
+	dailyTotals         []joySample
+}
+
+// joySample is a wallet's lifetime earnings as one daily visit read them.
+type joySample struct {
+	At  time.Time `json:"at"`
+	USD float64   `json:"usd"`
+}
+
+// joyEarnedOver is what the wallet earned over the span ending now: the
+// lifetime total minus the sample taken closest to now-span, if one lies
+// within slack of it.
+func joyEarnedOver(samples []joySample, lifetimeUSD float64, now time.Time, span, slack time.Duration) (float64, bool) {
+	target := now.Add(-span)
+	best, found := joySample{}, false
+	for _, sample := range samples {
+		off := sample.At.Sub(target).Abs()
+		if off <= slack && (!found || off < best.At.Sub(target).Abs()) {
+			best, found = sample, true
+		}
+	}
+	if !found {
+		return 0, false
+	}
+	return lifetimeUSD - best.USD, true
+}
+
+// joyNextSamples adds this visit's total. A replayed visit in the same daily
+// cycle replaces the earlier sample instead of adding a second one.
+func joyNextSamples(samples []joySample, lifetimeUSD float64, now time.Time) []joySample {
+	next := []joySample{}
+	for _, sample := range samples {
+		if age := now.Sub(sample.At); age < joySampleKeep && age >= joySameCycleSpan {
+			next = append(next, sample)
+		}
+	}
+	return append(next, joySample{At: now.UTC(), USD: math.Round(lifetimeUSD*1e6) / 1e6})
 }
 
 type joyPush struct {
@@ -68,6 +114,8 @@ type joyPush struct {
 	kind        string
 	lifetimeUSD float64
 	route       string
+	// weekUSD is the digest's last seven days, nil when unknown.
+	weekUSD *float64
 }
 
 type joyDecision struct {
@@ -78,6 +126,8 @@ type joyDecision struct {
 	// baselineUSD is what a seed or rebaseline stores as the wallet's last
 	// pushed total: never negative, so recovering from a loss is not earnings.
 	baselineUSD float64
+	// samples is the wallet's daily totals including this visit.
+	samples []joySample
 }
 
 func joyMilestoneCampaign(milestone float64) string {
@@ -131,7 +181,8 @@ func joyWithinWindow(times []time.Time, now time.Time) []time.Time {
 
 // selectJoyPush applies, in order: seed a new wallet, silently re-baseline a
 // row written by an older rule, stay quiet for no earnings or a spent cap,
-// then rank a milestone over an anniversary over the routine digest.
+// then rank a milestone over an anniversary over the routine digest. The
+// digest reports the last 24 hours and needs yesterday's sample.
 func selectJoyPush(accountAgeDays, lifetimeEarnedUSD float64, now time.Time, state *joyState) joyDecision {
 	qualified := joyQualifiedCampaigns(accountAgeDays, lifetimeEarnedUSD)
 	if state == nil {
@@ -182,8 +233,17 @@ func selectJoyPush(accountAgeDays, lifetimeEarnedUSD float64, now time.Time, sta
 			return push(joyPush{amountUSD: lifetimeEarnedUSD, campaign: entry.campaign, months: entry.months, kind: joyKindAnniversary})
 		}
 	}
-	if earned := lifetimeEarnedUSD - state.lastPushedEarnedUSD; earned >= joyThresholdUSD {
-		return push(joyPush{amountUSD: earned, campaign: joyDigestCampaign, kind: joyKindDigest})
+	if today, ok := joyEarnedOver(state.dailyTotals, lifetimeEarnedUSD, now, joyDay, joyTodaySlack); ok && today >= joyThresholdUSD {
+		p := joyPush{amountUSD: today, campaign: joyDigestCampaign, kind: joyKindDigest}
+		week, ok := joyEarnedOver(state.dailyTotals, lifetimeEarnedUSD, now, joyWeek, joyWeekSlack)
+		if !ok && accountAgeDays < joyWeek.Hours()/24 {
+			// Everything a wallet younger than a week earned, it earned this week.
+			week, ok = lifetimeEarnedUSD, true
+		}
+		if ok && week > 0 {
+			p.weekUSD = &week
+		}
+		return push(p)
 	}
 	return joyDecision{kind: joyDecisionNone}
 }
@@ -236,8 +296,11 @@ func joyPushPayload(push joyPush, now time.Time, wallet string) autodepositWalle
 		}
 		payload.Body = formatUSD2(push.lifetimeUSD) + " earned since you joined."
 	default:
-		payload.Title = "+" + formatUSD2(push.amountUSD) + " earned"
+		payload.Title = "+" + formatUSD2(push.amountUSD) + " earned today"
 		payload.Body = formatUSD2(push.lifetimeUSD) + " earned with Loyal so far."
+		if push.weekUSD != nil {
+			payload.Body = formatUSD2(*push.weekUSD) + " this week · " + formatUSD2(push.lifetimeUSD) + " total"
+		}
 	}
 	return payload
 }
@@ -322,7 +385,7 @@ func (c Crons) joyStates(ctx context.Context, wallets []string) (map[string]joyS
 		return states, nil
 	}
 	rows, err := c.h.appDB.Query(ctx,
-		`SELECT wallet_public_key, last_pushed_at, last_pushed_earned_usd::text, sent_campaigns, recent_pushed_at, rule_version
+		`SELECT wallet_public_key, last_pushed_at, last_pushed_earned_usd::text, sent_campaigns, recent_pushed_at, rule_version, daily_totals
 FROM earn_yield_push_state
 WHERE wallet_public_key = ANY($1)`, wallets)
 	if err != nil {
@@ -332,9 +395,9 @@ WHERE wallet_public_key = ANY($1)`, wallets)
 	for rows.Next() {
 		var wallet, earned string
 		var state joyState
-		var sent []byte
+		var sent, daily []byte
 		var ruleVersion int16
-		if err := rows.Scan(&wallet, &state.lastPushedAt, &earned, &sent, &state.recentPushedAt, &ruleVersion); err != nil {
+		if err := rows.Scan(&wallet, &state.lastPushedAt, &earned, &sent, &state.recentPushedAt, &ruleVersion, &daily); err != nil {
 			return nil, fmt.Errorf("load earn joy states: %w", err)
 		}
 		if state.lastPushedEarnedUSD, err = strconv.ParseFloat(earned, 64); err != nil {
@@ -342,6 +405,9 @@ WHERE wallet_public_key = ANY($1)`, wallets)
 		}
 		if err := json.Unmarshal(sent, &state.sentCampaigns); err != nil {
 			return nil, fmt.Errorf("load earn joy states: sent_campaigns: %w", err)
+		}
+		if err := json.Unmarshal(daily, &state.dailyTotals); err != nil {
+			return nil, fmt.Errorf("load earn joy states: daily_totals: %w", err)
 		}
 		state.ruleVersion = int(ruleVersion)
 		states[wallet] = state
@@ -358,8 +424,11 @@ func (c Crons) claimJoyState(ctx context.Context, wallet string, previous *joySt
 	if recent == nil {
 		recent = []time.Time{}
 	}
+	daily, err := json.Marshal(joyNonNilSamples(decision.samples))
+	if err != nil {
+		return false, err
+	}
 	var tag pgconn.CommandTag
-	var err error
 	switch {
 	case decision.kind == joyDecisionSeed && previous == nil:
 		sent, marshalErr := json.Marshal(nonNilStrings(decision.campaigns))
@@ -367,10 +436,10 @@ func (c Crons) claimJoyState(ctx context.Context, wallet string, previous *joySt
 			return false, marshalErr
 		}
 		tag, err = c.h.appDB.Exec(ctx,
-			`INSERT INTO earn_yield_push_state (wallet_public_key, last_pushed_at, last_pushed_earned_usd, sent_campaigns, recent_pushed_at, rule_version, updated_at)
-VALUES ($1, $2, $3::numeric, $4::jsonb, '{}'::timestamptz[], $5, now())
+			`INSERT INTO earn_yield_push_state (wallet_public_key, last_pushed_at, last_pushed_earned_usd, sent_campaigns, recent_pushed_at, rule_version, daily_totals, updated_at)
+VALUES ($1, $2, $3::numeric, $4::jsonb, '{}'::timestamptz[], $5, $6::jsonb, now())
 ON CONFLICT (wallet_public_key) DO NOTHING`,
-			wallet, now, numeric6(decision.baselineUSD), string(sent), joyRuleVersion)
+			wallet, now, numeric6(decision.baselineUSD), string(sent), joyRuleVersion, string(daily))
 	case (decision.kind == joyDecisionRebaseline || decision.kind == joyDecisionPush) && previous != nil:
 		campaigns := decision.campaigns
 		lastPushedAt := previous.lastPushedAt
@@ -393,10 +462,10 @@ ON CONFLICT (wallet_public_key) DO NOTHING`,
 		}
 		tag, err = c.h.appDB.Exec(ctx,
 			`UPDATE earn_yield_push_state
-SET last_pushed_at = $2, last_pushed_earned_usd = $3::numeric, sent_campaigns = $4::jsonb, recent_pushed_at = $5::timestamptz[], rule_version = $6, updated_at = now()
+SET last_pushed_at = $2, last_pushed_earned_usd = $3::numeric, sent_campaigns = $4::jsonb, recent_pushed_at = $5::timestamptz[], rule_version = $6, daily_totals = $10::jsonb, updated_at = now()
 WHERE wallet_public_key = $1 AND sent_campaigns = $7::jsonb AND last_pushed_at IS NOT DISTINCT FROM $8 AND rule_version = $9`,
 			wallet, lastPushedAt, numeric6(baselineUSD), string(sent), recent, joyRuleVersion,
-			string(previousSent), previous.lastPushedAt, previous.ruleVersion)
+			string(previousSent), previous.lastPushedAt, previous.ruleVersion, string(daily))
 	default:
 		return false, fmt.Errorf("save earn joy state: %s decision does not fit the stored state", decision.kind)
 	}
@@ -404,6 +473,26 @@ WHERE wallet_public_key = $1 AND sent_campaigns = $7::jsonb AND last_pushed_at I
 		return false, fmt.Errorf("save earn joy state: %w", err)
 	}
 	return tag.RowsAffected() == 1, nil
+}
+
+// saveJoySamples keeps a visit's daily total when the visit sends nothing.
+// The run lock makes the cron the only writer.
+func (c Crons) saveJoySamples(ctx context.Context, wallet string, samples []joySample) error {
+	daily, err := json.Marshal(joyNonNilSamples(samples))
+	if err != nil {
+		return err
+	}
+	if _, err := c.h.appDB.Exec(ctx, `UPDATE earn_yield_push_state SET daily_totals = $2::jsonb, updated_at = now() WHERE wallet_public_key = $1`, wallet, string(daily)); err != nil {
+		return fmt.Errorf("save earn joy daily totals: %w", err)
+	}
+	return nil
+}
+
+func joyNonNilSamples(samples []joySample) []joySample {
+	if samples == nil {
+		return []joySample{}
+	}
+	return samples
 }
 
 func nonNilStrings(values []string) []string {
@@ -426,10 +515,22 @@ func (c Crons) processJoyCandidate(ctx context.Context, candidate joyCandidate, 
 	lifetime := earnings.lifetimeUSD()
 	decision := selectJoyPush(float64(now.Sub(candidate.createdAt).Milliseconds())/float64(joyDay.Milliseconds()), lifetime, now, state)
 	decision.push.route, decision.push.lifetimeUSD = earnings.route(), lifetime
+	var previous []joySample
+	if state != nil {
+		previous = state.dailyTotals
+	}
+	decision.samples = joyNextSamples(previous, lifetime, now)
+	// keepSamples records the visit for a wallet whose row this visit does not claim.
+	keepSamples := func() error {
+		if dryRun || state == nil {
+			return nil
+		}
+		return c.saveJoySamples(ctx, candidate.wallet, decision.samples)
+	}
 	switch decision.kind {
 	case joyDecisionNone:
 		outcome.Status = "quiet"
-		return outcome, nil
+		return outcome, keepSamples()
 	case joyDecisionSeed, joyDecisionRebaseline:
 		outcome.Status = "seeded"
 		if decision.kind == joyDecisionRebaseline {
@@ -454,7 +555,7 @@ func (c Crons) processJoyCandidate(ctx context.Context, candidate joyCandidate, 
 		}
 		if !registered {
 			outcome.Status = "unregistered"
-			return outcome, nil
+			return outcome, keepSamples()
 		}
 	}
 	delivered := true
@@ -482,6 +583,9 @@ func (c Crons) processJoyCandidate(ctx context.Context, candidate joyCandidate, 
 					"lifetime_usd": decision.push.lifetimeUSD,
 					"route":        decision.push.route,
 				},
+			}
+			if decision.push.weekUSD != nil {
+				outcome.event.Properties["week_usd"] = *decision.push.weekUSD
 			}
 		}
 	}

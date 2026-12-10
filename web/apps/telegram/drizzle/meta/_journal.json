@@ -232,6 +232,13 @@
       "when": 1794221276502,
       "tag": "0032_earn_push_cap",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1796911271247,
+      "tag": "0033_earn_push_daily_totals",
+      "breakpoints": true
     }
   ]
 }
