@@ -138,8 +138,9 @@ function bindWallet(c: PostHog, { address, source }: WalletIdentity): void {
   }
 }
 
-// Replay records taps by screen position, and Android records them inside masked
-// views too, so a fixed keypad would reveal the PIN. Returns the resume function.
+// Stops recording while secrets are on screen: PIN entry, key import and export,
+// seed backup. Android records tap positions inside masked views, so masking alone
+// would leave a fixed keypad readable. Returns the resume function.
 export function pauseReplay(): () => void {
   replayPauses++;
   if (replayPauses === 1 && replayWallet)

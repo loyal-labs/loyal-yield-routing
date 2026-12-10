@@ -1,7 +1,7 @@
 import { PostHogMaskView } from "posthog-react-native";
 import * as Haptics from "expo-haptics";
 import { Delete } from "lucide-react-native";
-import { useCallback, useLayoutEffect } from "react";
+import { useCallback } from "react";
 import { StyleSheet, useWindowDimensions } from "react-native";
 import Animated, {
   Easing,
@@ -9,7 +9,7 @@ import Animated, {
   ZoomOut,
 } from "react-native-reanimated";
 
-import { pauseReplay } from "@/lib/analytics/analytics";
+import { useReplayPause } from "@/lib/analytics/use-replay-pause";
 import { WALLET_PIN_LENGTH } from "@/lib/wallet/pin";
 import { Pressable, Text, View } from "@/tw";
 
@@ -76,7 +76,7 @@ export function PinPadInput({
   length = WALLET_PIN_LENGTH,
 }: Props) {
   const { width } = useWindowDimensions();
-  useLayoutEffect(pauseReplay, []);
+  useReplayPause();
 
   const horizontalPadding = 32;
   const keyGap = 12;
