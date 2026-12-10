@@ -190,7 +190,7 @@ test("the native SDK sends existing and bridge events and enforces account and c
         maskAllImages: true,
         maskAllTextInputs: true,
         maskAllSandboxedViews: true,
-        captureTouches: false,
+        captureTouches: true,
         captureLog: false,
         captureNetworkTelemetry: false,
       },

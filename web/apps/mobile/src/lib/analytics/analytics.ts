@@ -67,7 +67,7 @@ function getClient(): PostHog | undefined {
         maskAllTextInputs: true,
         maskAllImages: true,
         maskAllSandboxedViews: true,
-        captureTouches: false,
+        captureTouches: true,
         captureLog: false,
         captureNetworkTelemetry: false,
       },
