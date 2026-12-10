@@ -10,6 +10,7 @@ import {
   identifyWallet,
   inReplayCohort,
   initAnalytics,
+  pauseReplay,
   resetAnalytics,
   setAnalyticsEnabled,
   track,
@@ -190,7 +191,7 @@ test("the native SDK sends existing and bridge events and enforces account and c
         maskAllImages: true,
         maskAllTextInputs: true,
         maskAllSandboxedViews: true,
-        captureTouches: false,
+        captureTouches: true,
         captureLog: false,
         captureNetworkTelemetry: false,
       },
@@ -201,8 +202,39 @@ test("the native SDK sends existing and bridge events and enforces account and c
     await stop.mock.results[0].value;
     expect(await native.isEnabled()).toBe(false);
     expect(c.getDistinctId()).toBe(id);
+    const unlock = pauseReplay();
     identifyWallet(address(true), "mwa");
+    expect(start).toHaveBeenCalledTimes(1);
+    unlock();
     await start.mock.results[1].value;
+    expect(await native.isEnabled()).toBe(true);
+    const outer = pauseReplay();
+    await stop.mock.results[1].value;
+    expect(await native.isEnabled()).toBe(false);
+    const inner = pauseReplay();
+    outer();
+    outer();
+    expect(start).toHaveBeenCalledTimes(2);
+    inner();
+    await start.mock.results[2].value;
+    expect(start.mock.lastCall).toEqual([true]);
+    expect(await native.isEnabled()).toBe(true);
+    const pin = pauseReplay();
+    await stop.mock.results.at(-1)?.value;
+    const startNative = native.startRecording.getMockImplementation();
+    native.startRecording.mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await startNative();
+    });
+    const nativeStarts = native.startRecording.mock.calls.length;
+    pin();
+    while (native.startRecording.mock.calls.length === nativeStarts)
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    const nextPin = pauseReplay();
+    await stop.mock.results.at(-1)?.value;
+    expect(await native.isEnabled()).toBe(false);
+    nextPin();
+    await start.mock.results.at(-1)?.value;
     expect(await native.isEnabled()).toBe(true);
     const optOut = jest.spyOn(PostHog.prototype, "optOut");
     const nativeOptedOut = new Promise<void>((resolve) => {

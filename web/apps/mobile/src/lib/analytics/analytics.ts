@@ -23,6 +23,7 @@ type WalletIdentity = { address: string; source: WalletSource };
 let client: PostHog | undefined;
 let wallet: WalletIdentity | undefined;
 let replayWallet: string | undefined;
+let replayPauses = 0;
 
 export function analyticsEnabled(): boolean {
   return mmkv.getBoolean(OPT_IN_KEY) ?? true;
@@ -67,7 +68,7 @@ function getClient(): PostHog | undefined {
         maskAllTextInputs: true,
         maskAllImages: true,
         maskAllSandboxedViews: true,
-        captureTouches: false,
+        captureTouches: true,
         captureLog: false,
         captureNetworkTelemetry: false,
       },
@@ -133,8 +134,24 @@ function bindWallet(c: PostHog, { address, source }: WalletIdentity): void {
     (Platform.OS !== "android" || Number(Platform.Version) >= 26)
   ) {
     replayWallet = id;
-    void c.startSessionRecording().catch(reportFailure);
+    if (!replayPauses) void c.startSessionRecording().catch(reportFailure);
   }
+}
+
+// Replay records taps by screen position, and Android records them inside masked
+// views too, so a fixed keypad would reveal the PIN. Returns the resume function.
+export function pauseReplay(): () => void {
+  replayPauses++;
+  if (replayPauses === 1 && replayWallet)
+    withClient((c) => c.stopSessionRecording());
+  let resumed = false;
+  return () => {
+    if (resumed) return;
+    resumed = true;
+    replayPauses--;
+    if (replayPauses === 0 && replayWallet)
+      withClient((c) => c.startSessionRecording(true));
+  };
 }
 
 export function identifyWallet(publicKey: string, source: WalletSource): void {
