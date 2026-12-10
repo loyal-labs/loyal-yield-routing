@@ -122,6 +122,7 @@ func TestEarnJoyClaimIsCompareAndSwap(t *testing.T) {
 	now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
 
 	seed := selectJoyPush(10, 10, now, nil)
+	seed.samples = joyNextSamples(nil, 10, now)
 	if ok, err := c.claimJoyState(ctx, "W1", nil, seed, now, 10); err != nil || !ok {
 		t.Fatalf("seed claim = %v, %v", ok, err)
 	}
@@ -137,13 +138,15 @@ func TestEarnJoyClaimIsCompareAndSwap(t *testing.T) {
 		t.Fatal(err)
 	}
 	read := states["W1"]
-	if read.ruleVersion != 2 || read.recentPushedAt == nil || len(read.recentPushedAt) != 0 {
+	if read.ruleVersion != 2 || read.recentPushedAt == nil || len(read.recentPushedAt) != 0 ||
+		len(read.dailyTotals) != 1 || !read.dailyTotals[0].At.Equal(now) || read.dailyTotals[0].USD != 10 {
 		t.Fatalf("read state = %+v", read)
 	}
 
-	later := now.Add(48 * time.Hour)
+	// The seed's sample is yesterday's total, so a day later the digest reports 15.
+	later := now.Add(24 * time.Hour)
 	push := selectJoyPush(12, 25, later, &read)
-	if push.kind != joyDecisionPush {
+	if push.kind != joyDecisionPush || push.push.amountUSD != 15 {
 		t.Fatalf("decision = %+v", push)
 	}
 	var wg sync.WaitGroup
