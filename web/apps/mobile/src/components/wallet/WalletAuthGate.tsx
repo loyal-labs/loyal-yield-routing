@@ -4,13 +4,17 @@ import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 
 import { LockScreen } from "@/components/wallet/LockScreen";
 import { OnboardingGate } from "@/components/wallet/OnboardingGate";
+import { useReplayPause } from "@/lib/analytics/use-replay-pause";
 import { isWalletUnlocked, useWallet } from "@/lib/wallet/wallet-provider";
 import { View } from "@/tw";
 
 export function WalletAuthGate() {
   const { state, onboardingReplayActive, finishOnboardingReplay } = useWallet();
 
-  if (isWalletUnlocked(state) && !onboardingReplayActive) return null;
+  const visible = !isWalletUnlocked(state) || onboardingReplayActive;
+  useReplayPause(visible);
+
+  if (!visible) return null;
 
   return (
     <Animated.View

@@ -43,6 +43,7 @@ import { PrivyAccountCell } from "@/components/wallet/PrivyAccountCell";
 import { PinPadInput } from "@/components/wallet/PinPadInput";
 import { getShowTips, setShowTips } from "@/lib/settings";
 import { analyticsEnabled, setAnalyticsEnabled } from "@/lib/analytics/analytics";
+import { useReplayPause } from "@/lib/analytics/use-replay-pause";
 import { isAppLockBiometricAvailable } from "@/lib/wallet/app-lock";
 import { isBiometricAvailable } from "@/lib/wallet/biometrics";
 import { PinLockedError } from "@/lib/wallet/keypair-storage";
@@ -59,6 +60,7 @@ function ExportSecretKeyCell({ readKey }: { readKey: () => string | null }) {
   const { height: windowHeight } = useWindowDimensions();
   const [key, setKey] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  useReplayPause(key !== null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const close = useCallback(() => {
