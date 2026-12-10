@@ -1,17 +1,24 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/chain"
+	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/webapp"
 )
 
 func TestGrantChecksFinishWithinOneBoundWhenTheDatabaseNeverAnswers(t *testing.T) {
@@ -26,7 +33,9 @@ func TestGrantChecksFinishWithinOneBoundWhenTheDatabaseNeverAnswers(t *testing.T
 	}
 	defer pool.Close()
 
+	oldBound := grantBound
 	grantBound = 300 * time.Millisecond
+	t.Cleanup(func() { grantBound = oldBound })
 	start := time.Now()
 	verdicts := checkGrants(t.Context(), pool, pool)
 	if took := time.Since(start); took > 2*time.Second {
@@ -34,6 +43,112 @@ func TestGrantChecksFinishWithinOneBoundWhenTheDatabaseNeverAnswers(t *testing.T
 	}
 	if verdicts != (grantVerdicts{}) {
 		t.Fatalf("a check that timed out must degrade its routes: %+v", verdicts)
+	}
+}
+
+func TestWebHandlerRecoversRoutesAfterTransientStartupGrantFailure(t *testing.T) {
+	oldInit, oldCap := grantRecoveryInitial, grantRecoveryCap
+	grantRecoveryInitial = 5 * time.Millisecond
+	grantRecoveryCap = 10 * time.Millisecond
+	t.Cleanup(func() {
+		grantRecoveryInitial = oldInit
+		grantRecoveryCap = oldCap
+	})
+
+	pool, err := pgxpool.New(t.Context(), "postgres://u:p@127.0.0.1:1/db?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Server", "Vercel")
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer upstream.Close()
+	upstreamURL, _ := url.Parse(upstream.URL)
+
+	baseCfg := webapp.Config{
+		Upstream: upstreamURL,
+		Dist:     fstest.MapFS{"index.html": {Data: []byte("<!doctype html>")}},
+	}
+	initialStates := grantStates{Stats: webapp.GrantError}
+	_, initialHandler := assembleWebHandler(baseCfg, nil, pool, nil, initialStates.verdicts(), nil)
+	handler := &swapHandler{}
+	handler.store(initialHandler)
+
+	// Before recovery, /api/earn/stats falls through to upstream.
+	before := httptest.NewRecorder()
+	handler.ServeHTTP(before, httptest.NewRequest(http.MethodGet, "/api/earn/stats", nil))
+	if before.Code != http.StatusServiceUnavailable || before.Header().Get("X-Loyal-API-Source") != "" {
+		t.Fatalf("before recovery: status=%d source=%q, want 503 proxied without X-Loyal-API-Source", before.Code, before.Header().Get("X-Loyal-API-Source"))
+	}
+
+	var probeAttempt atomic.Int32
+	var swaps atomic.Int32
+	recoverGrants(
+		t.Context(),
+		initialStates,
+		nil,
+		func(ctx context.Context, s *grantStates) (bool, int) {
+			return probePendingGrantStates(ctx, pool, nil, s, func(_ context.Context, _ *pgxpool.Pool, _ string, _ []webapp.Grant) webapp.GrantStatus {
+				if probeAttempt.Add(1) == 1 {
+					return webapp.GrantError
+				}
+				return webapp.GrantHeld
+			})
+		},
+		nil,
+		func(grants grantVerdicts, earnGrants map[string]bool) {
+			swaps.Add(1)
+			_, next := assembleWebHandler(baseCfg, nil, pool, nil, grants, earnGrants)
+			handler.store(next)
+		},
+	)
+	if got := swaps.Load(); got != 1 {
+		t.Fatalf("handler swaps = %d, want 1", got)
+	}
+
+	// After recovery, Go serves /api/earn/stats instead of proxying to upstream.
+	after := httptest.NewRecorder()
+	handler.ServeHTTP(after, httptest.NewRequest(http.MethodGet, "/api/earn/stats", nil))
+	if after.Header().Get("X-Loyal-API-Source") != "go" {
+		t.Fatalf("after recovery: X-Loyal-API-Source=%q (status=%d), want go", after.Header().Get("X-Loyal-API-Source"), after.Code)
+	}
+}
+
+func TestWebRecoveryStopsWithoutSwappingWhenGrantsAreDenied(t *testing.T) {
+	oldInit, oldCap := grantRecoveryInitial, grantRecoveryCap
+	grantRecoveryInitial = 5 * time.Millisecond
+	grantRecoveryCap = 10 * time.Millisecond
+	t.Cleanup(func() {
+		grantRecoveryInitial = oldInit
+		grantRecoveryCap = oldCap
+	})
+
+	pool, err := pgxpool.New(t.Context(), "postgres://u:p@127.0.0.1:1/db?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+
+	var swaps atomic.Int32
+	recoverGrants(
+		t.Context(),
+		grantStates{Stats: webapp.GrantError},
+		nil,
+		func(ctx context.Context, s *grantStates) (bool, int) {
+			return probePendingGrantStates(ctx, pool, nil, s, func(_ context.Context, _ *pgxpool.Pool, _ string, _ []webapp.Grant) webapp.GrantStatus {
+				return webapp.GrantDenied
+			})
+		},
+		nil,
+		func(grantVerdicts, map[string]bool) {
+			swaps.Add(1)
+		},
+	)
+	if got := swaps.Load(); got != 0 {
+		t.Fatalf("handler swaps on GrantDenied = %d, want 0", got)
 	}
 }
 

@@ -143,20 +143,28 @@ func MissingGrants(ctx context.Context, pool *pgxpool.Pool, want []Grant) ([]Gra
 	return missing, nil
 }
 
+type GrantStatus uint8
+
+const (
+	GrantDenied GrantStatus = iota
+	GrantHeld
+	GrantError
+)
+
 var grantRetryDelay = 250 * time.Millisecond
 
 const grantRetryCap = 2 * time.Second
 
-func GrantsHeld(ctx context.Context, pool *pgxpool.Pool, family string, want []Grant) bool {
+func CheckGrantStatus(ctx context.Context, pool *pgxpool.Pool, family string, want []Grant) GrantStatus {
 	var failure error
 	for delay := grantRetryDelay; ; delay = min(2*delay, grantRetryCap) {
 		missing, err := MissingGrants(ctx, pool, want)
 		if err == nil {
 			if len(missing) > 0 {
 				slog.Warn(family+" not served by Go: role lacks grants", "missing", missing)
-				return false
+				return GrantDenied
 			}
-			return true
+			return GrantHeld
 		}
 		if failure == nil || ctx.Err() == nil {
 			failure = err
@@ -164,8 +172,24 @@ func GrantsHeld(ctx context.Context, pool *pgxpool.Pool, family string, want []G
 		select {
 		case <-ctx.Done():
 			slog.Error(family+" not served by Go: grant check failed", "error", failure)
-			return false
+			return GrantError
 		case <-time.After(delay):
 		}
 	}
+}
+
+func ProbeGrantStatus(ctx context.Context, pool *pgxpool.Pool, family string, want []Grant) GrantStatus {
+	missing, err := MissingGrants(ctx, pool, want)
+	if err != nil {
+		return GrantError
+	}
+	if len(missing) > 0 {
+		slog.Warn(family+" not served by Go: role lacks grants", "missing", missing)
+		return GrantDenied
+	}
+	return GrantHeld
+}
+
+func GrantsHeld(ctx context.Context, pool *pgxpool.Pool, family string, want []Grant) bool {
+	return CheckGrantStatus(ctx, pool, family, want) == GrantHeld
 }

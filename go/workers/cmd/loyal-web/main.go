@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -142,34 +143,103 @@ func buildAuth(appDB *pgxpool.Pool, sessionGranted bool) (*webapp.Auth, *chain.C
 
 type grantVerdicts struct{ Content, Stats, Session, EarnMax, Push, Yield, WithdrawalConsent, WithdrawalAttempt, WithdrawalStatus, ReleaseControl bool }
 
-func checkGrants(ctx context.Context, appDB, yieldDB *pgxpool.Pool) grantVerdicts {
+type grantStates struct{ Content, Stats, Session, EarnMax, Push, Yield, WithdrawalConsent, WithdrawalAttempt, WithdrawalStatus, ReleaseControl webapp.GrantStatus }
+
+type grantCheckEntry struct {
+	status *webapp.GrantStatus
+	pool   *pgxpool.Pool
+	routes string
+	grants []webapp.Grant
+}
+
+func (s *grantStates) entries(appDB, yieldDB *pgxpool.Pool) []grantCheckEntry {
+	return []grantCheckEntry{
+		{&s.Content, appDB, "content reads", webapp.ContentGrants},
+		{&s.Stats, appDB, "earn stats", webapp.StatsGrants},
+		{&s.Session, appDB, "session routes", webapp.AuthGrants},
+		{&s.EarnMax, appDB, "Earn MAX routes", webapp.EarnMaxGrants},
+		{&s.Push, appDB, "push tokens", webapp.PushGrants},
+		{&s.Yield, yieldDB, "Earn MAX route state", webapp.YieldGrants},
+		{&s.WithdrawalConsent, yieldDB, "Earn MAX withdrawal consent", webapp.WithdrawalConsentGrants},
+		{&s.WithdrawalAttempt, yieldDB, "Earn MAX withdrawal claim accounting", webapp.WithdrawalAttemptGrants},
+		{&s.WithdrawalStatus, yieldDB, "Earn MAX withdrawal cost status", webapp.WithdrawalStatusGrants},
+		{&s.ReleaseControl, yieldDB, "Earn MAX release controls and deposit quotes", webapp.ReleaseControlGrants},
+	}
+}
+
+func (s grantStates) verdicts() grantVerdicts {
+	return grantVerdicts{
+		Content:           s.Content == webapp.GrantHeld,
+		Stats:             s.Stats == webapp.GrantHeld,
+		Session:           s.Session == webapp.GrantHeld,
+		EarnMax:           s.EarnMax == webapp.GrantHeld,
+		Push:              s.Push == webapp.GrantHeld,
+		Yield:             s.Yield == webapp.GrantHeld,
+		WithdrawalConsent: s.WithdrawalConsent == webapp.GrantHeld,
+		WithdrawalAttempt: s.WithdrawalAttempt == webapp.GrantHeld,
+		WithdrawalStatus:  s.WithdrawalStatus == webapp.GrantHeld,
+		ReleaseControl:    s.ReleaseControl == webapp.GrantHeld,
+	}
+}
+
+func (s grantStates) pending() int {
+	n := 0
+	for _, status := range []webapp.GrantStatus{
+		s.Content, s.Stats, s.Session, s.EarnMax, s.Push,
+		s.Yield, s.WithdrawalConsent, s.WithdrawalAttempt, s.WithdrawalStatus, s.ReleaseControl,
+	} {
+		if status == webapp.GrantError {
+			n++
+		}
+	}
+	return n
+}
+
+func checkGrantStates(ctx context.Context, appDB, yieldDB *pgxpool.Pool) grantStates {
 	ctx, cancel := context.WithTimeout(ctx, grantBound)
 	defer cancel()
-	var v grantVerdicts
+	var s grantStates
 	var wg sync.WaitGroup
-	for _, c := range []struct {
-		ok     *bool
-		pool   *pgxpool.Pool
-		routes string
-		grants []webapp.Grant
-	}{
-		{&v.Content, appDB, "content reads", webapp.ContentGrants},
-		{&v.Stats, appDB, "earn stats", webapp.StatsGrants},
-		{&v.Session, appDB, "session routes", webapp.AuthGrants},
-		{&v.EarnMax, appDB, "Earn MAX routes", webapp.EarnMaxGrants},
-		{&v.Push, appDB, "push tokens", webapp.PushGrants},
-		{&v.Yield, yieldDB, "Earn MAX route state", webapp.YieldGrants},
-		{&v.WithdrawalConsent, yieldDB, "Earn MAX withdrawal consent", webapp.WithdrawalConsentGrants},
-		{&v.WithdrawalAttempt, yieldDB, "Earn MAX withdrawal claim accounting", webapp.WithdrawalAttemptGrants},
-		{&v.WithdrawalStatus, yieldDB, "Earn MAX withdrawal cost status", webapp.WithdrawalStatusGrants},
-		{&v.ReleaseControl, yieldDB, "Earn MAX release controls and deposit quotes", webapp.ReleaseControlGrants},
-	} {
+	for _, c := range s.entries(appDB, yieldDB) {
 		if c.pool != nil {
-			wg.Go(func() { *c.ok = webapp.GrantsHeld(ctx, c.pool, c.routes, c.grants) })
+			wg.Go(func() { *c.status = webapp.CheckGrantStatus(ctx, c.pool, c.routes, c.grants) })
 		}
 	}
 	wg.Wait()
-	return v
+	return s
+}
+
+func checkGrants(ctx context.Context, appDB, yieldDB *pgxpool.Pool) grantVerdicts {
+	return checkGrantStates(ctx, appDB, yieldDB).verdicts()
+}
+
+func probePendingGrantStates(
+	ctx context.Context,
+	appDB, yieldDB *pgxpool.Pool,
+	states *grantStates,
+	probe func(context.Context, *pgxpool.Pool, string, []webapp.Grant) webapp.GrantStatus,
+) (gained bool, pending int) {
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, c := range states.entries(appDB, yieldDB) {
+		if c.pool == nil || *c.status != webapp.GrantError {
+			continue
+		}
+		wg.Go(func() {
+			next := probe(ctx, c.pool, c.routes, c.grants)
+			mu.Lock()
+			*c.status = next
+			if next == webapp.GrantHeld {
+				gained = true
+			}
+			if next == webapp.GrantError {
+				pending++
+			}
+			mu.Unlock()
+		})
+	}
+	wg.Wait()
+	return gained, pending
 }
 
 func earnMax(rpcClient *chain.Client, grants grantVerdicts, yieldDB *pgxpool.Pool) *webapp.EarnMax {
@@ -213,13 +283,13 @@ func earnMax(rpcClient *chain.Client, grants grantVerdicts, yieldDB *pgxpool.Poo
 	return &webapp.EarnMax{Reader: earnmax.NewReader(rpcClient, yield), Consents: consents, Attempts: attempts, WithdrawalStatus: withdrawalStatus, Deposits: deposits, Releases: releases, Cluster: cluster, Invites: invites}
 }
 
-func earn(ctx context.Context, registry *prometheus.Registry, rpcClient *chain.Client, appDB, yieldDB, timescaleDB *pgxpool.Pool) *webapp.Earn {
+func newEarnTemplate(refusals *webapp.SponsorRefusals, yieldDB, timescaleDB *pgxpool.Pool) *webapp.Earn {
 	cluster, err := webapp.ParseSolanaCluster(os.Getenv("LOYAL_WEB_SOLANA_CLUSTER"))
 	if err != nil {
 		degraded("Earn routes", err)
 		return nil
 	}
-	e := &webapp.Earn{YieldDB: yieldDB, Chain: rpcClient, Cluster: cluster, Timescale: timescaleDB, Relay: bridge.NewRelay(), Refusals: webapp.NewSponsorRefusals(registry), TestWallets: webapp.TestWalletsFromEnv()}
+	e := &webapp.Earn{YieldDB: yieldDB, Cluster: cluster, Timescale: timescaleDB, Relay: bridge.NewRelay(), Refusals: refusals, TestWallets: webapp.TestWalletsFromEnv()}
 	if raw, ok := optionalCredential("Relay swap quotes", "WEB_EVM_RPC_URLS"); ok {
 		if e.Relay.EVMRPC, err = bridge.ParseEVMRPCURLs(raw); err != nil {
 			degraded("Relay swap quotes", fmt.Errorf("WEB_EVM_RPC_URLS: %w", err))
@@ -289,6 +359,15 @@ func earn(ctx context.Context, registry *prometheus.Registry, rpcClient *chain.C
 	}
 	e.MixpanelCohortSecret, _ = optionalCredential("Mixpanel cohort push", "MIXPANEL_COHORT_WEBHOOK_SECRET")
 	e.SweepNotifySecret, _ = optionalCredential("sweep notify push", "SOLANA_WEEK_NOTIFY_SECRET")
+	return e
+}
+
+func earn(ctx context.Context, registry *prometheus.Registry, rpcClient *chain.Client, appDB, yieldDB, timescaleDB *pgxpool.Pool) *webapp.Earn {
+	e := newEarnTemplate(webapp.NewSponsorRefusals(registry), yieldDB, timescaleDB)
+	if e == nil {
+		return nil
+	}
+	e.Chain = rpcClient
 	grantCtx, cancel := context.WithTimeout(ctx, grantBound)
 	defer cancel()
 	e.Granted = webapp.CheckEarnGrants(grantCtx, appDB, yieldDB)
@@ -326,12 +405,88 @@ func enableEarnPush(e *webapp.Earn, push *webapp.WalletPush) {
 	}
 }
 
+type swapHandler struct {
+	current atomic.Pointer[http.Handler]
+}
+
+func (h *swapHandler) store(next http.Handler) {
+	h.current.Store(&next)
+}
+
+func (h *swapHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	(*h.current.Load()).ServeHTTP(w, r)
+}
+
+func assembleWebHandler(
+	base webapp.Config,
+	earnBase *webapp.Earn,
+	appDB, yieldDB *pgxpool.Pool,
+	grants grantVerdicts,
+	earnGrants map[string]bool,
+) (webapp.Config, http.Handler) {
+	cfg := base
+	if appDB != nil {
+		cfg.AppDB = appDB
+		cfg.ContentDB = grants.Content
+		cfg.StatsDB = grants.Stats
+	}
+	auth, rpcClient := openAuth(appDB, grants.Session)
+	if auth != nil {
+		cfg.Auth = auth
+		cfg.EarnMax = earnMax(rpcClient, grants, yieldDB)
+		cfg.PushDB = grants.Push
+	}
+	if earnBase != nil {
+		cloned := *earnBase
+		cloned.Chain = rpcClient
+		cloned.Granted = earnGrants
+		cfg.Earn = &cloned
+	}
+	return cfg, webapp.New(cfg)
+}
+
+func recoverGrants(
+	ctx context.Context,
+	states grantStates,
+	earnStatuses map[string]webapp.GrantStatus,
+	probeCore func(context.Context, *grantStates) (gained bool, pending int),
+	probeEarn func(context.Context, map[string]webapp.GrantStatus) (gained bool, pending int),
+	onRecover func(grantVerdicts, map[string]bool),
+) {
+	for delay := grantRecoveryInitial; ; delay = min(2*delay, grantRecoveryCap) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		var coreGained, earnGained bool
+		var corePending, earnPending int
+		var wg sync.WaitGroup
+		wg.Go(func() { coreGained, corePending = probeCore(ctx, &states) })
+		if earnStatuses != nil {
+			wg.Go(func() { earnGained, earnPending = probeEarn(ctx, earnStatuses) })
+		}
+		wg.Wait()
+		if ctx.Err() != nil {
+			return
+		}
+		remaining := corePending + earnPending
+		if coreGained || earnGained {
+			onRecover(states.verdicts(), webapp.EarnGrantsMap(earnStatuses))
+			slog.Info("loyal-web database grants recovered", "pending", remaining)
+		}
+		if remaining == 0 {
+			return
+		}
+	}
+}
+
 func run(ctx context.Context) error {
-	cfg, err := config()
+	baseCfg, err := config()
 	if err != nil {
 		return err
 	}
-	cfg.CoinGeckoAPIKey, _ = optionalCredential("token detail routes", "COINGECKO_API_KEY")
+	baseCfg.CoinGeckoAPIKey, _ = optionalCredential("token detail routes", "COINGECKO_API_KEY")
 	appDB := openDB(ctx, "app database routes", "WEB_APP_DATABASE_URL")
 	if appDB != nil {
 		defer appDB.Close()
@@ -344,24 +499,50 @@ func run(ctx context.Context) error {
 	if timescaleDB != nil {
 		defer timescaleDB.Close()
 	}
-	grants := checkGrants(ctx, appDB, yieldDB)
-	if appDB != nil {
-		cfg.AppDB = appDB
-		cfg.ContentDB = grants.Content
-		cfg.StatsDB = grants.Stats
-	}
-	auth, rpcClient := openAuth(appDB, grants.Session)
-	if auth != nil {
-		cfg.Auth = auth
-		cfg.EarnMax = earnMax(rpcClient, grants, yieldDB)
-		cfg.PushDB = grants.Push
-	}
 	registry := prometheus.NewRegistry()
-	cfg.WalletPush = newWalletPush(appDB)
-	cfg.Earn = earn(ctx, registry, rpcClient, appDB, yieldDB, timescaleDB)
-	if cfg.Earn != nil {
-		cfg.Earn.CampaignPush = cfg.WalletPush
-		enableEarnPush(cfg.Earn, cfg.WalletPush)
+	baseCfg.WalletPush = newWalletPush(appDB)
+	earnBase := newEarnTemplate(webapp.NewSponsorRefusals(registry), yieldDB, timescaleDB)
+	if earnBase != nil {
+		earnBase.CampaignPush = baseCfg.WalletPush
+		enableEarnPush(earnBase, baseCfg.WalletPush)
+	}
+	var states grantStates
+	var earnStatuses map[string]webapp.GrantStatus
+	grantCtx, cancelGrants := context.WithTimeout(ctx, grantBound)
+	var grantWG sync.WaitGroup
+	grantWG.Go(func() { states = checkGrantStates(grantCtx, appDB, yieldDB) })
+	if earnBase != nil {
+		grantWG.Go(func() { earnStatuses = webapp.CheckEarnGrantStatuses(grantCtx, appDB, yieldDB) })
+	}
+	grantWG.Wait()
+	cancelGrants()
+
+	cfg, initialHandler := assembleWebHandler(baseCfg, earnBase, appDB, yieldDB, states.verdicts(), webapp.EarnGrantsMap(earnStatuses))
+	handler := &swapHandler{}
+	handler.store(initialHandler)
+
+	var recovery sync.WaitGroup
+	defer recovery.Wait()
+	recoveryCtx, stopRecovery := context.WithCancel(ctx)
+	defer stopRecovery()
+	if states.pending() > 0 || webapp.PendingEarnGrants(earnStatuses) > 0 {
+		recovery.Go(func() {
+			recoverGrants(
+				recoveryCtx,
+				states,
+				earnStatuses,
+				func(ctx context.Context, s *grantStates) (bool, int) {
+					return probePendingGrantStates(ctx, appDB, yieldDB, s, webapp.ProbeGrantStatus)
+				},
+				func(ctx context.Context, e map[string]webapp.GrantStatus) (bool, int) {
+					return webapp.ProbePendingEarnGrants(ctx, appDB, yieldDB, e)
+				},
+				func(grants grantVerdicts, earnGrants map[string]bool) {
+					_, next := assembleWebHandler(baseCfg, earnBase, appDB, yieldDB, grants, earnGrants)
+					handler.store(next)
+				},
+			)
+		})
 	}
 	if cfg.Earn != nil && cfg.Earn.OTLP != nil {
 		go webapp.NewCrons(appDB, *cfg.Earn).RunTelemetryHeartbeat(ctx, cfg.Release, cfg.Environment)
@@ -383,7 +564,7 @@ func run(ctx context.Context) error {
 	}
 	server := &http.Server{
 		Addr:              cfg.Addr,
-		Handler:           webapp.New(cfg),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      webapp.WriteTimeout,
@@ -394,9 +575,11 @@ func run(ctx context.Context) error {
 	slog.Info("loyal-web listening", "address", cfg.Addr, "release", cfg.Release, "upstream", cfg.Upstream.String())
 	select {
 	case err := <-failed:
+		stopRecovery()
 		return err
 	case <-ctx.Done():
 	}
+	stopRecovery()
 	shutdown, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	if err := server.Shutdown(shutdown); err != nil {
@@ -436,6 +619,10 @@ func main() {
 	}
 }
 
-var grantBound = 15 * time.Second
+var (
+	grantBound           = 15 * time.Second
+	grantRecoveryInitial = 2 * time.Second
+	grantRecoveryCap     = 15 * time.Second
+)
 
 const timescaleRoutes = "Earn earnings, state and deposit prepare"
