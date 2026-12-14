@@ -19,13 +19,16 @@ const (
 	ingestHeaderTimeout = 30 * time.Second
 )
 
-var mixpanelOrigin = &url.URL{Scheme: "https", Host: "api-js.mixpanel.com"}
+var (
+	posthogAPIOrigin   = &url.URL{Scheme: "https", Host: "us.i.posthog.com"}
+	posthogAssetOrigin = &url.URL{Scheme: "https", Host: "us-assets.i.posthog.com"}
+)
 
 var ingestRequestHeaders = []string{
 	"Accept",
 	"Accept-Language",
-	"Authorization",
 	"CF-Connecting-IP",
+	"Content-Encoding",
 	"Content-Type",
 	"Forwarded",
 	"Origin",
@@ -46,25 +49,45 @@ var ingestResponseHeaders = []string{
 	"Vary",
 }
 
-// newIngestProxy mirrors web/apps/web/src/app/ingest/[...path]/route.ts. Request bodies are
-// buffered because that route buffers them, so the upstream always gets a Content-Length.
-func newIngestProxy(origin *url.URL) http.Handler {
+func isPostHogAssetPath(upstreamPath string) bool {
+	return strings.HasPrefix(upstreamPath, "/static/") || strings.HasPrefix(upstreamPath, "/array/")
+}
+
+func isPostHogAuthorization(value string) bool {
+	return strings.HasPrefix(value, "Bearer phc_") ||
+		strings.HasPrefix(value, "Bearer phs_") ||
+		strings.HasPrefix(value, "Bearer phx_")
+}
+
+// newIngestProxy mirrors web/apps/web/src/app/ingest/[...path]/route.ts for
+// PostHog: /static/* and /array/* route to the asset host while ingestion,
+// flags, and session replay route to the API host. Trailing slashes are
+// preserved because PostHog capture endpoints (/e/, /s/, /flags/) use them.
+func newIngestProxy(apiOrigin, assetOrigin *url.URL) http.Handler {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.ResponseHeaderTimeout = ingestHeaderTimeout
 	proxy := &httputil.ReverseProxy{
 		Transport: transport,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			out := pr.Out
-			out.URL.Scheme = origin.Scheme
-			out.URL.Host = origin.Host
-			out.URL.Path = "/" + strings.TrimPrefix(pr.In.URL.Path, ingestPrefix)
+			upstreamPath := "/" + strings.TrimPrefix(pr.In.URL.Path, ingestPrefix)
+			target := apiOrigin
+			if isPostHogAssetPath(upstreamPath) && assetOrigin != nil {
+				target = assetOrigin
+			}
+			out.URL.Scheme = target.Scheme
+			out.URL.Host = target.Host
+			out.URL.Path = upstreamPath
 			out.URL.RawPath = ""
-			out.Host = ""
-			out.Header = make(http.Header, len(ingestRequestHeaders))
+			out.Host = target.Host
+			out.Header = make(http.Header, len(ingestRequestHeaders)+1)
 			for _, name := range ingestRequestHeaders {
 				if value := strings.Join(pr.In.Header.Values(name), ", "); value != "" {
 					out.Header.Set(name, value)
 				}
+			}
+			if auth := strings.TrimSpace(pr.In.Header.Get("Authorization")); isPostHogAuthorization(auth) {
+				out.Header.Set("Authorization", auth)
 			}
 			if out.Header.Get("Accept") == "" {
 				out.Header.Set("Accept", "*/*")
@@ -95,18 +118,6 @@ func newIngestProxy(origin *url.URL) http.Handler {
 		case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodOptions:
 		default:
 			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
-		if strings.HasSuffix(r.URL.Path, "/") {
-			target := strings.TrimRight(r.URL.Path, "/")
-			if r.URL.RawQuery != "" {
-				target += "?" + r.URL.RawQuery
-			}
-			w.Header().Set("Location", target)
-			w.Header().Set("Refresh", "0;url="+target)
-			w.Header().Set("Content-Type", "text/plain")
-			w.WriteHeader(http.StatusPermanentRedirect)
-			io.WriteString(w, "Redirecting...\n")
 			return
 		}
 		if r.Method == http.MethodPost || r.Method == http.MethodOptions {

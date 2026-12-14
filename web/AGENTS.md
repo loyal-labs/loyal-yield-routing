@@ -735,8 +735,11 @@ bun test src/lib/core/__tests__/object-path.test.ts src/lib/core/__tests__/cdn-u
 
 App startup must tolerate blocked marketing modules. Load the X pixel only via
 caught dynamic imports. The Vite app uses hashed UI chunk names to avoid blocker
-false positives on component filenames; optional X pixel, Mixpanel and Datadog
+false positives on component filenames; optional X pixel, PostHog and Datadog
 chunks retain recognizable names and their network requests remain blockable.
+# failed: content blockers broke startup on UI chunks whose filenames matched tracker rules (2026-10-22, #553); updated Mixpanel to PostHog when migrating webapp analytics (2026-12-14)
+# outcome: UI chunks stay hashed while optional tracker chunks remain recognizable and blockable without breaking startup
+# recurred: 1
 The startup module-error handler must ignore failed third-party scripts, including
 Cloudflare's injected analytics beacon; only same-origin app scripts trigger recovery.
 

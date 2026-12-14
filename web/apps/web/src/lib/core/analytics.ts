@@ -1,7 +1,7 @@
 "use client";
 
 import type { AuthSessionUser } from "@loyal-labs/auth-core";
-import type { AnalyticsProperties } from "@loyal-labs/shared/analytics";
+import type { AnalyticsProperties } from "@loyal-labs/shared";
 
 import type { PublicEnv } from "@/lib/core/config/public";
 
@@ -10,6 +10,7 @@ export {
   identifyAuthenticatedUser,
   initAnalytics,
   resetAuthenticatedUser,
+  setAnalyticsConsent,
   track,
   trackFrontendAnalyticsEvent,
   trackPageView,

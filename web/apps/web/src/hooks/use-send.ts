@@ -1,4 +1,4 @@
-import type { AnalyticsProperties } from "@loyal-labs/shared/analytics";
+import type { AnalyticsProperties } from "@loyal-labs/shared";
 import { TOKEN_DECIMALS, TOKEN_MINTS } from "@loyal-labs/wallet-core/constants";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import {

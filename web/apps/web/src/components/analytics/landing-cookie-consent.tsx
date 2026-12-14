@@ -123,6 +123,7 @@ export function getServiceConsentCategory(
   if (
     haystack.includes("analytics") ||
     haystack.includes("statistics") ||
+    haystack.includes("posthog") ||
     haystack.includes("mixpanel")
   ) {
     return "analytics";

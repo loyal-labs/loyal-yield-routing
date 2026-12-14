@@ -1,48 +1,65 @@
 import "server-only";
 
 import {
-  createMixpanelServerClient,
-  type ServerAnalyticsClient,
-  type ServerAnalyticsProperties,
-} from "@loyal-labs/shared/analytics-server";
+  type AnalyticsPrimitive,
+  createWorkspaceProfileUpdate,
+  withWorkspaceProperties,
+} from "@loyal-labs/shared";
 
 import { getServerEnv } from "@/lib/core/config/server";
 
+export type ServerAnalyticsProperties = Record<string, AnalyticsPrimitive>;
+
 const WEBSITE_WORKSPACE = "website" as const;
+const CAPTURE_TIMEOUT_MS = 5000;
 
-let serverClient: ServerAnalyticsClient | null = null;
-let serverClientToken: string | null = null;
-
-function getServerAnalyticsClient(token: string): ServerAnalyticsClient {
-  if (serverClient && serverClientToken === token) {
-    return serverClient;
-  }
-
-  serverClient = createMixpanelServerClient({
-    token,
-    workspace: WEBSITE_WORKSPACE,
-  });
-  serverClientToken = token;
-  return serverClient;
+function getCaptureUrl(host: string): string {
+  return `${host.replace(/\/+$/, "")}/capture/`;
 }
 
 export function trackServerAnalyticsEvent(
   eventName: string,
   properties: ServerAnalyticsProperties
 ): void {
-  const { mixpanelToken } = getServerEnv();
-  if (!mixpanelToken) {
+  const { posthogKey, posthogHost } = getServerEnv();
+  if (!posthogKey) {
     return;
   }
 
-  try {
-    const client = getServerAnalyticsClient(mixpanelToken);
-    client.track(eventName, properties);
+  const { distinct_id: rawDistinctId, ...restProperties } = properties;
+  const distinctId =
+    typeof rawDistinctId === "string" && rawDistinctId.trim().length > 0
+      ? rawDistinctId
+      : eventName;
+  const workspaceProfile = createWorkspaceProfileUpdate(WEBSITE_WORKSPACE);
 
-    if (typeof properties.distinct_id === "string") {
-      client.updateWorkspaceProfile(properties.distinct_id);
-    }
-  } catch (error) {
-    console.error(`Failed to track Mixpanel event: ${eventName}`, error);
-  }
+  const payload = {
+    api_key: posthogKey,
+    event: eventName,
+    distinct_id: distinctId,
+    properties: {
+      ...withWorkspaceProperties(WEBSITE_WORKSPACE, restProperties),
+      $set: workspaceProfile.set,
+      $set_once: workspaceProfile.setOnce,
+    },
+  };
+
+  void fetch(getCaptureUrl(posthogHost), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(CAPTURE_TIMEOUT_MS),
+  })
+    .then((response) => {
+      if (!response.ok) {
+        console.error(
+          `Failed to track PostHog event: ${eventName} (HTTP ${response.status})`
+        );
+      }
+    })
+    .catch((error) => {
+      console.error(`Failed to track PostHog event: ${eventName}`, error);
+    });
 }

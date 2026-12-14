@@ -67,7 +67,8 @@ export type ServerEnv = {
   deploymentPrivateKey: string | undefined;
   earnYieldRouterPublicKey: string | undefined;
   earnRealtime: EarnRealtimeRuntimeConfig;
-  mixpanelToken: string | undefined;
+  posthogKey: string | undefined;
+  posthogHost: string;
   privyAppId: string | undefined;
   privyAppSecret: string | undefined;
   smartAccountSponsorPrivateKey: string | undefined;
@@ -172,7 +173,10 @@ export function createServerEnv(env: EnvSource): ServerEnv {
       authSecret: getOptionalEnv(env, REALTIME_AUTH_SECRET_ENV_NAME),
       eventsUrl: resolveEarnRealtimeEventsUrl(env, appEnvironment),
     },
-    mixpanelToken: getOptionalEnv(env, "NEXT_PUBLIC_MIXPANEL_TOKEN"),
+    posthogKey: getOptionalEnv(env, "NEXT_PUBLIC_POSTHOG_KEY"),
+    posthogHost:
+      getOptionalEnv(env, "NEXT_PUBLIC_POSTHOG_HOST") ??
+      "https://us.i.posthog.com",
     privyAppId: getOptionalEnv(env, PRIVY_APP_ID_ENV_NAME),
     privyAppSecret: getOptionalEnv(env, PRIVY_APP_SECRET_ENV_NAME),
     smartAccountSponsorPrivateKey: getOptionalEnv(

@@ -1,5 +1,5 @@
 import { TOKEN_MINTS } from "@loyal-labs/wallet-core/constants";
-import type { AnalyticsProperties } from "@loyal-labs/shared/analytics";
+import type { AnalyticsProperties } from "@loyal-labs/shared";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import {
   type ParsedAccountData,
