@@ -1,3 +1,4 @@
+import { formatFlooredCents } from "@loyal-labs/shared";
 import {
   BottomSheetScrollView,
   BottomSheetTextInput,
@@ -244,7 +245,7 @@ export function BridgeOutForm({
     else if (priceUsd)
       setAmount({
         ...amount,
-        dollars: amount.usdc ? (usdcAmount * priceUsd).toFixed(2) : "",
+        dollars: amount.usdc ? formatFlooredCents(usdcAmount * priceUsd) : "",
       });
   }
   function setMax() {
@@ -253,7 +254,9 @@ export function BridgeOutForm({
     setAmount({
       usdc,
       dollars:
-        inDollars && priceUsd ? (Number(usdc) * priceUsd).toFixed(2) : null,
+        inDollars && priceUsd
+          ? formatFlooredCents(Number(usdc) * priceUsd)
+          : null,
     });
   }
 

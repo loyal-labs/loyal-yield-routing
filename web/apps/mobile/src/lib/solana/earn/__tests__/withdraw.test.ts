@@ -292,6 +292,28 @@ describe("executeEarnWithdraw", () => {
       sourceId: "source-1",
     });
 
+    expect(prepareEarnWithdraw).toHaveBeenCalledWith(
+      expect.objectContaining({ amountRaw: "1000000" }),
+    );
+    expect(prepareEarnWithdrawCleanup).not.toHaveBeenCalled();
+    expect(signAndSendPreparedOperations).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({
+      withdrawalSignatures: ["withdraw-signature"],
+    });
+  });
+
+  test("sends max without triggering full-exit cleanup when maxing one of multiple sources", async () => {
+    const result = await executeEarnWithdraw({
+      amountUsd: 50,
+      isSourceMax: true,
+      mode: "partial",
+      signer,
+      sourceId: "source-1",
+    });
+
+    expect(prepareEarnWithdraw).toHaveBeenCalledWith(
+      expect.objectContaining({ amountRaw: "max", sourceId: "source-1" }),
+    );
     expect(prepareEarnWithdrawCleanup).not.toHaveBeenCalled();
     expect(signAndSendPreparedOperations).toHaveBeenCalledTimes(1);
     expect(result).toEqual({

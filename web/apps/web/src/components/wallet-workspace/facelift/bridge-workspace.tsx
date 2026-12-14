@@ -1,5 +1,6 @@
 "use client";
 
+import { computeMaxSpendableAmount } from "@loyal-labs/shared";
 import { useRef, useState } from "react";
 
 import {
@@ -459,11 +460,13 @@ export function BridgeWorkspace({
                     disabled={sending}
                     onClick={() =>
                       setAmount(
-                        String(
-                          inDollars
-                            ? Math.floor(balance * price * 100) / 100
-                            : balance
-                        )
+                        computeMaxSpendableAmount({
+                          balance,
+                          decimals: USDC_DECIMALS,
+                          inUsd: inDollars,
+                          isNativeSol: false,
+                          usdPrice: price,
+                        }).inputValue
                       )
                     }
                     type="button"

@@ -155,6 +155,7 @@ export function isWalletCancellation(error: unknown): boolean {
 }
 
 const EARN_WITHDRAW_CENT_RAW = BigInt(10_000);
+const EARN_WITHDRAW_HALF_CENT_RAW = BigInt(5_000);
 
 export function isEarnWithdrawTypedSourceMax(args: {
   amountLabel: string;
@@ -170,7 +171,7 @@ export function isEarnWithdrawTypedSourceMax(args: {
     return false;
   }
   const typedRaw = parseTokenAmountLabelToRaw(normalized, args.tokenDecimals);
-  if (typedRaw <= BigInt(0) || typedRaw > sourceRaw) {
+  if (typedRaw <= BigInt(0)) {
     return false;
   }
   if (typedRaw === sourceRaw) {
@@ -178,6 +179,12 @@ export function isEarnWithdrawTypedSourceMax(args: {
   }
   if (args.tokenDecimals !== 6) {
     return false;
+  }
+  if (typedRaw > sourceRaw) {
+    const roundedCentsRaw =
+      ((sourceRaw + EARN_WITHDRAW_HALF_CENT_RAW) / EARN_WITHDRAW_CENT_RAW) *
+      EARN_WITHDRAW_CENT_RAW;
+    return roundedCentsRaw > BigInt(0) && typedRaw === roundedCentsRaw;
   }
   const flooredCentsRaw =
     (sourceRaw / EARN_WITHDRAW_CENT_RAW) * EARN_WITHDRAW_CENT_RAW;

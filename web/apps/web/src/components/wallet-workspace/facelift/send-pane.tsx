@@ -1,5 +1,12 @@
 "use client";
 
+import {
+  computeMaxSpendableAmount,
+  formatFlooredCents,
+  formatFlooredDecimals,
+  isNativeSolAsset,
+  SOL_SEND_MAX_RESERVE_SOL,
+} from "@loyal-labs/shared";
 import { CircleX, Wallet } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
@@ -183,27 +190,23 @@ export function SendPane({
     if (numericInput > 0 && token.price > 0) {
       setAmountInput(
         isUsdInput
-          ? String(Number(tokenAmount.toFixed(6)))
-          : String(Number(usdAmount.toFixed(2)))
+          ? formatFlooredDecimals(tokenAmount, 6, { trimTrailingZeros: true })
+          : formatFlooredCents(usdAmount)
       );
     }
     setIsUsdInput(!isUsdInput);
   };
 
   const handleMax = () => {
-    let value = token.balance;
-    if (token.symbol.toUpperCase() === "SOL") {
-      value = Math.max(0, value - SOL_FEE_RESERVE);
-    }
-    if (value <= 0) {
-      setAmountInput("");
-      return;
-    }
-    setAmountInput(
-      isUsdInput
-        ? String(Number((value * token.price).toFixed(2)))
-        : String(Number(value.toFixed(9)))
-    );
+    const { inputValue } = computeMaxSpendableAmount({
+      balance: token.balance,
+      decimals: 6,
+      inUsd: isUsdInput,
+      isNativeSol: isNativeSolAsset(token),
+      solReserveSol: SOL_SEND_MAX_RESERVE_SOL,
+      usdPrice: token.price,
+    });
+    setAmountInput(inputValue);
   };
 
   const handleConfirm = async () => {

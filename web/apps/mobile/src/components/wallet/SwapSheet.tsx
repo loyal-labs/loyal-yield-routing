@@ -73,16 +73,20 @@ import {
   SheetBackdrop,
   solscanExplorerUrl,
   stripAmountInput,
-  truncateAmountTo6Decimals,
   useCaretBlink,
   useSheetSettledRefocus,
 } from "@/components/sheets/sheetFacts";
 
+import {
+  computeMaxSpendableAmount,
+  computeSolSwapMaxReserveSol,
+  formatFlooredCents,
+  formatFlooredDecimals,
+  isNativeSolAsset,
+} from "@loyal-labs/shared";
 import SwapCurrencyIcon from "../../../assets/images/icons/swap_currency_28.svg";
 import SendErrorDog from "../../../assets/images/wallet/send_error_dog.svg";
 import SendSuccessDog from "../../../assets/images/wallet/send_success_dog.svg";
-
-const DEFAULT_SOL_MAX_FEE_RESERVE_LAMPORTS = 50_000;
 
 type SwapStep = "form" | "confirm" | "result";
 
@@ -549,36 +553,44 @@ export function SwapSheet({
     if (currencyMode === "TOKEN") {
       const usd = amountNum * fromPrice;
       setCurrencyMode("USD");
-      setAmountStr(usd > 0 ? usd.toFixed(2) : "");
+      setAmountStr(usd > 0 ? formatFlooredCents(usd) : "");
     } else {
       setCurrencyMode("TOKEN");
-      setAmountStr(amountNum > 0 ? String(Number(amountNum.toFixed(6))) : "");
+      setAmountStr(
+        amountNum > 0
+          ? formatFlooredDecimals(amountNum, 6, { trimTrailingZeros: true })
+          : ""
+      );
     }
   }, [currencyMode, amountNum, fromPrice]);
 
   const handleMax = useCallback(() => {
     if (!fromHolding) return;
-    let val = fromBalance;
-    const feeReserveSol =
-      feeEstimateState.status === "success"
-        ? feeEstimateState.estimate.totalLamports / 1_000_000_000
-        : DEFAULT_SOL_MAX_FEE_RESERVE_LAMPORTS / 1_000_000_000;
-    if (
-      fromHolding.symbol.toUpperCase() === "SOL" &&
-      fromBalance - val < feeReserveSol
-    ) {
-      val = Math.max(0, fromBalance - feeReserveSol);
-    }
-    const truncated = truncateAmountTo6Decimals(val);
-    if (truncated <= 0) {
-      setAmountStr("");
-    } else if (currencyMode === "USD" && fromPrice && fromPrice > 0) {
-      setAmountStr((truncated * fromPrice).toFixed(2));
-    } else {
-      setAmountStr(String(truncated));
-    }
+    const solReserveSol = computeSolSwapMaxReserveSol({
+      destinationAtaExists: (toHolding?.balance ?? 0) > 0,
+      estimatedTotalLamports:
+        feeEstimateState.status === "success"
+          ? feeEstimateState.estimate.totalLamports
+          : null,
+    });
+    const { inputValue } = computeMaxSpendableAmount({
+      balance: fromBalance,
+      decimals: Math.min(fromHolding.decimals ?? 6, 6),
+      inUsd: currencyMode === "USD",
+      isNativeSol: isNativeSolAsset(fromHolding),
+      solReserveSol,
+      usdPrice: fromPrice,
+    });
+    setAmountStr(inputValue);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-  }, [fromHolding, fromBalance, feeEstimateState, currencyMode, fromPrice]);
+  }, [
+    fromHolding,
+    toHolding,
+    fromBalance,
+    feeEstimateState,
+    currencyMode,
+    fromPrice,
+  ]);
 
   const handleSwap = useCallback(async () => {
     if (!isFormValid || isSwapping || !walletAddress || !quote || !fromHolding)

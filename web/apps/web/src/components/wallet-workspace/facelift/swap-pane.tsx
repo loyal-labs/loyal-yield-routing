@@ -1,5 +1,12 @@
 "use client";
 
+import {
+  computeMaxSpendableAmount,
+  computeSolSwapMaxReserveSol,
+  formatFlooredCents,
+  formatFlooredDecimals,
+  isNativeSolAsset,
+} from "@loyal-labs/shared";
 import { Search } from "lucide-react";
 import {
   useCallback,
@@ -24,7 +31,6 @@ import {
   ActionSuccessBody,
   formatTokenAmount,
   formatUsdAmount,
-  SOL_FEE_RESERVE,
 } from "@/components/wallet-workspace/facelift/action-screens";
 import {
   ScrambleText,
@@ -230,27 +236,25 @@ export function SwapPane({
     if (numericInput > 0 && fromToken.price > 0) {
       setAmountInput(
         isUsdInput
-          ? String(Number(tokenAmount.toFixed(6)))
-          : String(Number(fromUsd.toFixed(2)))
+          ? formatFlooredDecimals(tokenAmount, 6, { trimTrailingZeros: true })
+          : formatFlooredCents(fromUsd)
       );
     }
     setIsUsdInput(!isUsdInput);
   };
 
   const handleMax = () => {
-    let value = fromToken.balance;
-    if (fromToken.symbol.toUpperCase() === "SOL") {
-      value = Math.max(0, value - SOL_FEE_RESERVE);
-    }
-    if (value <= 0) {
-      setAmountInput("");
-      return;
-    }
-    setAmountInput(
-      isUsdInput
-        ? String(Number((value * fromToken.price).toFixed(2)))
-        : String(Number(value.toFixed(6)))
-    );
+    const { inputValue } = computeMaxSpendableAmount({
+      balance: fromToken.balance,
+      decimals: 6,
+      inUsd: isUsdInput,
+      isNativeSol: isNativeSolAsset(fromToken),
+      solReserveSol: computeSolSwapMaxReserveSol({
+        destinationAtaExists: toToken.balance > 0,
+      }),
+      usdPrice: fromToken.price,
+    });
+    setAmountInput(inputValue);
   };
 
   const handleFlip = () => {

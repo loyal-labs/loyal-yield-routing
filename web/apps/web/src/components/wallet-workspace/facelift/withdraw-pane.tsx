@@ -267,6 +267,10 @@ export function WithdrawPane({
     }
   };
   const selectSource = (key: string) => {
+    if (key !== selectedOption?.key) {
+      setAmount("");
+      setMaxSourceKey(null);
+    }
     setSelectedKey(key);
     setIsSheetOpen(false);
   };

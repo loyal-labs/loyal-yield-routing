@@ -1,6 +1,11 @@
 "use client";
 
 import {
+  computeSolSwapMaxReserveSol,
+  formatFlooredDecimals,
+  isNativeSolAsset,
+} from "@loyal-labs/shared";
+import {
   ArrowDownUp,
   ArrowLeft,
   ChevronRight,
@@ -1284,15 +1289,21 @@ export function SwapContent({
     (pct: number) => {
       let val =
         pct === 100 ? fromToken.balance : fromToken.balance * (pct / 100);
+      const solReserve = computeSolSwapMaxReserveSol({
+        destinationAtaExists: toToken.balance > 0,
+      });
       if (
-        fromToken.symbol.toUpperCase() === "SOL" &&
-        fromToken.balance - val < SOL_FEE_RESERVE
+        isNativeSolAsset(fromToken) &&
+        fromToken.balance - val < solReserve
       ) {
-        val = Math.max(0, fromToken.balance - SOL_FEE_RESERVE);
+        val = Math.max(0, fromToken.balance - solReserve);
       }
-      setFromAmount(val > 0 ? String(Number(val.toFixed(6))) : "");
+      const floored = formatFlooredDecimals(val, 6, {
+        trimTrailingZeros: true,
+      });
+      setFromAmount(Number(floored) > 0 ? floored : "");
     },
-    [fromToken.balance, fromToken.symbol]
+    [fromToken, toToken.balance]
   );
 
   const renderPhaseContent = (p: SwapPhase) => {

@@ -219,6 +219,7 @@ async function signSendAndConfirmWithdraw(args: {
 async function prepareWithdraw(
   args: {
     amountRaw: string;
+    isSourceMax?: boolean;
     mode: EarnWithdrawMode;
     signer: Signer;
     sourceId: string;
@@ -231,7 +232,8 @@ async function prepareWithdraw(
       WITHDRAW_NETWORK_MESSAGE,
       () =>
         prepareEarnWithdraw({
-          amountRaw: args.mode === "full" ? "max" : args.amountRaw,
+          amountRaw:
+            args.isSourceMax || args.mode === "full" ? "max" : args.amountRaw,
           flowId: flow.flowId,
           sourceId: args.sourceId,
           walletAddress: args.signer.publicKey.toBase58(),
@@ -274,12 +276,14 @@ async function prepareWithdraw(
 // as web). Go prepares the operation; the wallet signs and pays. A full exit
 // may span multiple Kamino reserves (one signed step each).
 //
-// `mode` "full" sends "max" so the backend uses the exact on-chain source
-// amount (the passed `amountUsd` is only authoritative for "partial").
+// `isSourceMax` (or `mode: "full"`) sends "max" so the backend uses the exact
+// on-chain source amount; `mode: "full"` additionally runs post-withdrawal
+// full-exit cleanup when no other Earn source remains.
 export async function executeEarnWithdraw(args: {
   signer: Signer;
   amountUsd: number;
   flowId?: string;
+  isSourceMax?: boolean;
   mode: EarnWithdrawMode;
   sourceId: string;
 }): Promise<EarnWithdrawResult> {
@@ -303,6 +307,7 @@ async function runEarnWithdraw(
   args: {
     signer: Signer;
     amountUsd: number;
+    isSourceMax?: boolean;
     mode: EarnWithdrawMode;
     sourceId: string;
   },
@@ -321,6 +326,7 @@ async function runEarnWithdraw(
   const prepared = await prepareWithdraw(
     {
       amountRaw,
+      isSourceMax: args.isSourceMax,
       mode: args.mode,
       signer: args.signer,
       sourceId: args.sourceId,
