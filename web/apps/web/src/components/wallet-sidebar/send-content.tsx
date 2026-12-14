@@ -1,6 +1,11 @@
 "use client";
 
 import {
+  formatFlooredDecimals,
+  isNativeSolAsset,
+  SOL_SEND_MAX_RESERVE_SOL,
+} from "@loyal-labs/shared";
+import {
   ArrowDownUp,
   ArrowLeft,
   ChevronRight,
@@ -12,7 +17,6 @@ import {
 import Image from "next/image";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { SOL_FEE_RESERVE } from "@/components/wallet-workspace/facelift/action-screens";
 import { usePublicEnv } from "@/contexts/public-env-context";
 import { useSend } from "@/hooks/use-send";
 import { openTrackedLink, trackWalletSendPressed } from "@/lib/core/analytics";
@@ -939,17 +943,20 @@ export function SendContent({
   const handlePercentage = useCallback(
     (pct: number) => {
       let val = pct === 100 ? token.balance : token.balance * (pct / 100);
-      if (token.symbol.toUpperCase() === "SOL") {
+      if (isNativeSolAsset(token)) {
         const reserve = vaultContext
           ? VAULT_RENT_EXEMPT_CUSHION_SOL
-          : SOL_FEE_RESERVE;
+          : SOL_SEND_MAX_RESERVE_SOL;
         if (token.balance - val < reserve) {
           val = Math.max(0, token.balance - reserve);
         }
       }
-      setAmount(val > 0 ? String(Number(val.toFixed(6))) : "");
+      const floored = formatFlooredDecimals(val, 6, {
+        trimTrailingZeros: true,
+      });
+      setAmount(Number(floored) > 0 ? floored : "");
     },
-    [token.balance, token.symbol, vaultContext]
+    [token, vaultContext]
   );
 
   const handleConfirm = useCallback(async () => {

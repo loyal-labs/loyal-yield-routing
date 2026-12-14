@@ -165,7 +165,7 @@ export function DepositPane({
   const mainUsdcSourceUsd = useEarnUsdcSourceUsd(
     actions.mainUsdcAmount,
     data.positions,
-    (position) => position.publicValueUsd ?? position.publicBalance ?? 0
+    (position) => position.publicBalance ?? 0
   );
   const sourceOptions = useMemo<DepositSourceOption[]>(() => {
     const cluster = resolveLoyalClusterForSolanaEnv(
@@ -176,8 +176,7 @@ export function DepositPane({
       const position = data.positions.find(
         (candidate) => candidate.asset.mint === mint
       );
-      const portfolioUsd =
-        position?.publicValueUsd ?? position?.publicBalance ?? 0;
+      const tokenBalance = position?.publicBalance ?? 0;
       return {
         key: mint,
         mint,
@@ -185,7 +184,7 @@ export function DepositPane({
         usd:
           asset.stablecoin === Stablecoin.USDC
             ? mainUsdcSourceUsd
-            : portfolioUsd,
+            : tokenBalance,
       };
     });
   }, [data.positions, mainUsdcSourceUsd, publicEnv.solanaEnv]);
@@ -246,6 +245,9 @@ export function DepositPane({
     }
   };
   const selectSource = (key: string) => {
+    if (key !== selectedSource.key) {
+      setAmount("");
+    }
     setSelectedSourceKey(key);
     setIsSourceSheetOpen(false);
   };

@@ -8,7 +8,7 @@ import {
   BottomSheetTextInput,
   BottomSheetView,
 } from "@gorhom/bottom-sheet";
-import { earnMaxEntryFeeNote } from "@loyal-labs/shared";
+import { earnMaxEntryFeeNote, formatFlooredCents } from "@loyal-labs/shared";
 import * as Haptics from "expo-haptics";
 import { Check, ChevronDown, X } from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -226,7 +226,7 @@ export function DepositSheet({
 
   const handleMax = useCallback(() => {
     void Haptics.selectionAsync();
-    setAmount((Math.floor(available * 100) / 100).toFixed(2));
+    setAmount(formatFlooredCents(available));
   }, [available]);
 
   const openSourceList = useCallback(() => {

@@ -1,5 +1,6 @@
 import { BottomSheetBackdrop } from "@gorhom/bottom-sheet";
 import { PublicKey } from "@solana/web3.js";
+import { floorToDecimals } from "@loyal-labs/shared";
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { Dimensions, StyleSheet } from "react-native";
@@ -174,7 +175,7 @@ export function fitUsdAmountFontSize(displayValue: string): number {
 }
 
 export function truncateAmountTo6Decimals(value: number): number {
-  return Math.floor(value * 1e6) / 1e6;
+  return floorToDecimals(value, 6);
 }
 
 export const amountFieldStyles = StyleSheet.create({

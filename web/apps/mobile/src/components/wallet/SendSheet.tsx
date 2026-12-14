@@ -52,7 +52,6 @@ import {
   SheetBackdrop,
   solscanExplorerUrl,
   stripAmountInput,
-  truncateAmountTo6Decimals,
   useCaretBlink,
   useSheetSettledRefocus,
 } from "@/components/sheets/sheetFacts";
@@ -60,9 +59,14 @@ import { useWalletTransactions } from "@/hooks/wallet/useWalletTransactions";
 import { track } from "@/lib/analytics/analytics";
 import { SEND_EVENTS } from "@/lib/analytics/send-events";
 import {
+  computeMaxSpendableAmount,
+  formatFlooredCents,
+  formatFlooredDecimals,
+  SOL_SEND_MAX_RESERVE_SOL,
+} from "@loyal-labs/shared";
+import {
   MAX_RECENT_RECIPIENTS,
   NATIVE_SOL_MINT,
-  SOLANA_FEE_SOL,
 } from "@/lib/solana/constants";
 import type { TokenDetailsByMint } from "@/hooks/wallet/useTokenDetails";
 import { resolveTokenIcon } from "@/lib/solana/token-holdings/resolve-token-info";
@@ -215,7 +219,7 @@ function toRawAmount(amount: number, decimals: number): bigint {
   return BigInt(scaled);
 }
 
-const SEND_FEE_RESERVE_SOL = SOLANA_FEE_SOL;
+const SEND_FEE_RESERVE_SOL = SOL_SEND_MAX_RESERVE_SOL;
 
 function buildSendAssets(
   tokenHoldings: TokenHolding[],
@@ -494,11 +498,15 @@ export function SendSheet({
     if (currencyMode === "TOKEN") {
       const usd = amountNum * tokenPriceUsd;
       setCurrencyMode("USD");
-      setAmountStr(usd > 0 ? usd.toFixed(2) : "");
+      setAmountStr(usd > 0 ? formatFlooredCents(usd) : "");
     } else {
       const tokenAmount = amountNum / tokenPriceUsd;
       setCurrencyMode("TOKEN");
-      setAmountStr(tokenAmount > 0 ? String(Number(tokenAmount.toFixed(6))) : "");
+      setAmountStr(
+        tokenAmount > 0
+          ? formatFlooredDecimals(tokenAmount, 6, { trimTrailingZeros: true })
+          : "",
+      );
     }
   }, [currencyMode, amountNum, tokenPriceUsd]);
 
@@ -549,21 +557,39 @@ export function SendSheet({
     (pct: number) => {
       if (!selectedAsset) return;
 
-      const maxAmount = maxSpendableInToken;
-      const raw = pct === 100 ? maxAmount : maxAmount * (pct / 100);
-      const truncatedTokens = truncateAmountTo6Decimals(raw);
-
-      if (currencyMode === "TOKEN") {
-        setAmountStr(truncatedTokens > 0 ? String(truncatedTokens) : "");
-      } else if (tokenPriceUsd) {
-        const usd = truncatedTokens * tokenPriceUsd;
-        setAmountStr(
-          usd > 0 ? (Math.floor(usd * 100) / 100).toFixed(2) : "",
-        );
+      const isNativeSol = selectedAsset.mint === NATIVE_SOL_MINT;
+      const decimals = Math.min(selectedAsset.decimals, 6);
+      if (pct === 100) {
+        const { inputValue } = computeMaxSpendableAmount({
+          balance: balanceInToken,
+          decimals,
+          inUsd: currencyMode === "USD",
+          isNativeSol,
+          solReserveSol: sendFeeReserveSol,
+          usdPrice: tokenPriceUsd,
+        });
+        setAmountStr(inputValue);
+      } else {
+        const raw = maxSpendableInToken * (pct / 100);
+        const { inputValue } = computeMaxSpendableAmount({
+          balance: raw,
+          decimals,
+          inUsd: currencyMode === "USD",
+          isNativeSol: false,
+          usdPrice: tokenPriceUsd,
+        });
+        setAmountStr(inputValue);
       }
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     },
-    [selectedAsset, maxSpendableInToken, currencyMode, tokenPriceUsd],
+    [
+      selectedAsset,
+      balanceInToken,
+      maxSpendableInToken,
+      sendFeeReserveSol,
+      currencyMode,
+      tokenPriceUsd,
+    ],
   );
 
   const focusActiveInput = useCallback(() => {

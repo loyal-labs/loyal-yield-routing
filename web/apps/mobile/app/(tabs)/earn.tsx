@@ -601,7 +601,8 @@ export default function EarnScreen() {
     async (
       amountUsd: number,
       source: EarnWithdrawSourceInfo | null,
-      mode: "full" | "partial"
+      mode: "full" | "partial",
+      options?: { isSourceMax: boolean }
     ) => {
       const metric = startMobileLoadingMetric("earn.withdrawal");
       try {
@@ -617,6 +618,7 @@ export default function EarnScreen() {
           signer,
           amountUsd,
           flowId: metric.flowId,
+          isSourceMax: options?.isSourceMax,
           mode,
           sourceId: picked.id,
         });
@@ -1015,6 +1017,7 @@ export default function EarnScreen() {
         onWithdraw={handleWithdrawConfirmed}
         availableUsdc={depositedUsd}
         sources={withdrawSources}
+        sourcesLoading={earnPositionLoading}
       />
 
       <PositionsSheet

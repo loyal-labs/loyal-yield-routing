@@ -173,13 +173,13 @@ export default function EarnMaxScreen() {
           setSheet((current) => (current === "withdraw" ? null : current))
         }
         availableUsdc={balance}
-        onWithdraw={async (amount, _source, mode) => {
+        onWithdraw={async (amount, _source, mode, options) => {
           if (!controls.canWithdraw)
             throw new Error("Claim your pending withdrawal first.");
           await run({
             action: "request_withdrawal",
             amountRaw:
-              mode === "full"
+              mode === "full" || options?.isSourceMax
                 ? "max"
                 : BigInt(Math.round(amount * 100)) * 10000n,
           });

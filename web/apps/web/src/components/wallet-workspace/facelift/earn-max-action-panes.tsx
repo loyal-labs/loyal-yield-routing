@@ -6,6 +6,7 @@ import {
   formatEarnMaxApyLabel,
 } from "@loyal-labs/shared";
 import { floorToCents } from "@/components/wallet-workspace/facelift/floor-to-cents";
+import { resolveEarnMaxWithdrawState } from "@/components/wallet-workspace/facelift/earn-max-withdraw-state";
 import { EarnDualIcon } from "@/components/wallet-workspace/facelift/earn-activity-card";
 import {
   Infinity as InfinityIcon,
@@ -444,12 +445,9 @@ export function EarnMaxWithdrawPane({
   const { isBalanceHidden } = useBalanceVisibility();
   const walletData = useWalletDesktopData({});
   const [amount, setAmount] = useState("");
+  const [isMaxSelected, setIsMaxSelected] = useState(false);
 
   const balanceUsd = view.balanceUsd;
-  // Round to the nearest cent: Voltr's dead-weight shares leave a $1 deposit
-  // worth $0.9998, which floors to a misleading 0.99. A full fill still sends
-  // "max" (all LP), so nothing is left behind or overdrawn.
-  const maxFillUsd = Math.round(balanceUsd * 100) / 100;
   const sourceBalance = splitUsdBalance(balanceUsd);
   const destinationBalance = splitUsdBalance(
     earnData.actions.mainUsdcAmount ?? 0
@@ -459,28 +457,31 @@ export function EarnMaxWithdrawPane({
     ? `${walletAddress.slice(0, 4)}…${walletAddress.slice(-4)}`
     : "Main";
 
-  const amountUsd = Number.parseFloat(amount.replace(/,/g, "")) || 0;
-  const amountLabel = amountUsd.toLocaleString("en-US", {
-    maximumFractionDigits: 2,
-  });
   // One unwind at a time — the strategy queues a single withdrawal request.
   const hasPendingWithdrawal = earnMaxWithdrawalPending(view.withdrawal);
-  const isInsufficient = amountUsd > Math.max(balanceUsd, maxFillUsd);
-  const isValidAmount =
-    amountUsd > 0 && !isInsufficient && !hasPendingWithdrawal;
+  const {
+    amountInputValue,
+    amountLabel,
+    isInsufficient,
+    isValidAmount,
+    useMax,
+  } = resolveEarnMaxWithdrawState({
+    amount,
+    balanceUsd,
+    hasPendingWithdrawal,
+    isMaxSelected,
+  });
 
   const handleAmountChange = (rawValue: string) => {
-    const sanitized = sanitizeBucksAmountInput(rawValue, amount);
+    const sanitized = sanitizeBucksAmountInput(rawValue, amountInputValue);
     if (sanitized !== null) {
       setAmount(sanitized);
+      setIsMaxSelected(false);
     }
   };
   const handleSubmit = async () => {
     if (!isValidAmount || view.isBusy) return;
-    // A cent-floored full fill means "everything" — send max so dust and
-    // accrued yield unwind too.
-    const useMax = amountUsd >= maxFillUsd && maxFillUsd > 0;
-    const raw = parseUsdcRaw(amount);
+    const raw = parseUsdcRaw(amountInputValue);
     if (!useMax && (!raw || raw <= BigInt(0))) {
       return;
     }
@@ -496,7 +497,7 @@ export function EarnMaxWithdrawPane({
       <div className="flex min-h-0 w-full flex-1 flex-col">
         <div className="flex w-full flex-1 flex-col">
           <AmountField
-            amount={amount}
+            amount={amountInputValue}
             isValidAmount={isValidAmount}
             onChange={handleAmountChange}
             onSubmit={() => void handleSubmit()}
@@ -533,8 +534,8 @@ export function EarnMaxWithdrawPane({
               <button
                 className="t-hover min-w-16 rounded-full bg-accent px-4 py-2.5 text-center font-medium text-[13px] text-foreground leading-4 hover:bg-accent-active"
                 onClick={() => {
-                  if (maxFillUsd > 0) {
-                    handleAmountChange(maxFillUsd.toFixed(2));
+                  if (balanceUsd > 0) {
+                    setIsMaxSelected(true);
                   }
                 }}
                 type="button"

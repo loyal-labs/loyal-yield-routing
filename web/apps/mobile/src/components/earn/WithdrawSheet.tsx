@@ -30,7 +30,6 @@ import Animated, {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   amountFieldStyles,
-  amountToUsd,
   fitUsdAmountFontSize,
   focusInputAfterSheetSettles,
   formatAmountDisplay,
@@ -48,6 +47,10 @@ import { resolveEarnPositionDisplay } from "@/lib/solana/earn/earn-position-disp
 import { resolveTokenIcon } from "@/lib/solana/token-holdings/resolve-token-info";
 
 import { VenueBadge } from "./venueBadge";
+import {
+  resolveMobileWithdrawState,
+  sourceBalanceUsd,
+} from "./withdraw-sheet-state";
 import { acquireWithdrawSubmitLock } from "./withdraw-submit-lock";
 
 const usdcLogo = require("../../../assets/images/earn/usdc.png");
@@ -93,29 +96,14 @@ const COLOR_BLACK = "#000";
 const COLOR_ERROR_BG = "rgba(249, 54, 60, 0.14)";
 const COLOR_ERROR_TEXT = "#F9363C";
 
-function sourceBalanceUsd(source: EarnWithdrawSourceInfo): number {
-  const raw = Number(source.amountRaw);
-  return Number.isFinite(raw) ? raw / 1_000_000 : 0;
-}
-
-// Floors to 2 decimals so MAX never rounds UP past the real balance (5.939
-// must show 5.93, not 5.94 — the latter reads as "insufficient balance"). The
-// toFixed(4) absorbs float noise (5.939 * 100 === 593.9000000000001) before the
-// floor.
-function floorTo2(value: number): number {
-  if (!Number.isFinite(value) || value <= 0) {
-    return 0;
-  }
-  return Math.floor(Number((value * 100).toFixed(4))) / 100;
-}
-
 type WithdrawSheetProps = {
   open: boolean;
   onClose: () => void;
   onWithdraw?: (
     amountUsd: number,
     source: EarnWithdrawSourceInfo | null,
-    mode: "full" | "partial"
+    mode: "full" | "partial",
+    options?: { isSourceMax: boolean }
   ) => void | Promise<void>;
   // The user's withdrawable Earn balance (token units ≈ dollars). Used as the
   // cap when no per-source breakdown is available.
@@ -123,6 +111,7 @@ type WithdrawSheetProps = {
   earnMax?: boolean;
   earnMaxWallet?: { address: string | null; balance: number };
   sources?: EarnWithdrawSourceInfo[];
+  sourcesLoading?: boolean;
 };
 
 export function WithdrawSheet({
@@ -133,6 +122,7 @@ export function WithdrawSheet({
   earnMax = false,
   earnMaxWallet,
   sources,
+  sourcesLoading = false,
 }: WithdrawSheetProps) {
   const sheetRef = useRef<BottomSheetModal>(null);
   const sourceSheetRef = useRef<BottomSheetModal>(null);
@@ -159,26 +149,27 @@ export function WithdrawSheet({
   const isDropdown = sourceList.length > 1;
   const selectedSource =
     sourceList.find((source) => source.id === selectedSourceId) ?? null;
-  const liveTotal = Number.isFinite(availableUsdc ?? NaN)
-    ? (availableUsdc as number)
-    : null;
-  const selectedBalanceUsd = selectedSource
-    ? sourceBalanceUsd(selectedSource)
-    : 0;
-  // The live on-chain total is authoritative; the per-source DB amounts lag the
-  // chain and can read 0 right after a move. Keep the picked source's amount for
-  // a genuine multi-source split (you withdraw one at a time) — but only when
-  // those amounts reconcile with the live total. Otherwise the split is stale,
-  // so cap at the live total like a single source, instead of letting a real
-  // balance show 0 available.
-  const sourcesReconcileWithLiveTotal =
-    liveTotal != null &&
-    sourceList.reduce((sum, source) => sum + sourceBalanceUsd(source), 0) >=
-      liveTotal - 0.01;
-  const available =
-    sourceList.length > 1 && selectedSource && sourcesReconcileWithLiveTotal
-      ? selectedBalanceUsd
-      : liveTotal ?? selectedBalanceUsd;
+
+  const {
+    amountInput,
+    amountToWithdraw,
+    available,
+    ctaLabel,
+    disabled,
+    hasError,
+    isSourceMax,
+    mode,
+  } = resolveMobileWithdrawState({
+    amount,
+    availableUsdc,
+    earnMax,
+    maxSelected,
+    selectedSource,
+    sources: sourceList,
+    sourcesLoading,
+  });
+
+  const displayValue = formatAmountDisplay(amountInput);
 
   useEffect(() => {
     presentSheetWhenOpen(sheetRef.current, open);
@@ -207,10 +198,16 @@ export function WithdrawSheet({
     focusInputAfterSheetSettles(() => inputRef.current?.focus(), index);
   }, []);
 
-  const handleAmountChange = useCallback((text: string) => {
-    setMaxSelected(false);
-    setAmount(sanitizeAmount(text));
-  }, []);
+  const handleAmountChange = useCallback(
+    (text: string) => {
+      if (maxSelected && text === displayValue) {
+        return;
+      }
+      setMaxSelected(false);
+      setAmount(sanitizeAmount(text));
+    },
+    [displayValue, maxSelected]
+  );
 
   const handleClose = useCallback(() => {
     Keyboard.dismiss();
@@ -219,7 +216,9 @@ export function WithdrawSheet({
 
   const handleMax = useCallback(() => {
     void Haptics.selectionAsync();
-    setAmount(floorTo2(available).toFixed(2));
+    if (available <= 0) {
+      return;
+    }
     setMaxSelected(true);
   }, [available]);
 
@@ -240,16 +239,6 @@ export function WithdrawSheet({
     sourceSheetRef.current?.dismiss();
   }, []);
 
-  const enteredUsd = amountToUsd(amount);
-  // With MAX, judge emptiness by the real balance, not the floored display —
-  // a sub-cent source shows "0.00" but must stay withdrawable (it's exactly
-  // the dust that keeps a position open at $0.00 and blocks the rent refund).
-  const isEmpty = maxSelected ? available <= 0 : enteredUsd <= 0;
-  const insufficientFunds = !isEmpty && enteredUsd > available;
-  const hasError = insufficientFunds;
-  const disabled = isEmpty || hasError;
-  const ctaLabel = insufficientFunds ? "Insufficient balance" : "Withdraw";
-
   const handleWithdraw = useCallback(async () => {
     if (disabled) {
       return;
@@ -264,19 +253,9 @@ export function WithdrawSheet({
     setSubmitError(null);
     setSubmitting(true);
     try {
-      // MAX (or typing the visible floored max — the input only takes cents)
-      // means "empty this source": submit the exact balance and an explicit
-      // "full" mode. Reconstructing the intent later from float comparisons
-      // across different reads degraded MAX to a partial withdraw that
-      // stranded dust and kept the position open at $0.00 (no close, no SOL
-      // rent refund). Mirrors the web `deriveEarnWithdrawMode`.
-      const isMax = maxSelected || enteredUsd >= floorTo2(available);
-      const amountToWithdraw = isMax ? available : enteredUsd;
-      await onWithdraw?.(
-        amountToWithdraw,
-        selectedSource,
-        isMax ? "full" : "partial"
-      );
+      await onWithdraw?.(amountToWithdraw, selectedSource, mode, {
+        isSourceMax,
+      });
       sheetRef.current?.dismiss();
     } catch (error) {
       setSubmitError(
@@ -290,9 +269,9 @@ export function WithdrawSheet({
     }
   }, [
     disabled,
-    enteredUsd,
-    maxSelected,
-    available,
+    amountToWithdraw,
+    isSourceMax,
+    mode,
     onWithdraw,
     selectedSource,
   ]);
@@ -308,8 +287,6 @@ export function WithdrawSheet({
     ),
     []
   );
-
-  const displayValue = formatAmountDisplay(amount);
 
   const amountFontSize = useMemo(
     () => fitUsdAmountFontSize(displayValue),

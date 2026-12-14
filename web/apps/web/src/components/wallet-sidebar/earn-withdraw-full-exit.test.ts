@@ -215,6 +215,40 @@ describe("Earn withdraw MAX amounts", () => {
       })
     ).toBe(false);
   });
+
+  test("accepts typing the rounded 2-decimal displayed balance without false insufficient-balance blocks", () => {
+    const roundedUp = reserveSource("onre", 51.028);
+    const almostDollar = reserveSource("voltr-like", 0.999_999);
+
+    expect(
+      isEarnWithdrawTypedSourceMax({
+        amountLabel: "51.03",
+        source: roundedUp,
+        tokenDecimals: 6,
+      })
+    ).toBe(true);
+    expect(
+      isEarnWithdrawTypedSourceMax({
+        amountLabel: "51.029",
+        source: roundedUp,
+        tokenDecimals: 6,
+      })
+    ).toBe(false);
+    expect(
+      isEarnWithdrawTypedSourceMax({
+        amountLabel: "51.04",
+        source: roundedUp,
+        tokenDecimals: 6,
+      })
+    ).toBe(false);
+    expect(
+      isEarnWithdrawTypedSourceMax({
+        amountLabel: "1.00",
+        source: almostDollar,
+        tokenDecimals: 6,
+      })
+    ).toBe(true);
+  });
 });
 
 describe("Earn full-exit sources", () => {
