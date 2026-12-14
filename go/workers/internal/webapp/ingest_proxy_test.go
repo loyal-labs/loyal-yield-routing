@@ -17,6 +17,9 @@ func TestIngestProxyRoutesPostHogAPIAndAssetsAndSanitizesCredentials(t *testing.
 		rawQuery        string
 		authorization   string
 		cookie          string
+		cfConnectingIP  string
+		xForwardedFor   string
+		xRealIP         string
 		contentEncoding string
 		body            []byte
 	}
@@ -33,6 +36,9 @@ func TestIngestProxyRoutesPostHogAPIAndAssetsAndSanitizesCredentials(t *testing.
 			rawQuery:        r.URL.RawQuery,
 			authorization:   r.Header.Get("Authorization"),
 			cookie:          r.Header.Get("Cookie"),
+			cfConnectingIP:  r.Header.Get("CF-Connecting-IP"),
+			xForwardedFor:   r.Header.Get("X-Forwarded-For"),
+			xRealIP:         r.Header.Get("X-Real-IP"),
 			contentEncoding: r.Header.Get("Content-Encoding"),
 			body:            body,
 		})
@@ -45,11 +51,14 @@ func TestIngestProxyRoutesPostHogAPIAndAssetsAndSanitizesCredentials(t *testing.
 	var assetCalls []captured
 	assetServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assetCalls = append(assetCalls, captured{
-			host:          r.Host,
-			path:          r.URL.Path,
-			rawQuery:      r.URL.RawQuery,
-			authorization: r.Header.Get("Authorization"),
-			cookie:        r.Header.Get("Cookie"),
+			host:           r.Host,
+			path:           r.URL.Path,
+			rawQuery:       r.URL.RawQuery,
+			authorization:  r.Header.Get("Authorization"),
+			cookie:         r.Header.Get("Cookie"),
+			cfConnectingIP: r.Header.Get("CF-Connecting-IP"),
+			xForwardedFor:  r.Header.Get("X-Forwarded-For"),
+			xRealIP:        r.Header.Get("X-Real-IP"),
 		})
 		w.Header().Set("Cache-Control", "public, max-age=3600")
 		w.Header().Set("Content-Type", "application/javascript")
@@ -81,6 +90,7 @@ func TestIngestProxyRoutesPostHogAPIAndAssetsAndSanitizesCredentials(t *testing.
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Cookie", "loyal_session=secret")
 	req.Header.Set("Authorization", "Bearer eyJhbGciOiJIUzI1NiJ9.secret")
+	req.Header.Set("CF-Connecting-IP", "203.0.113.42")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
@@ -103,20 +113,34 @@ func TestIngestProxyRoutesPostHogAPIAndAssetsAndSanitizesCredentials(t *testing.
 	if got.cookie != "" || got.authorization != "" {
 		t.Fatalf("sensitive headers leaked: cookie=%q auth=%q", got.cookie, got.authorization)
 	}
+	if got.cfConnectingIP != "" {
+		t.Fatalf("CF-Connecting-IP leaked upstream: %q", got.cfConnectingIP)
+	}
+	if got.xForwardedFor != "203.0.113.42" || got.xRealIP != "203.0.113.42" {
+		t.Fatalf("client IP fallback missing: xff=%q xri=%q", got.xForwardedFor, got.xRealIP)
+	}
 
-	// 2. PostHog Bearer phc_ key IS forwarded on capture/flags requests.
+	// 2. PostHog Bearer phc_ key IS forwarded on capture/flags requests,
+	//    and existing X-Forwarded-For is preserved when CF-Connecting-IP is stripped.
 	req = httptest.NewRequest(http.MethodPost, "https://app.askloyal.com/ingest/flags/?v=2", bytes.NewBufferString(`{}`))
 	req.Header.Set("Authorization", "Bearer phc_test_key")
+	req.Header.Set("CF-Connecting-IP", "203.0.113.42")
+	req.Header.Set("X-Forwarded-For", "198.51.100.7")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || len(apiCalls) != 2 || apiCalls[1].authorization != "Bearer phc_test_key" {
 		t.Fatalf("PostHog Bearer phc_ header not forwarded: code=%d calls=%+v", rec.Code, apiCalls)
 	}
+	if apiCalls[1].cfConnectingIP != "" || apiCalls[1].xForwardedFor != "198.51.100.7" || apiCalls[1].xRealIP != "203.0.113.42" {
+		t.Fatalf("unexpected forwarded IP headers: %+v", apiCalls[1])
+	}
 
-	// 3. /ingest/static/* and /ingest/array/* route to assetOrigin and keep Cache-Control.
+	// 3. /ingest/static/* and /ingest/array/* route to assetOrigin, keep Cache-Control,
+	//    and strip CF-Connecting-IP (which causes Cloudflare 403 Error 1000).
 	for _, assetPath := range []string{"/ingest/static/recorder.js", "/ingest/array/phc_test/config.js"} {
 		req = httptest.NewRequest(http.MethodGet, "https://app.askloyal.com"+assetPath, nil)
 		req.Header.Set("Cookie", "loyal_session=secret")
+		req.Header.Set("CF-Connecting-IP", "203.0.113.42")
 		rec = httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
@@ -129,10 +153,10 @@ func TestIngestProxyRoutesPostHogAPIAndAssetsAndSanitizesCredentials(t *testing.
 	if len(assetCalls) != 2 {
 		t.Fatalf("assetCalls = %d, want 2", len(assetCalls))
 	}
-	if assetCalls[0].path != "/static/recorder.js" || assetCalls[0].host != assetURL.Host || assetCalls[0].cookie != "" {
+	if assetCalls[0].path != "/static/recorder.js" || assetCalls[0].host != assetURL.Host || assetCalls[0].cookie != "" || assetCalls[0].cfConnectingIP != "" || assetCalls[0].xForwardedFor != "203.0.113.42" {
 		t.Fatalf("unexpected static asset call: %+v", assetCalls[0])
 	}
-	if assetCalls[1].path != "/array/phc_test/config.js" || assetCalls[1].host != assetURL.Host {
+	if assetCalls[1].path != "/array/phc_test/config.js" || assetCalls[1].host != assetURL.Host || assetCalls[1].cfConnectingIP != "" {
 		t.Fatalf("unexpected array asset call: %+v", assetCalls[1])
 	}
 }

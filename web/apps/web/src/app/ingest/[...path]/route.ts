@@ -4,7 +4,6 @@ const DEFAULT_POSTHOG_ASSET_ORIGIN = "https://us-assets.i.posthog.com";
 const FORWARDED_REQUEST_HEADERS = [
   "accept",
   "accept-language",
-  "cf-connecting-ip",
   "content-encoding",
   "content-type",
   "forwarded",
@@ -82,6 +81,19 @@ function buildUpstreamHeaders(request: Request): Headers {
     const headerValue = request.headers.get(headerName);
     if (headerValue) {
       headers.set(headerName, headerValue);
+    }
+  }
+
+  // Never forward cf-connecting-ip upstream: us-assets.i.posthog.com is fronted
+  // by Cloudflare and rejects forwarded CF-Connecting-IP headers with HTTP 403
+  // (Error 1000). Preserve client IP via standard forwarding headers instead.
+  const cfConnectingIp = request.headers.get("cf-connecting-ip")?.trim();
+  if (cfConnectingIp) {
+    if (!headers.has("x-forwarded-for")) {
+      headers.set("x-forwarded-for", cfConnectingIp);
+    }
+    if (!headers.has("x-real-ip")) {
+      headers.set("x-real-ip", cfConnectingIp);
     }
   }
 
