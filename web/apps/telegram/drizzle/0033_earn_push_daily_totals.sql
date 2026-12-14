@@ -1,0 +1,1 @@
+ALTER TABLE "earn_yield_push_state" ADD COLUMN "daily_totals" jsonb DEFAULT '[]'::jsonb NOT NULL;

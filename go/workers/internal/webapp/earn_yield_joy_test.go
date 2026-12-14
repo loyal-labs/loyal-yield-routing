@@ -3,6 +3,7 @@ package webapp
 import (
 	"context"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -99,8 +100,10 @@ func TestWalletEarningsUnavailableWhenEarnMaxActivityErrors(t *testing.T) {
 
 var joyTestNow = time.Date(2026, 11, 9, 15, 41, 0, 0, time.UTC)
 
+// joyV2 is a current row whose visit 24 hours before joyTestNow read baseline.
 func joyV2(baseline float64, sent []string, recent ...time.Time) *joyState {
-	return &joyState{ruleVersion: 2, lastPushedEarnedUSD: baseline, sentCampaigns: sent, recentPushedAt: recent}
+	return &joyState{ruleVersion: 2, lastPushedEarnedUSD: baseline, sentCampaigns: sent, recentPushedAt: recent,
+		dailyTotals: []joySample{{At: joyTestNow.Add(-24 * time.Hour), USD: baseline}}}
 }
 
 func TestSelectJoyPushRule(t *testing.T) {
@@ -115,8 +118,8 @@ func TestSelectJoyPushRule(t *testing.T) {
 		amount         float64
 	}{
 		{"new wallet seeds", 10, 37.2, nil, joyDecisionSeed, "", 0},
-		{"0.99 above baseline", 10, 20.99, joyV2(20, one), joyDecisionNone, "", 0},
-		{"exactly 1.00 above", 10, 21, joyV2(20, one), joyDecisionPush, "yield-digest", 1},
+		{"0.99 today", 10, 20.99, joyV2(20, one), joyDecisionNone, "", 0},
+		{"exactly 1.00 today", 10, 21, joyV2(20, one), joyDecisionPush, "yield-digest", 1},
 		{"first dollar", 10, 1.2, joyV2(0.1, []string{}), joyDecisionPush, "yield-total-1", 1},
 		{"jump past two milestones", 10, 520, joyV2(90, one), joyDecisionPush, "yield-total-500", 500},
 		{"anniversary needs a dollar", 200, 0.8, joyV2(0, []string{}), joyDecisionNone, "", 0},
@@ -198,6 +201,63 @@ func TestSelectJoyPushRebaselinesOldRows(t *testing.T) {
 	}
 }
 
+var joyTestWeek = 68.4
+
+func TestSelectJoyPushTodayAndWeek(t *testing.T) {
+	now := joyTestNow
+	day := 24 * time.Hour
+	sent := []string{"yield-total-500"}
+	at := func(ago time.Duration, usd float64) joySample { return joySample{At: now.Add(-ago), USD: usd} }
+	state := func(samples ...joySample) *joyState {
+		return &joyState{ruleVersion: 2, sentCampaigns: sent, dailyTotals: samples}
+	}
+
+	// A push two days after the last one still reports one day, not two.
+	got := selectJoyPush(30, 887.52, now, state(at(2*day, 868.54), at(day, 877.70)))
+	if got.kind != joyDecisionPush || math.Abs(got.push.amountUSD-9.82) > 1e-9 || got.push.weekUSD != nil {
+		t.Fatalf("today only: %+v", got.push)
+	}
+	got = selectJoyPush(30, 887.52, now, state(at(7*day+40*time.Minute, 819.12), at(day-15*time.Minute, 877.70)))
+	if got.kind != joyDecisionPush || got.push.weekUSD == nil || math.Abs(*got.push.weekUSD-68.4) > 1e-9 {
+		t.Fatalf("week: %+v", got.push)
+	}
+	// No visit near 24 hours ago: nothing to say about today.
+	if got := selectJoyPush(30, 887.52, now, state(at(2*day, 868.54))); got.kind != joyDecisionNone {
+		t.Fatalf("missing yesterday: %+v", got)
+	}
+	// Under a dollar or a loss today: quiet, whatever the week did.
+	if got := selectJoyPush(30, 878.1, now, state(at(7*day, 800), at(day, 877.70))); got.kind != joyDecisionNone {
+		t.Fatalf("0.40 today: %+v", got)
+	}
+	if got := selectJoyPush(30, 870, now, state(at(day, 877.70))); got.kind != joyDecisionNone {
+		t.Fatalf("loss today: %+v", got)
+	}
+	// A week that is not up overall drops the week line.
+	got = selectJoyPush(30, 880, now, state(at(7*day, 900), at(day, 877.70)))
+	if got.kind != joyDecisionPush || got.push.weekUSD != nil {
+		t.Fatalf("down week: %+v", got.push)
+	}
+	// A wallet younger than a week earned all of it this week.
+	got = selectJoyPush(5, 12.5, now, &joyState{ruleVersion: 2, sentCampaigns: []string{"yield-total-1"}, dailyTotals: []joySample{at(day, 10)}})
+	if got.kind != joyDecisionPush || got.push.weekUSD == nil || *got.push.weekUSD != 12.5 {
+		t.Fatalf("young wallet: %+v", got.push)
+	}
+}
+
+func TestJoyNextSamples(t *testing.T) {
+	now := joyTestNow
+	day := 24 * time.Hour
+	samples := []joySample{{At: now.Add(-9 * day), USD: 1}, {At: now.Add(-7 * day), USD: 2}, {At: now.Add(-day), USD: 3}, {At: now.Add(-time.Hour), USD: 4}}
+	got := joyNextSamples(samples, 5.1234567, now)
+	want := []joySample{{At: now.Add(-7 * day), USD: 2}, {At: now.Add(-day), USD: 3}, {At: now, USD: 5.123457}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("samples = %+v, want %+v", got, want)
+	}
+	if got := joyNextSamples(nil, -2, now); !slices.Equal(got, []joySample{{At: now, USD: -2}}) {
+		t.Fatalf("first sample = %+v", got)
+	}
+}
+
 func TestJoyPushPayloadCopy(t *testing.T) {
 	now := joyTestNow
 	cases := []struct {
@@ -206,8 +266,10 @@ func TestJoyPushPayloadCopy(t *testing.T) {
 		title, body string
 		idem        string
 	}{
-		{"digest", joyPush{amountUSD: 1.37, lifetimeUSD: 48.2, route: "/(tabs)/earn", campaign: joyDigestCampaign, kind: joyKindDigest},
-			"+$1.37 earned", "$48.20 earned with Loyal so far.", "earnings:yield-digest:W1:2026-11-09"},
+		{"digest", joyPush{amountUSD: 9.804, lifetimeUSD: 887.5178, weekUSD: &joyTestWeek, route: "/(tabs)/earn", campaign: joyDigestCampaign, kind: joyKindDigest},
+			"+$9.80 earned today", "$68.40 this week · $887.52 total", "earnings:yield-digest:W1:2026-11-09"},
+		{"digest without a week", joyPush{amountUSD: 1.37, lifetimeUSD: 48.2, route: "/(tabs)/earn", campaign: joyDigestCampaign, kind: joyKindDigest},
+			"+$1.37 earned today", "$48.20 earned with Loyal so far.", "earnings:yield-digest:W1:2026-11-09"},
 		{"milestone 1", joyPush{amountUSD: 1, lifetimeUSD: 1.2, route: "/(tabs)/earn", campaign: "yield-total-1", kind: joyKindMilestone},
 			"$1 earned with Loyal", "Your first dollar, and it keeps going on its own.", "earnings:yield-total-1:W1:2026-11-09"},
 		{"milestone 5000", joyPush{amountUSD: 5000, lifetimeUSD: 5012.4, route: "/(tabs)/earn", campaign: "yield-total-5000", kind: joyKindMilestone},
