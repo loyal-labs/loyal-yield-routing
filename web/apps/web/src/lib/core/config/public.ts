@@ -44,15 +44,17 @@ export type PublicEnv = {
   swap: SwapConfig;
   skillsEnabled: boolean;
   demoRecipeEnabled: boolean;
-  mixpanelToken: string | undefined;
-  mixpanelProxyPath: string;
+  posthogKey: string | undefined;
+  posthogHost: string;
+  posthogProxyPath: string;
   usercentricsSettingsId: string | undefined;
   privyAppId: string | undefined;
   gitBranch: string;
   gitCommitHash: string;
 };
 
-const DEFAULT_MIXPANEL_PROXY_PATH = "/ingest";
+const DEFAULT_POSTHOG_HOST = "https://us.i.posthog.com";
+const DEFAULT_POSTHOG_PROXY_PATH = "/ingest";
 
 // Resolved server-side (root layout) and passed down via PublicEnvProvider.
 // Local development follows the old Turnstile contract: authentication stays
@@ -121,19 +123,22 @@ export function createPublicEnv(env: EnvSource): PublicEnv {
       getOptionalEnv(env, SKILLS_ENABLED_ENV_NAME) ?? "true"
     ),
     demoRecipeEnabled: isStrictTrue(getOptionalEnv(env, DEMO_RECIPE_ENV_NAME)),
-    mixpanelToken: getOptionalEnv(env, "NEXT_PUBLIC_MIXPANEL_TOKEN"),
+    posthogKey: getOptionalEnv(env, "NEXT_PUBLIC_POSTHOG_KEY"),
+    posthogHost:
+      getOptionalEnv(env, "NEXT_PUBLIC_POSTHOG_HOST") ?? DEFAULT_POSTHOG_HOST,
     datadogApplicationId: getOptionalEnv(
       env,
       "NEXT_PUBLIC_DATADOG_APPLICATION_ID"
     ),
     datadogClientToken: getOptionalEnv(env, "NEXT_PUBLIC_DATADOG_CLIENT_TOKEN"),
-    mixpanelProxyPath: (() => {
-      const value = getOptionalEnv(env, "NEXT_PUBLIC_MIXPANEL_PROXY_PATH");
+    posthogProxyPath: (() => {
+      const value = getOptionalEnv(env, "NEXT_PUBLIC_POSTHOG_PROXY_PATH");
       if (!value) {
-        return DEFAULT_MIXPANEL_PROXY_PATH;
+        return DEFAULT_POSTHOG_PROXY_PATH;
       }
 
-      return value.startsWith("/") ? value : `/${value}`;
+      const normalized = value.startsWith("/") ? value : `/${value}`;
+      return normalized.replace(/\/+$/, "") || DEFAULT_POSTHOG_PROXY_PATH;
     })(),
     usercentricsSettingsId: getOptionalEnv(
       env,

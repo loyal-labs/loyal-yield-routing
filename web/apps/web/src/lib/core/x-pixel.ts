@@ -1,6 +1,6 @@
 "use client";
 
-import type { AnalyticsProperties } from "@loyal-labs/shared/analytics";
+import type { AnalyticsProperties } from "@loyal-labs/shared";
 
 export const X_PIXEL_ID = "qsgmc";
 export const X_PIXEL_SCRIPT_SRC = "https://static.ads-twitter.com/uwt.js";

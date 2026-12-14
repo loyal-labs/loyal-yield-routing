@@ -39,7 +39,7 @@ export default defineConfig(({ isSsrBuild }) => ({
       output: {
         // UI module names can match blocker filters; optional trackers stay blockable.
         chunkFileNames: (chunk) =>
-          /^(x-pixel|mixpanel\.|datadog)/.test(chunk.name)
+          /^(x-pixel|posthog|datadog)/.test(chunk.name)
             ? "assets/[name]-[hash].js"
             : "assets/[hash].js",
       },

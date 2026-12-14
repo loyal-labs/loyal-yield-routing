@@ -1,13 +1,13 @@
 "use client";
 
-import type { AnalyticsProperties } from "@loyal-labs/shared/analytics";
+import type { AnalyticsProperties } from "@loyal-labs/shared";
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { usePublicEnv } from "@/contexts/public-env-context";
 import {
   FRONTEND_ANALYTICS_EVENTS,
-  initAnalytics,
+  setAnalyticsConsent,
   trackFrontendAnalyticsEvent,
   trackPageView,
 } from "@/lib/core/analytics";
@@ -60,14 +60,20 @@ export function LandingAnalyticsBootstrap() {
   const pathname = usePathname();
   const publicEnv = usePublicEnv();
   const [hasAnalyticsConsent, setHasAnalyticsConsent] = useState(false);
+  const hadAnalyticsConsentRef = useRef(false);
   const lastTrackedPathRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!hasAnalyticsConsent) {
+    if (hasAnalyticsConsent) {
+      hadAnalyticsConsentRef.current = true;
+      setAnalyticsConsent(publicEnv, true);
       return;
     }
 
-    void initAnalytics(publicEnv);
+    if (hadAnalyticsConsentRef.current) {
+      hadAnalyticsConsentRef.current = false;
+      setAnalyticsConsent(publicEnv, false);
+    }
   }, [hasAnalyticsConsent, publicEnv]);
 
   useEffect(() => {

@@ -40,7 +40,20 @@ export type { EarnMaxPending, EarnMaxWithdrawalInput } from "./earn-max-view";
 
 export { EARN_AUTODEPOSIT_DEFAULT_AMOUNT_PER_PERIOD_USDC } from "./earn-autodeposit";
 
-export { MOBILE_DISTINCT_ID_PREFIX } from "./analytics-core";
+export {
+  createWorkspaceProfileUpdate,
+  MOBILE_DISTINCT_ID_PREFIX,
+  withWorkspaceProperties,
+} from "./analytics-core";
+export type {
+  AnalyticsListPrimitive,
+  AnalyticsPrimitive,
+  AnalyticsProfileProperties,
+  AnalyticsProfileUnionProperties,
+  AnalyticsProperties,
+  AnalyticsWorkspace,
+  AnalyticsWorkspaceProfileUpdate,
+} from "./analytics-core";
 
 export {
   EARN_AUTODEPOSIT_MIN_VISIBLE_SCHEDULED_SWEEP_RAW,

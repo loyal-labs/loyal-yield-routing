@@ -1,6 +1,6 @@
 "use client";
 
-import type { AnalyticsProperties } from "@loyal-labs/shared/analytics";
+import type { AnalyticsProperties } from "@loyal-labs/shared";
 
 import type { PublicEnv } from "@/lib/core/config/public";
 

@@ -142,6 +142,7 @@ export function PrivyAccountPanel({ accountRows }: { accountRows?: ReactNode }) 
                 : undefined
               : linkGoogle()
           }
+          maskSubtitle={Boolean(google?.email)}
           subtitle={google ? google.email ?? "Linked" : "Sign in with Google."}
           title="Google"
         />
@@ -162,6 +163,7 @@ export function PrivyAccountPanel({ accountRows }: { accountRows?: ReactNode }) 
               : updateEmail()
             : linkEmail()
         }
+        maskSubtitle={Boolean(email)}
         subtitle={email ? email.address : "For account updates and recovery."}
         title="Email"
       />
@@ -210,6 +212,7 @@ function Row({
   action,
   disabled,
   icon,
+  maskSubtitle,
   onClick,
   subtitle,
   title,
@@ -217,6 +220,7 @@ function Row({
   action?: string;
   disabled?: boolean;
   icon: ReactNode;
+  maskSubtitle?: boolean;
   onClick?: () => unknown;
   subtitle: string;
   title: string;
@@ -238,7 +242,13 @@ function Row({
         <span className="block font-medium text-[16px] text-foreground leading-5">
           {title}
         </span>
-        <span className="mt-0.5 block truncate text-muted-foreground text-[13px] leading-4">
+        <span
+          className={
+            maskSubtitle
+              ? "ph-mask mt-0.5 block truncate text-muted-foreground text-[13px] leading-4"
+              : "mt-0.5 block truncate text-muted-foreground text-[13px] leading-4"
+          }
+        >
           {subtitle}
         </span>
       </span>

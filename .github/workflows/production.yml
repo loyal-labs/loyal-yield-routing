@@ -137,6 +137,8 @@ jobs:
       services: ${{ needs.scope.outputs.web_services }}
       packages: ${{ needs.scope.outputs.web_packages }}
       mobile: ${{ needs.scope.outputs.mobile == 'true' }}
+    secrets:
+      NEXT_PUBLIC_POSTHOG_KEY: ${{ secrets.NEXT_PUBLIC_POSTHOG_KEY }}
   journeys:
     needs: scope
     if: needs.scope.outputs.journeys == 'true'
