@@ -27,7 +27,6 @@ var (
 var ingestRequestHeaders = []string{
 	"Accept",
 	"Accept-Language",
-	"CF-Connecting-IP",
 	"Content-Encoding",
 	"Content-Type",
 	"Forwarded",
@@ -84,6 +83,17 @@ func newIngestProxy(apiOrigin, assetOrigin *url.URL) http.Handler {
 			for _, name := range ingestRequestHeaders {
 				if value := strings.Join(pr.In.Header.Values(name), ", "); value != "" {
 					out.Header.Set(name, value)
+				}
+			}
+			// Never forward CF-Connecting-IP upstream: us-assets.i.posthog.com is
+			// fronted by Cloudflare and rejects forwarded CF-Connecting-IP headers
+			// with HTTP 403 (Error 1000). Preserve client IP via standard headers.
+			if cfIP := strings.TrimSpace(pr.In.Header.Get("CF-Connecting-IP")); cfIP != "" {
+				if out.Header.Get("X-Forwarded-For") == "" {
+					out.Header.Set("X-Forwarded-For", cfIP)
+				}
+				if out.Header.Get("X-Real-IP") == "" {
+					out.Header.Set("X-Real-IP", cfIP)
 				}
 			}
 			if auth := strings.TrimSpace(pr.In.Header.Get("Authorization")); isPostHogAuthorization(auth) {
