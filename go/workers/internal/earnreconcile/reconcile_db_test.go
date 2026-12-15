@@ -21,6 +21,7 @@ type fakeChainReader struct {
 	liveByVault    map[solana.PublicKey]int64
 	execsByVault   map[solana.PublicKey][]FetchedExecution
 	extraVaultSigs map[solana.PublicKey][]string
+	anchoredSigs   map[string]bool
 }
 
 func (f *fakeChainReader) ScanUnrecordedExecutions(_ context.Context, vaultKey solana.PublicKey, minSlot uint64, known map[string]struct{}) (ScannedHistory, error) {
@@ -53,6 +54,17 @@ func (f *fakeChainReader) ScanUnrecordedExecutions(_ context.Context, vaultKey s
 
 func (f *fakeChainReader) ReadLiveVaultValue(_ context.Context, vaultKey solana.PublicKey) (int64, uint64, error) {
 	return f.liveByVault[vaultKey], 481_000_000, nil
+}
+
+func (f *fakeChainReader) VerifyUnanchored(_ context.Context, _, _ solana.PublicKey, signatures []string) (provenUnanchored, anchored []string, err error) {
+	for _, sig := range signatures {
+		if f.anchoredSigs[sig] {
+			anchored = append(anchored, sig)
+		} else {
+			provenUnanchored = append(provenUnanchored, sig)
+		}
+	}
+	return provenUnanchored, anchored, nil
 }
 
 func openReconcileTestPool(t *testing.T) *pgxpool.Pool {

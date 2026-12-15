@@ -679,6 +679,30 @@ func ApplyVaultRepair(ctx context.Context, pool *pgxpool.Pool, result AuditResul
 			return fmt.Errorf("post-repair total principal mismatch: replayed=%d stored=%d expected=%d",
 				postOutcome.TotalPrincipalRaw, storedActiveSum, result.PostReplayPrincipalRaw)
 		}
+		if err := invalidateEarningsCacheTx(ctx, tx, result.Scope); err != nil {
+			return err
+		}
 		return nil
 	})
+}
+
+// invalidateEarningsCacheTx deletes any derived cached earn_earnings_snapshots
+// rows for the repaired vault so the next web read synchronously computes fresh
+// earnings from the repaired ledger instead of serving a stale pre-fix cache.
+func invalidateEarningsCacheTx(ctx context.Context, tx pgx.Tx, scope VaultScope) error {
+	var reg *string
+	if err := tx.QueryRow(ctx, `SELECT to_regclass('loyal_yield.earn_earnings_snapshots')::text`).Scan(&reg); err != nil {
+		return fmt.Errorf("check earn_earnings_snapshots table: %w", err)
+	}
+	if reg == nil {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM loyal_yield.earn_earnings_snapshots
+		WHERE settings = $1 AND vault_index = $2 AND wallet_address = $3`,
+		scope.Settings, scope.VaultIndex, scope.WalletAddress,
+	); err != nil {
+		return fmt.Errorf("invalidate earn_earnings_snapshots: %w", err)
+	}
+	return nil
 }
