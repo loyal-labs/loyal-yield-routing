@@ -37,11 +37,20 @@ type Maintenance struct {
 	poll, observation  time.Duration
 	mu                 sync.Mutex
 	pricesHour         time.Time
+	invariantsAt       time.Time
 	logger             *slog.Logger
 	onError            func()
+	onEarnInvariants   func(EarnInvariants)
 	retryInterval      time.Duration
 	validateNamespace  func(context.Context) error
 }
+
+type EarnInvariants struct {
+	UnscopedCurrentSnapshots   int
+	PostObserverPrincipalDrift int
+	LegacyPrincipalDrift       int
+}
+
 type MaintenanceConfig struct {
 	Cluster                         string
 	MediumMarkets                   []string
@@ -51,6 +60,7 @@ type MaintenanceConfig struct {
 	RecoveryPoll, HealthObservation time.Duration
 	Logger                          *slog.Logger
 	OnError                         func()
+	OnEarnInvariants                func(EarnInvariants)
 	RetryInterval                   time.Duration
 	ValidateNamespace               func(context.Context) error
 }
@@ -102,7 +112,7 @@ func NewMaintenance(yield, timescale *pgxpool.Pool, c MaintenanceConfig) (*Maint
 	if err != nil {
 		return nil, err
 	}
-	return &Maintenance{yield: yield, timescale: timescale, cluster: c.Cluster, markets: markets, maxVaults: c.MaxVaults, maxRows: c.MaxModelRows, timeout: c.Timeout, rpc: c.PriceRPC, catalog: catalog, poll: c.RecoveryPoll, observation: c.HealthObservation, logger: c.Logger, onError: c.OnError, retryInterval: c.RetryInterval, validateNamespace: c.ValidateNamespace}, nil
+	return &Maintenance{yield: yield, timescale: timescale, cluster: c.Cluster, markets: markets, maxVaults: c.MaxVaults, maxRows: c.MaxModelRows, timeout: c.Timeout, rpc: c.PriceRPC, catalog: catalog, poll: c.RecoveryPoll, observation: c.HealthObservation, logger: c.Logger, onError: c.OnError, onEarnInvariants: c.OnEarnInvariants, retryInterval: c.RetryInterval, validateNamespace: c.ValidateNamespace}, nil
 }
 
 type MaintenanceReport struct {
@@ -218,7 +228,59 @@ func (m *Maintenance) Tick(ctx context.Context, now time.Time) (MaintenanceRepor
 		}
 		r.ModelPublished = true
 	}
+	if m.onEarnInvariants != nil && (m.invariantsAt.IsZero() || now.Sub(m.invariantsAt) >= time.Minute) {
+		inv, invErr := m.CheckEarnInvariants(ctx)
+		if invErr != nil {
+			m.logger.WarnContext(ctx, "earn invariant check failed", "cluster", m.cluster, "error", invErr)
+		} else {
+			m.onEarnInvariants(inv)
+			m.invariantsAt = now
+			if inv.UnscopedCurrentSnapshots > 0 || inv.PostObserverPrincipalDrift > 0 {
+				m.logger.WarnContext(ctx, "earn invariant drift detected",
+					"cluster", m.cluster,
+					"unscoped_current_snapshots", inv.UnscopedCurrentSnapshots,
+					"post_observer_principal_drift", inv.PostObserverPrincipalDrift,
+					"legacy_principal_drift", inv.LegacyPrincipalDrift)
+			}
+		}
+	}
 	return r, nil
+}
+
+const (
+	earnObserverLiveCutoffUTC      = "2026-10-06T00:00:00Z"
+	earnPrincipalDriftThresholdRaw = int64(1_000_000)
+)
+
+func (m *Maintenance) CheckEarnInvariants(ctx context.Context) (EarnInvariants, error) {
+	var inv EarnInvariants
+	err := workersdb.WithTx(ctx, m.yield, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = 10000`); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `
+			SELECT COUNT(*)
+			FROM loyal_yield.vault_position_snapshots s
+			JOIN loyal_yield.managed_vaults mv ON mv.id = s.vault_id
+			WHERE s.is_current
+			  AND mv.active
+			  AND mv.vault_index = 1
+			  AND COALESCE(s.context->>'publication_scope', '') <> 'complete_product_vault'`).Scan(&inv.UnscopedCurrentSnapshots); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `
+			SELECT
+				COUNT(*) FILTER (WHERE created_at >= $1::timestamptz),
+				COUNT(*) FILTER (WHERE created_at < $1::timestamptz)
+			FROM loyal_yield.user_yield_positions
+			WHERE status = 'active'
+			  AND vault_index = 1
+			  AND principal_amount_raw > current_amount_raw + $2`, earnObserverLiveCutoffUTC, earnPrincipalDriftThresholdRaw).Scan(&inv.PostObserverPrincipalDrift, &inv.LegacyPrincipalDrift); err != nil {
+			return err
+		}
+		return nil
+	})
+	return inv, err
 }
 
 func (m *Maintenance) loadVaults(ctx context.Context, now time.Time) ([]FleetVault, error) {
