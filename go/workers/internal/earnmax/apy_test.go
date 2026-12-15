@@ -34,26 +34,28 @@ func TestShareAPYHistoryStartsWhereAFullWindowExists(t *testing.T) {
 	}
 }
 
-func TestPublicAPYShowsTheCurrentRateNotTheRealizedDip(t *testing.T) {
-	realizedDip, current := int64(-207), int64(1631)
-	realized := APY{Bps: &realizedDip, History: []HistoryPoint{
-		{APYBps: 1558, ObservedAt: "2026-10-23T23:59:59Z", day: "2026-10-23"},
-		{APYBps: 1670, ObservedAt: "2026-10-24T23:59:59Z", day: "2026-10-24"},
-		{APYBps: 127, ObservedAt: "2026-10-25T23:59:59Z", day: "2026-10-25"},
-		{APYBps: -207, ObservedAt: "2026-10-26T02:59:00Z", day: "2026-10-26"},
+func TestPublicAPYShowsRealizedRateAndHistory(t *testing.T) {
+	realizedLatest, current := int64(1202), int64(987)
+	realized := APY{Bps: &realizedLatest, History: []HistoryPoint{
+		{APYBps: 1076, ObservedAt: "2026-12-13T23:59:59Z", day: "2026-12-13"},
+		{APYBps: 990, ObservedAt: "2026-12-14T23:59:59Z", day: "2026-12-14"},
+		{APYBps: 1202, ObservedAt: "2026-12-15T09:45:00Z", day: "2026-12-15"},
 	}}
 	rate := CurrentRate{Bps: &current, Days: []RateDay{{
-		Day: "2026-10-25", StartMs: time.Date(2026, 10, 25, 7, 0, 0, 0, time.UTC).UnixMilli(),
-		APYBps: 1631, ObservedAtMs: time.Date(2026, 10, 26, 3, 10, 0, 0, time.UTC).UnixMilli(),
+		Day: "2026-12-14", StartMs: time.Date(2026, 12, 14, 8, 0, 0, 0, time.UTC).UnixMilli(),
+		APYBps: 987, ObservedAtMs: time.Date(2026, 12, 15, 7, 57, 0, 0, time.UTC).UnixMilli(),
 	}}}
 	got := publicAPY(realized, rate)
 	if got.APYBps == nil {
-		t.Fatal("headline undefined, want 1631")
+		t.Fatal("headline undefined, want 1202")
 	}
-	if *got.APYBps != 1631 {
-		t.Fatalf("headline %d, want 1631", *got.APYBps)
+	if *got.APYBps != 1202 {
+		t.Fatalf("headline %d, want 1202", *got.APYBps)
 	}
-	want := []string{"1558@2026-10-23T23:59:59Z", "1670@2026-10-24T23:59:59Z", "1631@2026-10-26T03:10:00Z"}
+	if got.CurrentApyBps == nil || *got.CurrentApyBps != 987 {
+		t.Fatalf("currentApyBps %v, want 987", got.CurrentApyBps)
+	}
+	want := []string{"1076@2026-12-13T23:59:59Z", "990@2026-12-14T23:59:59Z", "1202@2026-12-15T09:45:00Z"}
 	var history []string
 	for _, p := range got.History {
 		history = append(history, fmt.Sprintf("%d@%s", p.APYBps, p.ObservedAt))
@@ -61,7 +63,7 @@ func TestPublicAPYShowsTheCurrentRateNotTheRealizedDip(t *testing.T) {
 	if !slices.Equal(history, want) {
 		t.Fatalf("history %q, want %q", history, want)
 	}
-	if dates := rnHistory(got.History); dates[2].Date != "2026-10-25" {
-		t.Fatalf("app history date %s, want 2026-10-25", dates[2].Date)
+	if dates := rnHistory(got.History); dates[2].Date != "2026-12-15" {
+		t.Fatalf("app history date %s, want 2026-12-15", dates[2].Date)
 	}
 }

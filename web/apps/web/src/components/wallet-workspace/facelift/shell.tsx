@@ -514,7 +514,9 @@ export function WorkspaceFaceliftShell() {
               earnEarned30dUsd={earnEarned30dUsd}
               earnMaxBalanceUsd={earnMax.view.balanceUsd}
               earnMaxEarned30dUsd={earnMaxEarned30dUsd}
-              earnMaxForecastApyBps={earnMax.view.forecastApyBps}
+              earnMaxForecastApyBps={
+                earnMax.view.realizedApyBps ?? earnMax.view.forecastApyBps
+              }
               isEarnBalanceLoading={isPositionLoading}
               isEarnMaxBalanceLoading={earnMax.view.isLoading}
               isSettingsOpen={isSettingsOpen}

@@ -537,7 +537,11 @@ export default function WalletScreen() {
               earnApyBps={earnApyBps}
               earnMaxUsd={earnMaxUsd}
               earnMaxLoading={walletAddress != null && !earnMaxLoaded}
-              earnMaxApyBps={earnMaxSummary?.forecastApyBps ?? null}
+              earnMaxApyBps={
+                earnMaxSummary?.realizedApyBps ??
+                earnMaxSummary?.forecastApyBps ??
+                null
+              }
               assetsUsd={assetsUsd}
               topAssetIcons={topAssetIcons}
               hasAssets={hasAssets}

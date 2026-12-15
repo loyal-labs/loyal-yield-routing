@@ -47,7 +47,7 @@ export default function EarnMaxScreen() {
   useEffect(() => {
     if (!isFocused) setSheet(null);
   }, [isFocused]);
-  const apy = summary?.forecastApyBps ?? null;
+  const apy = summary?.realizedApyBps ?? summary?.forecastApyBps ?? null;
   const balance = summary?.balanceUsd ?? (hasLoaded && !error ? 0 : undefined);
   const split = (balance ?? 0).toFixed(2).split(".");
   const earnings = useMemo<EarnEarningsResponse | null>(() => {

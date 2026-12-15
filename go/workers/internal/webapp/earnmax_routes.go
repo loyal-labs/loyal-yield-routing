@@ -350,7 +350,7 @@ func (h earnMaxRoutes) registerPublicAPY(api huma.API) {
 		OperationID: "get-earn-max-apy",
 		Method:      http.MethodGet,
 		Path:        earnMaxAPYPath,
-		Summary:     "Earn MAX current APY and its daily history",
+		Summary:     "Earn MAX realized 7-day APY and its daily history",
 	}, func(ctx context.Context, _ *struct{}) (*apyOutput, error) {
 		return &apyOutput{h.cfg.Reader.PublicAPY()}, nil
 	})

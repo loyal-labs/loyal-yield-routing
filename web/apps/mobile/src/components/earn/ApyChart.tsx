@@ -41,6 +41,9 @@ type ApySeries = {
   norm: number[]; // normalized height per point
 };
 
+const DAY_MS = 86_400_000;
+const EARN_MAX_HISTORY_DAYS = 30;
+
 function formatPct(value: number): string {
   return Number.isFinite(value) ? `${value.toFixed(2)}%` : "—";
 }
@@ -61,12 +64,23 @@ export function ApyChart({
   const lastIdxRef = useRef<number | null>(null);
 
   const { series, dates, axisMaxPct } = useMemo(() => {
+    const earnMaxSamples = earnMax
+      ? earnMax.history.map((point) => ({
+          observedAt: `${point.date}T00:00:00Z`,
+          apyBps: point.apyBps,
+        }))
+      : [];
+    const earnMaxRangeStartMs =
+      Math.floor(Date.now() / DAY_MS) * DAY_MS -
+      (EARN_MAX_HISTORY_DAYS - 1) * DAY_MS;
+    const earnMaxWindowed = earnMaxSamples.filter(
+      (sample) => Date.parse(sample.observedAt) >= earnMaxRangeStartMs
+    );
     const loyal = resampleSamples(
       earnMax
-        ? earnMax.history.map((point) => ({
-            observedAt: `${point.date}T00:00:00Z`,
-            apyBps: point.apyBps,
-          }))
+        ? earnMaxWindowed.length >= 2
+          ? earnMaxWindowed
+          : earnMaxSamples
         : getLoyalSamples(summary),
       POINT_COUNT
     );
@@ -78,9 +92,12 @@ export function ApyChart({
         ? main.map((s) => s.apyBps / 100)
         : loyal.map(() => getMainApyBps(summary) / 100);
     const tbillPct = loyal.map(() => TBILL_APY_BPS / 100);
+    const minPct = Math.min(0, ...loyalPct, ...mainPct, ...tbillPct);
     const maxPct = Math.max(0, ...loyalPct, ...mainPct, ...tbillPct);
-    const ceil = Math.max(2, Math.ceil(maxPct + 0.5));
-    const toNorm = (pct: number[]) => pct.map((p) => p / ceil);
+    const floor = minPct < 0 ? Math.floor(minPct - 0.5) : 0;
+    const ceil = Math.max(floor + 2, Math.ceil(maxPct + 0.5));
+    const span = ceil - floor;
+    const toNorm = (pct: number[]) => pct.map((p) => (p - floor) / span);
     return {
       axisMaxPct: ceil,
       dates: loyal.map((s) => new Date(s.observedAt)),
@@ -166,7 +183,9 @@ export function ApyChart({
           <View style={styles.subtitle}>
             <View style={[styles.dot, { backgroundColor: COLOR_LOYAL }]} />
             <Text style={styles.subtitleLabel}>
-              {earnMax ? "Earn MAX" : "Loyal Earn"}
+              {earnMax
+                ? "Earn MAX · Realized APY"
+                : "Loyal Earn · Realized APY"}
             </Text>
           </View>
         </View>

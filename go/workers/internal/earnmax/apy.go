@@ -127,16 +127,11 @@ type EarnMaxApy struct {
 }
 
 func publicAPY(realized APY, rate CurrentRate) EarnMaxApy {
-	history := []HistoryPoint{}
-	for _, p := range realized.History {
-		if at, err := time.Parse(time.RFC3339, p.ObservedAt); err == nil && (len(rate.Days) == 0 || at.UnixMilli() < rate.Days[0].StartMs) {
-			history = append(history, p)
-		}
+	history := realized.History
+	if history == nil {
+		history = []HistoryPoint{}
 	}
-	for _, d := range rate.Days {
-		history = append(history, HistoryPoint{APYBps: d.APYBps, ObservedAt: time.UnixMilli(d.ObservedAtMs).UTC().Format(time.RFC3339), day: d.Day})
-	}
-	return EarnMaxApy{APYBps: rate.Bps, CurrentApyBps: rate.Bps, History: history}
+	return EarnMaxApy{APYBps: realized.Bps, CurrentApyBps: rate.Bps, History: history}
 }
 
 func (r *Reader) PublicAPY() EarnMaxApy {

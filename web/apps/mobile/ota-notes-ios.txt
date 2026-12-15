@@ -1,1 +1,1 @@
-Fixed Bridge amount input clipping, wallet action modals, Earn chart date updates, and tab switching.
+Show realized APY for Earn and Earn MAX across wallet cards, badges, and APY charts.

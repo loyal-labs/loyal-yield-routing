@@ -137,9 +137,9 @@ export function buildEarnMaxEarnedBars(
 }
 
 // Earn MAX rides Earn's animated HistoricalApyChart on the vault's own
-// daily APY series from the public read, one point per sample as served.
-// Fewer than two points render the chart's empty state; an undefined sample
-// list would plot Earn's own history under the MAX label.
+// trailing 7-day realized APY series from the public read, one point per
+// sample as served. Fewer than two points render the chart's empty state;
+// an undefined sample list would plot Earn's own history under the MAX label.
 function buildEarnMaxApySamples(apy: EarnMaxApy | null): HistoricalApySample[] {
   const samples = (apy?.history ?? []).map((point) => ({
     apyPercent: point.apyBps / 100,
@@ -684,7 +684,11 @@ function EarnMaxMainPane({
               <span className="whitespace-nowrap font-medium text-[16px] text-foreground leading-5 tracking-[-0.176px]">
                 {EARN_MAX_STRATEGY_NAME}
               </span>
-              <ApyBadge label={formatEarnMaxApyLabel(view.forecastApyBps)} />
+              <ApyBadge
+                label={formatEarnMaxApyLabel(
+                  view.realizedApyBps ?? view.forecastApyBps,
+                )}
+              />
               <InfoTooltip
                 placement="bottom"
                 text="Earn steady, real-world yield by looping between tokenized real-world assets (RWAs) and stablecoins. Designed for consistent returns with reduced volatility."
@@ -886,7 +890,7 @@ export function EarnMaxWorkspace({
       ) : (
         <HistoricalApyChart
           apyDataRevealed
-          currentApyBps={publicApy?.currentApyBps ?? publicApy?.apyBps}
+          currentApyBps={publicApy?.apyBps}
           primarySamples={buildEarnMaxApySamples(publicApy)}
           rangeId="30D"
         />
@@ -929,7 +933,9 @@ export function EarnMaxWorkspace({
         ) : isVirgin ? (
           <PaneReveal>
             <EarnEmptyPane
-              apyBadgeLabel={formatEarnMaxApyLabel(view.forecastApyBps)}
+              apyBadgeLabel={formatEarnMaxApyLabel(
+                view.realizedApyBps ?? view.forecastApyBps,
+              )}
               onBack={onBack}
               onDeposit={() => setScreen("deposit")}
               onOpenChart={() => setIsChartExpanded(true)}
