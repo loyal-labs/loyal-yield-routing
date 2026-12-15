@@ -656,7 +656,7 @@ export function HistoricalApyChart({
     return (
       <>
         {available && current != null && (
-          <EarnChartHeadline label="Current APY">{formatEarnApyPercent(current)}</EarnChartHeadline>
+          <EarnChartHeadline label="Realized APY">{formatEarnApyPercent(current)}</EarnChartHeadline>
         )}
         <div className="m-auto text-center text-muted-foreground" role="status">
           {primarySamples === undefined && forecast?.source === "live"
@@ -722,7 +722,7 @@ function HistoricalApyPlot({
     activeIndex !== null
       ? chartTimestamp.format(selected.observedAtMs)
       : currentApyBps != null
-      ? "Current APY"
+      ? "Realized APY"
       : "Latest recorded APY";
 
   return (

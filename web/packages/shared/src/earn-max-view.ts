@@ -112,7 +112,16 @@ export function earnMaxEntryFeeNote(
 }
 
 export function earnMaxApyFigure(
-  summary: Pick<EarnMaxSummary, "forecastApyBps"> | null
+  summary:
+    | (Pick<EarnMaxSummary, "forecastApyBps"> &
+        Partial<Pick<EarnMaxSummary, "realizedApyBps">>)
+    | null
 ): { label: string } | null {
-  return summary ? { label: formatEarnMaxApyLabel(summary.forecastApyBps) } : null;
+  return summary
+    ? {
+        label: formatEarnMaxApyLabel(
+          summary.realizedApyBps ?? summary.forecastApyBps
+        ),
+      }
+    : null;
 }

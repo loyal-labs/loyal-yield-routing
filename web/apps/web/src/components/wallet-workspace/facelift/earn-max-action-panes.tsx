@@ -395,7 +395,9 @@ export function EarnMaxDepositPane({
                 <span className="flex items-center">
                   <span className="inline-flex items-center rounded-lg bg-positive/[0.14] px-2 py-0.5">
                     <span className="whitespace-nowrap font-medium text-[16px] text-positive leading-5 tracking-[0.06px]">
-                      {formatEarnMaxApyLabel(view.forecastApyBps)}
+                      {formatEarnMaxApyLabel(
+                        view.realizedApyBps ?? view.forecastApyBps,
+                      )}
                     </span>
                   </span>
                 </span>
