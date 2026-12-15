@@ -12,50 +12,52 @@ import (
 // Alertmanager; nothing in-process interprets them.
 type Facts struct {
 	jupiterFacts
-	vaultRecovery       *prometheus.GaugeVec
-	vaultValue          *prometheus.GaugeVec
-	vaultShareValue     *prometheus.GaugeVec
-	vaultShareSupply    *prometheus.GaugeVec
-	vaultValued         *prometheus.GaugeVec
-	laneDebt            *prometheus.GaugeVec
-	laneSafetyMargin    *prometheus.GaugeVec
-	laneLiquidation     *prometheus.GaugeVec
-	laneRiskObserved    *prometheus.GaugeVec
-	withdrawalAttention *prometheus.GaugeVec
-	withdrawalObserved  *prometheus.GaugeVec
-	navReported         *prometheus.GaugeVec
-	landed              *prometheus.CounterVec
-	failed              *prometheus.CounterVec
-	inflight            *prometheus.GaugeVec
-	progress            *prometheus.GaugeVec
-	lane                *prometheus.GaugeVec
-	payer               *prometheus.GaugeVec
-	oldestDue           prometheus.Gauge
-	fleetReplans        *prometheus.CounterVec
-	fleetSimulations    *prometheus.CounterVec
-	fleetMovable        *prometheus.GaugeVec
-	leverageRoom        *prometheus.GaugeVec
-	leverageGap         *prometheus.GaugeVec
-	leverageLanded      *prometheus.CounterVec
-	leverageReaction    *prometheus.HistogramVec
-	leverageOutages     *prometheus.CounterVec
-	termDebtDays        *prometheus.GaugeVec
-	termRollover        *prometheus.GaugeVec
-	stepNoRoom          *prometheus.CounterVec
-	hold                *prometheus.GaugeVec
-	privyGasSpend       *prometheus.GaugeVec
-	privyGasRead        *prometheus.GaugeVec
-	bridgePolled        *prometheus.GaugeVec
-	bridgeAdvanced      *prometheus.CounterVec
-	bridgeSeen          *prometheus.GaugeVec
-	bridgeRecorded      *prometheus.CounterVec
-	bridgeBatchFailed   *prometheus.CounterVec
-	bridgeDetected      *prometheus.GaugeVec
-	bridgeUnmoved       *prometheus.GaugeVec
-	bridgeScanned       *prometheus.GaugeVec
-	bridgeScanFailed    *prometheus.GaugeVec
-	unmovedMu           sync.Mutex
-	unmovedSeries       map[string]map[incomingSeries]struct{}
+	vaultRecovery                *prometheus.GaugeVec
+	vaultValue                   *prometheus.GaugeVec
+	vaultShareValue              *prometheus.GaugeVec
+	vaultShareSupply             *prometheus.GaugeVec
+	vaultValued                  *prometheus.GaugeVec
+	laneDebt                     *prometheus.GaugeVec
+	laneSafetyMargin             *prometheus.GaugeVec
+	laneLiquidation              *prometheus.GaugeVec
+	laneRiskObserved             *prometheus.GaugeVec
+	withdrawalAttention          *prometheus.GaugeVec
+	withdrawalObserved           *prometheus.GaugeVec
+	navReported                  *prometheus.GaugeVec
+	landed                       *prometheus.CounterVec
+	failed                       *prometheus.CounterVec
+	inflight                     *prometheus.GaugeVec
+	progress                     *prometheus.GaugeVec
+	lane                         *prometheus.GaugeVec
+	payer                        *prometheus.GaugeVec
+	oldestDue                    prometheus.Gauge
+	fleetReplans                 *prometheus.CounterVec
+	fleetSimulations             *prometheus.CounterVec
+	fleetMovable                 *prometheus.GaugeVec
+	leverageRoom                 *prometheus.GaugeVec
+	leverageGap                  *prometheus.GaugeVec
+	leverageLanded               *prometheus.CounterVec
+	leverageReaction             *prometheus.HistogramVec
+	leverageOutages              *prometheus.CounterVec
+	termDebtDays                 *prometheus.GaugeVec
+	termRollover                 *prometheus.GaugeVec
+	stepNoRoom                   *prometheus.CounterVec
+	hold                         *prometheus.GaugeVec
+	privyGasSpend                *prometheus.GaugeVec
+	privyGasRead                 *prometheus.GaugeVec
+	bridgePolled                 *prometheus.GaugeVec
+	bridgeAdvanced               *prometheus.CounterVec
+	bridgeSeen                   *prometheus.GaugeVec
+	bridgeRecorded               *prometheus.CounterVec
+	bridgeBatchFailed            *prometheus.CounterVec
+	bridgeDetected               *prometheus.GaugeVec
+	bridgeUnmoved                *prometheus.GaugeVec
+	bridgeScanned                *prometheus.GaugeVec
+	bridgeScanFailed             *prometheus.GaugeVec
+	earnUnscopedCurrentSnapshots prometheus.Gauge
+	earnPrincipalDrift           *prometheus.GaugeVec
+	unmovedMu                    sync.Mutex
+	unmovedSeries                map[string]map[incomingSeries]struct{}
 }
 
 func NewFacts(registerer prometheus.Registerer) *Facts {
@@ -188,12 +190,19 @@ func NewFacts(registerer prometheus.Registerer) *Facts {
 		bridgeScanFailed: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "loyal_bridge_incoming_scan_failed_addresses", Help: "relay_signed EVM wallets the last unmoved-funds scan could not read from Privy; no series until the first scan.",
 		}, nil),
+		earnUnscopedCurrentSnapshots: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "loyal_earn_unscoped_current_snapshots", Help: "Active Earn vaults whose is_current vault_position_snapshots row lacks publication_scope=complete_product_vault.",
+		}),
+		earnPrincipalDrift: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "loyal_earn_principal_exceeds_current_positions", Help: "Active Earn positions whose principal_amount_raw exceeds current_amount_raw by more than $1, split by cohort (post_observer or legacy).",
+		}, []string{"cohort"}),
 		unmovedSeries: map[string]map[incomingSeries]struct{}{},
 	}
 	registerer.MustRegister(f.withdrawalAttention, f.withdrawalObserved, f.navReported, f.landed, f.failed, f.inflight, f.progress, f.lane, f.payer, f.oldestDue, f.fleetReplans, f.fleetSimulations, f.fleetMovable,
 		f.vaultRecovery, f.vaultValue, f.vaultShareValue, f.vaultShareSupply, f.vaultValued, f.laneDebt, f.laneSafetyMargin, f.laneLiquidation, f.laneRiskObserved,
 		f.leverageRoom, f.leverageGap, f.leverageLanded, f.leverageReaction, f.leverageOutages, f.termDebtDays, f.termRollover, f.stepNoRoom, f.hold, f.privyGasSpend, f.privyGasRead,
-		f.bridgePolled, f.bridgeAdvanced, f.bridgeSeen, f.bridgeRecorded, f.bridgeBatchFailed, f.bridgeDetected, f.bridgeUnmoved, f.bridgeScanned, f.bridgeScanFailed)
+		f.bridgePolled, f.bridgeAdvanced, f.bridgeSeen, f.bridgeRecorded, f.bridgeBatchFailed, f.bridgeDetected, f.bridgeUnmoved, f.bridgeScanned, f.bridgeScanFailed,
+		f.earnUnscopedCurrentSnapshots, f.earnPrincipalDrift)
 	return f
 }
 
@@ -423,6 +432,12 @@ func (f *Facts) BridgeIncomingScanned(failed int) {
 }
 
 func (f *Facts) AutodepositOldestDueAge(seconds float64) { f.oldestDue.Set(seconds) }
+
+func (f *Facts) EarnInvariants(unscopedCurrent, postObserverDrift, legacyDrift int) {
+	f.earnUnscopedCurrentSnapshots.Set(float64(unscopedCurrent))
+	f.earnPrincipalDrift.WithLabelValues("post_observer").Set(float64(postObserverDrift))
+	f.earnPrincipalDrift.WithLabelValues("legacy").Set(float64(legacyDrift))
+}
 
 func (f *Facts) SeedFamilySeriesAtZero(families ...Family) {
 	for _, family := range families {

@@ -24,7 +24,10 @@ func (r *Runtime) NewMaintenance(ctx context.Context) (*observer.Maintenance, er
 		return nil, errors.New("product read model RPC is not Solana mainnet")
 	}
 	onError := func() { r.facts.Failed(engine.FamilyObserver, "read_models") }
-	maintenance, err := observer.NewMaintenance(r.neon, r.timescale, observer.MaintenanceConfig{Cluster: r.cfg.Cluster, MediumMarkets: kamino.PolicyMarkets("medium"), PriceRPC: r.rpc, Logger: r.logger, ValidateNamespace: r.validateMaintenanceNamespace, OnError: onError})
+	onInvariants := func(inv observer.EarnInvariants) {
+		r.facts.EarnInvariants(inv.UnscopedCurrentSnapshots, inv.PostObserverPrincipalDrift, inv.LegacyPrincipalDrift)
+	}
+	maintenance, err := observer.NewMaintenance(r.neon, r.timescale, observer.MaintenanceConfig{Cluster: r.cfg.Cluster, MediumMarkets: kamino.PolicyMarkets("medium"), PriceRPC: r.rpc, Logger: r.logger, ValidateNamespace: r.validateMaintenanceNamespace, OnError: onError, OnEarnInvariants: onInvariants})
 	return maintenance, err
 }
 

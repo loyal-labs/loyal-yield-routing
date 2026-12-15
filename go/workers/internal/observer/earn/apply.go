@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -572,12 +574,28 @@ func applyObservedBalances(ctx context.Context, tx pgx.Tx, vault managedVault, r
 	if _, err := tx.Exec(ctx, `UPDATE loyal_yield.vault_position_snapshots SET is_current = FALSE WHERE vault_id = $1 AND is_current`, vault.id); err != nil {
 		return err
 	}
+	var idleTotal int64
+	for _, idle := range idles {
+		amount, err := amountBigint(idle.AmountRaw)
+		if err != nil {
+			return err
+		}
+		if amount > math.MaxInt64-idleTotal {
+			return errors.New("Earn idle balance total overflow")
+		}
+		idleTotal += amount
+	}
 	var snapshotID int64
 	if err := tx.QueryRow(ctx, `
         INSERT INTO loyal_yield.vault_position_snapshots
             (vault_id, policy_id, observed_slot, observed_at, chain_slot, context)
-        VALUES ($1, $2, $3, $4, $3, jsonb_build_object('kind', 'earn_laserstream_direct', 'vault_empty', $5::boolean))
-        RETURNING id`, vault.id, vault.activePolicyID, observedSlot, observedAt, empty).Scan(&snapshotID); err != nil {
+        VALUES ($1, $2, $3, $4, $3, jsonb_build_object(
+            'kind', 'earn_laserstream_direct',
+            'publication_scope', 'complete_product_vault',
+            'vault_empty', $5::boolean,
+            'idle_vault_liquidity_amount_raw', $6::text
+        ))
+        RETURNING id`, vault.id, vault.activePolicyID, observedSlot, observedAt, empty, strconv.FormatInt(idleTotal, 10)).Scan(&snapshotID); err != nil {
 		return err
 	}
 	observedReserves := make([]string, 0, len(reserves))
