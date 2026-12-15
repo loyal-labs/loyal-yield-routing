@@ -32,6 +32,7 @@ const (
 type ChainReader interface {
 	ScanUnrecordedExecutions(ctx context.Context, vaultKey solana.PublicKey, minSlot uint64, known map[string]struct{}) (ScannedHistory, error)
 	ReadLiveVaultValue(ctx context.Context, vaultKey solana.PublicKey) (int64, uint64, error)
+	VerifyUnanchored(ctx context.Context, vaultKey, settingsKey solana.PublicKey, signatures []string) (provenUnanchored, anchored []string, err error)
 }
 
 // ScannedHistory holds unrecorded finalized executions fetched for one vault,
@@ -396,4 +397,76 @@ func (s *RPCScanner) cachedReserve(key solana.PublicKey) (kamino.Reserve, bool) 
 	defer s.mu.RUnlock()
 	res, ok := s.reserves[key]
 	return res, ok
+}
+
+// VerifyUnanchored fetches finalized executions for candidate signatures and
+// proves whether each transaction touched zero Earn vault anchors (vault PDA,
+// Squads settings, Kamino obligations, or vault stablecoin idle ATAs) or failed
+// on-chain.
+func (s *RPCScanner) VerifyUnanchored(ctx context.Context, vaultKey, settingsKey solana.PublicKey, signatures []string) (provenUnanchored, anchored []string, err error) {
+	if len(signatures) == 0 {
+		return nil, nil, nil
+	}
+	anchors := map[solana.PublicKey]struct{}{
+		vaultKey:    {},
+		settingsKey: {},
+	}
+	for _, market := range s.markets {
+		ob, derr := kamino.VanillaObligation(vaultKey, market)
+		if derr != nil {
+			return nil, nil, fmt.Errorf("derive obligation anchor for %s: %w", market, derr)
+		}
+		anchors[ob] = struct{}{}
+	}
+	for _, stable := range s.stables {
+		ata, derr := spl.AssociatedTokenAddress(vaultKey, stable.Mint, stable.TokenProgram)
+		if derr != nil {
+			return nil, nil, fmt.Errorf("derive idle ATA anchor for %s: %w", stable.Mint, derr)
+		}
+		anchors[ata] = struct{}{}
+	}
+
+	parsed := make([]solana.Signature, len(signatures))
+	for i, sig := range signatures {
+		key, perr := solana.SignatureFromBase58(sig)
+		if perr != nil {
+			return nil, nil, fmt.Errorf("invalid candidate unanchored signature %q: %w", sig, perr)
+		}
+		parsed[i] = key
+	}
+
+	for start := 0; start < len(parsed); start += s.batchSize {
+		end := min(start+s.batchSize, len(parsed))
+		batch := parsed[start:end]
+		raw, rerr := s.retry(ctx, len(batch), func(ctx context.Context) (any, error) {
+			return s.client.Executions(ctx, batch, rpc.CommitmentFinalized)
+		})
+		if rerr != nil {
+			return nil, nil, fmt.Errorf("verify unanchored batch [%d:%d] for %s: %w", start, end, vaultKey, rerr)
+		}
+		execs := raw.([]*chain.Execution)
+		for i, sig := range batch {
+			exec := execs[i]
+			if exec == nil {
+				return nil, nil, fmt.Errorf("candidate unanchored transaction %s unavailable from RPC", sig)
+			}
+			if exec.Err != nil {
+				provenUnanchored = append(provenUnanchored, sig.String())
+				continue
+			}
+			touchesVault := false
+			for _, key := range exec.Keys {
+				if _, ok := anchors[key]; ok {
+					touchesVault = true
+					break
+				}
+			}
+			if touchesVault {
+				anchored = append(anchored, sig.String())
+			} else {
+				provenUnanchored = append(provenUnanchored, sig.String())
+			}
+		}
+	}
+	return provenUnanchored, anchored, nil
 }

@@ -35,6 +35,9 @@ func run() error {
 		concurrency      = flag.Int("concurrency", 2, "max concurrent RPC vault audits")
 		rpcRPS           = flag.Float64("rpc-rps", 20, "shared RPC request rate limit (calls/sec)")
 		alwaysScan       = flag.Bool("always-scan", false, "always scan full chain history even when live value covers principal")
+		planCleanup      = flag.Bool("plan-cleanup", false, "verify unanchored DB rows on-chain and plan multi-active-position consolidations")
+		applyUnanchored  = flag.Bool("apply-unanchored", false, "in apply mode, delete proven-unanchored DB rows and re-replay principal")
+		applySplits      = flag.Bool("apply-splits", false, "in apply mode, consolidate duplicate active split positions into the earliest canonical row")
 		databaseURL      = flag.String("database-url", "", "Postgres DSN (defaults to DATABASE_URL or NEON_DATABASE_URL)")
 		rpcURL           = flag.String("rpc-url", "", "Solana JSON-RPC URL (defaults to SOLANA_RPC_URL or HELIUS_RPC_URL)")
 		outPath          = flag.String("out", "", "optional path to write full JSON report")
@@ -87,6 +90,9 @@ func run() error {
 		Limit:            *limit,
 		Concurrency:      *concurrency,
 		AlwaysScanChain:  *alwaysScan,
+		PlanCleanup:      *planCleanup,
+		ApplyUnanchored:  *applyUnanchored,
+		ApplySplits:      *applySplits,
 		Progress: func(done, total int, res earnreconcile.AuditResult) {
 			if *quiet {
 				return
@@ -127,8 +133,8 @@ func run() error {
 }
 
 func printSummary(r earnreconcile.Report) {
-	fmt.Printf("mode=%s vaults=%d clean_repair=%d already_clean=%d needs_review=%d applied=%d apply_failed=%d\n",
-		r.Mode, r.TotalVaults, r.CleanRepair, r.AlreadyClean, r.NeedsReview, r.Applied, r.ApplyFailed)
+	fmt.Printf("mode=%s vaults=%d clean_repair=%d clean_unanchored=%d clean_split=%d already_clean=%d needs_review=%d applied=%d apply_failed=%d\n",
+		r.Mode, r.TotalVaults, r.CleanRepair, r.CleanUnanchoredCleanup, r.CleanSplitConsolidation, r.AlreadyClean, r.NeedsReview, r.Applied, r.ApplyFailed)
 	fmt.Printf("excess_before=%s excess_after=%s\n",
 		formatUSD(r.TotalExcessBefore), formatUSD(r.TotalExcessAfter))
 	if len(r.ReasonCounts) > 0 {
@@ -138,12 +144,15 @@ func printSummary(r earnreconcile.Report) {
 		}
 	}
 	for _, res := range r.Results {
-		if len(r.Results) <= 20 || res.Status == earnreconcile.StatusCleanRepair || res.ApplyError != "" {
+		isClean := res.Status == earnreconcile.StatusCleanRepair ||
+			res.Status == earnreconcile.StatusCleanUnanchoredCleanup ||
+			res.Status == earnreconcile.StatusCleanSplitConsolidation
+		if len(r.Results) <= 20 || isClean || res.ApplyError != "" {
 			live := "n/a"
 			if res.LiveOnChainValueRaw != nil {
 				live = formatUSD(*res.LiveOnChainValueRaw)
 			}
-			fmt.Printf("  %-13s wallet=%s vault=%s stored=%s -> post=%s (live=%s) missing=%d applied=%v",
+			fmt.Printf("  %-25s wallet=%s vault=%s stored=%s -> post=%s (live=%s) missing=%d applied=%v",
 				res.Status, shortKey(res.Scope.WalletAddress), shortKey(res.Scope.VaultPubkey),
 				formatUSD(res.StoredActivePrincipalRaw), formatUSD(res.PostReplayPrincipalRaw),
 				live, len(res.MissingFlows), res.Applied)

@@ -25,6 +25,9 @@ type Options struct {
 	Limit            int
 	Concurrency      int
 	AlwaysScanChain  bool
+	PlanCleanup      bool // verify unanchored recorded rows and plan split consolidations
+	ApplyUnanchored  bool // in apply mode, also execute verified clean_unanchored_cleanup plans
+	ApplySplits      bool // in apply mode, also execute verified clean_split_consolidation plans
 	Progress         func(done, total int, res AuditResult)
 }
 
@@ -82,6 +85,7 @@ func (r *Reconciler) Run(ctx context.Context, opts Options) (Report, error) {
 	}
 
 	alwaysScan := opts.AlwaysScanChain || len(opts.Wallets) > 0
+	planCleanup := opts.PlanCleanup || opts.ApplyUnanchored || opts.ApplySplits
 
 	results := make([]AuditResult, len(scopes))
 	if len(scopes) > 0 {
@@ -100,7 +104,7 @@ func (r *Reconciler) Run(ctx context.Context, opts Options) (Report, error) {
 			go func() {
 				defer wg.Done()
 				for item := range jobs {
-					res := r.AuditVault(ctx, item.scope, minExcess, postTol, alwaysScan)
+					res := r.AuditVaultWithCleanup(ctx, item.scope, minExcess, postTol, alwaysScan, planCleanup)
 					results[item.idx] = res
 					if opts.Progress != nil {
 						progMu.Lock()
@@ -128,16 +132,36 @@ func (r *Reconciler) Run(ctx context.Context, opts Options) (Report, error) {
 		return Report{}, ctx.Err()
 	}
 
-	// Apply repairs strictly sequentially for clean_repair vaults when requested.
+	// Apply repairs strictly sequentially when requested. Additive clean_repair
+	// vaults apply automatically; destructive unanchored cleanups and split
+	// consolidations require explicit opt-in flags.
 	if mode == "apply" {
 		for i := range results {
-			if results[i].Status != StatusCleanRepair {
-				continue
-			}
-			if err := ApplyVaultRepair(ctx, r.pool, results[i]); err != nil {
-				results[i].ApplyError = err.Error()
-			} else {
-				results[i].Applied = true
+			switch results[i].Status {
+			case StatusCleanRepair:
+				if err := ApplyVaultRepair(ctx, r.pool, results[i]); err != nil {
+					results[i].ApplyError = err.Error()
+				} else {
+					results[i].Applied = true
+				}
+			case StatusCleanUnanchoredCleanup:
+				if !opts.ApplyUnanchored {
+					continue
+				}
+				if err := ApplyVaultCleanup(ctx, r.pool, results[i], opts.ApplyUnanchored, opts.ApplySplits); err != nil {
+					results[i].ApplyError = err.Error()
+				} else {
+					results[i].Applied = true
+				}
+			case StatusCleanSplitConsolidation:
+				if !opts.ApplySplits || (results[i].UnanchoredCleanup != nil && !opts.ApplyUnanchored) {
+					continue
+				}
+				if err := ApplyVaultCleanup(ctx, r.pool, results[i], opts.ApplyUnanchored, opts.ApplySplits); err != nil {
+					results[i].ApplyError = err.Error()
+				} else {
+					results[i].Applied = true
+				}
 			}
 		}
 	}
@@ -156,6 +180,10 @@ func (r *Reconciler) Run(ctx context.Context, opts Options) (Report, error) {
 		switch res.Status {
 		case StatusCleanRepair:
 			report.CleanRepair++
+		case StatusCleanUnanchoredCleanup:
+			report.CleanUnanchoredCleanup++
+		case StatusCleanSplitConsolidation:
+			report.CleanSplitConsolidation++
 		case StatusAlreadyClean:
 			report.AlreadyClean++
 		case StatusNeedsReview:
@@ -178,7 +206,7 @@ func (r *Reconciler) Run(ctx context.Context, opts Options) (Report, error) {
 			report.TotalExcessBefore += res.StoredActivePrincipalRaw - refVal
 		}
 		afterPrincipal := res.StoredActivePrincipalRaw
-		if res.Status == StatusCleanRepair {
+		if res.Status == StatusCleanRepair || res.Status == StatusCleanUnanchoredCleanup || res.Status == StatusCleanSplitConsolidation {
 			afterPrincipal = res.PostReplayPrincipalRaw
 		}
 		if afterPrincipal > refVal {
@@ -191,6 +219,13 @@ func (r *Reconciler) Run(ctx context.Context, opts Options) (Report, error) {
 // AuditVault performs a read-only audit of one Earn vault against DB ledger
 // state and finalized on-chain history.
 func (r *Reconciler) AuditVault(ctx context.Context, scope VaultScope, minExcessRaw, postToleranceRaw int64, alwaysScan bool) AuditResult {
+	return r.AuditVaultWithCleanup(ctx, scope, minExcessRaw, postToleranceRaw, alwaysScan, false)
+}
+
+// AuditVaultWithCleanup performs a read-only audit of one Earn vault and, when
+// planCleanup is true, verifies unanchored DB rows on-chain and plans split
+// consolidations.
+func (r *Reconciler) AuditVaultWithCleanup(ctx context.Context, scope VaultScope, minExcessRaw, postToleranceRaw int64, alwaysScan, planCleanup bool) AuditResult {
 	res := AuditResult{Scope: scope}
 
 	ledger, err := LoadVaultLedger(ctx, r.pool, scope)
@@ -199,12 +234,18 @@ func (r *Reconciler) AuditVault(ctx context.Context, scope VaultScope, minExcess
 		res.Reasons = append(res.Reasons, "load_ledger_error:"+err.Error())
 		return res
 	}
-	return r.AuditLoadedVault(ctx, ledger, minExcessRaw, postToleranceRaw, alwaysScan)
+	return r.AuditLoadedVaultWithCleanup(ctx, ledger, minExcessRaw, postToleranceRaw, alwaysScan, planCleanup)
 }
 
 // AuditLoadedVault evaluates an already-loaded VaultLedger against ChainReader.
 // Exposed for deterministic unit and DB integration tests.
 func (r *Reconciler) AuditLoadedVault(ctx context.Context, ledger VaultLedger, minExcessRaw, postToleranceRaw int64, alwaysScan bool) AuditResult {
+	return r.AuditLoadedVaultWithCleanup(ctx, ledger, minExcessRaw, postToleranceRaw, alwaysScan, false)
+}
+
+// AuditLoadedVaultWithCleanup evaluates an already-loaded VaultLedger and
+// optionally verifies unanchored rows and plans multi-active-position splits.
+func (r *Reconciler) AuditLoadedVaultWithCleanup(ctx context.Context, ledger VaultLedger, minExcessRaw, postToleranceRaw int64, alwaysScan, planCleanup bool) AuditResult {
 	res := AuditResult{
 		Scope:               ledger.Scope,
 		RecordedDeposits:    len(ledger.Deposits),
@@ -435,11 +476,30 @@ func (r *Reconciler) AuditLoadedVault(ctx context.Context, ledger VaultLedger, m
 	var assigned []ChainFlow
 	var postOutcome ReplayOutcome
 	hasPost := false
+	nonAutoAmbigCount := len(ambiguous)
+
+	tryCleanup := func() bool {
+		if !planCleanup || scanned.Truncated || !preMatches || nonAutoAmbigCount > 0 {
+			return false
+		}
+		settingsKey, serr := solana.PublicKeyFromBase58(ledger.Scope.Settings)
+		if serr != nil {
+			return false
+		}
+		return r.tryPlanCleanup(
+			ctx, ledger, vaultKey, settingsKey, liveVal, postToleranceRaw,
+			missing, unmatchedPulls, fallbackReserve, fallbackMarket,
+			res.UnanchoredRecordedSigs, lastHoldingSlotByPos, &res,
+		)
+	}
 
 	if len(missing) > 0 {
 		var assignErr string
 		assigned, assignErr = AssignFlowPositions(ledger, missing)
 		if assignErr != "" {
+			if tryCleanup() {
+				return res
+			}
 			for _, p := range unmatchedPulls {
 				ambiguous = append(ambiguous, p.amb)
 			}
@@ -459,6 +519,9 @@ func (r *Reconciler) AuditLoadedVault(ctx context.Context, ledger VaultLedger, m
 		var postErr error
 		postOutcome, postErr = ReplayLedger(ledger, assigned)
 		if postErr != nil {
+			if tryCleanup() {
+				return res
+			}
 			for _, p := range unmatchedPulls {
 				ambiguous = append(ambiguous, p.amb)
 			}
@@ -500,6 +563,9 @@ func (r *Reconciler) AuditLoadedVault(ctx context.Context, ledger VaultLedger, m
 			if len(res.Reasons) == 0 {
 				res.Reasons = append(res.Reasons, "no_drift")
 			}
+			return res
+		}
+		if tryCleanup() {
 			return res
 		}
 		res.Status = StatusNeedsReview
@@ -571,6 +637,9 @@ func (r *Reconciler) AuditLoadedVault(ctx context.Context, ledger VaultLedger, m
 
 	if !preMatches || len(ambiguous) > 0 || len(res.UnanchoredRecordedSigs) > 0 || scanned.Truncated || closedNonZero ||
 		postOutcome.TotalPrincipalRaw > liveVal+postToleranceRaw || postOutcome.TotalPrincipalRaw < 0 {
+		if tryCleanup() {
+			return res
+		}
 		res.Status = StatusNeedsReview
 		return res
 	}

@@ -17,9 +17,11 @@ const DefaultPostToleranceRaw int64 = 100_000
 type Status string
 
 const (
-	StatusCleanRepair  Status = "clean_repair"
-	StatusAlreadyClean Status = "already_clean"
-	StatusNeedsReview  Status = "needs_review"
+	StatusCleanRepair             Status = "clean_repair"
+	StatusCleanUnanchoredCleanup  Status = "clean_unanchored_cleanup"
+	StatusCleanSplitConsolidation Status = "clean_split_consolidation"
+	StatusAlreadyClean            Status = "already_clean"
+	StatusNeedsReview             Status = "needs_review"
 )
 
 // FlowKind distinguishes backfilled deposits from withdrawals.
@@ -182,45 +184,67 @@ type PositionRepair struct {
 	LastHoldingSlot        int64  `json:"last_holding_slot"`
 }
 
+// UnanchoredCleanupPlan records recorded DB rows proven on-chain to never touch
+// the vault, settings, obligations, or idle ATAs (or to have failed on-chain).
+type UnanchoredCleanupPlan struct {
+	DepositIDs         []int64  `json:"deposit_ids,omitempty"`
+	WithdrawalIDs      []int64  `json:"withdrawal_ids,omitempty"`
+	HoldingEventIDs    []int64  `json:"holding_event_ids,omitempty"`
+	VerifiedSignatures []string `json:"verified_signatures,omitempty"`
+}
+
+// SplitConsolidationPlan merges duplicate active user_yield_positions rows for
+// a single Squads vault into the earliest canonical active position.
+type SplitConsolidationPlan struct {
+	KeepPositionID       int64   `json:"keep_position_id"`
+	DropPositionIDs      []int64 `json:"drop_position_ids"`
+	DemoteInitHoldingIDs []int64 `json:"demote_init_holding_ids,omitempty"`
+	ReassignHoldingCount int     `json:"reassign_holding_count"`
+}
+
 // AuditResult is the full reconciliation outcome for one vault.
 type AuditResult struct {
-	Scope                    VaultScope       `json:"scope"`
-	Status                   Status           `json:"status"`
-	Reasons                  []string         `json:"reasons,omitempty"`
-	StoredActivePrincipalRaw int64            `json:"stored_active_principal_raw"`
-	PreReplayPrincipalRaw    int64            `json:"pre_replay_principal_raw"`
-	PostReplayPrincipalRaw   int64            `json:"post_replay_principal_raw"`
-	StoredPositionCurrentRaw int64            `json:"stored_position_current_raw"`
-	LiveOnChainValueRaw      *int64           `json:"live_onchain_value_raw,omitempty"`
-	LiveOnChainSlot          uint64           `json:"live_onchain_slot,omitempty"`
-	HasPositionHistory       bool             `json:"has_position_history"`
-	RecordedDeposits         int              `json:"recorded_deposits"`
-	RecordedWithdrawals      int              `json:"recorded_withdrawals"`
-	ScannedSignatures        int              `json:"scanned_signatures"`
-	FetchedTransactions      int              `json:"fetched_transactions"`
-	MissingFlows             []ChainFlow      `json:"missing_flows,omitempty"`
-	AmbiguousTxs             []AmbiguousTx    `json:"ambiguous_txs,omitempty"`
-	UnanchoredRecordedSigs   []string         `json:"unanchored_recorded_sigs,omitempty"`
-	PositionRepairs          []PositionRepair `json:"position_repairs,omitempty"`
-	Applied                  bool             `json:"applied,omitempty"`
-	ApplyError               string           `json:"apply_error,omitempty"`
+	Scope                    VaultScope              `json:"scope"`
+	Status                   Status                  `json:"status"`
+	Reasons                  []string                `json:"reasons,omitempty"`
+	StoredActivePrincipalRaw int64                   `json:"stored_active_principal_raw"`
+	PreReplayPrincipalRaw    int64                   `json:"pre_replay_principal_raw"`
+	PostReplayPrincipalRaw   int64                   `json:"post_replay_principal_raw"`
+	StoredPositionCurrentRaw int64                   `json:"stored_position_current_raw"`
+	LiveOnChainValueRaw      *int64                  `json:"live_onchain_value_raw,omitempty"`
+	LiveOnChainSlot          uint64                  `json:"live_onchain_slot,omitempty"`
+	HasPositionHistory       bool                    `json:"has_position_history"`
+	RecordedDeposits         int                     `json:"recorded_deposits"`
+	RecordedWithdrawals      int                     `json:"recorded_withdrawals"`
+	ScannedSignatures        int                     `json:"scanned_signatures"`
+	FetchedTransactions      int                     `json:"fetched_transactions"`
+	MissingFlows             []ChainFlow             `json:"missing_flows,omitempty"`
+	AmbiguousTxs             []AmbiguousTx           `json:"ambiguous_txs,omitempty"`
+	UnanchoredRecordedSigs   []string                `json:"unanchored_recorded_sigs,omitempty"`
+	UnanchoredCleanup        *UnanchoredCleanupPlan  `json:"unanchored_cleanup,omitempty"`
+	SplitConsolidation       *SplitConsolidationPlan `json:"split_consolidation,omitempty"`
+	PositionRepairs          []PositionRepair        `json:"position_repairs,omitempty"`
+	Applied                  bool                    `json:"applied,omitempty"`
+	ApplyError               string                  `json:"apply_error,omitempty"`
 }
 
 // Report aggregates audit and optional apply results across a cohort of vaults.
 type Report struct {
-	Mode              string         `json:"mode"`
-	GeneratedAt       time.Time      `json:"generated_at"`
-	CutoffUTC         string         `json:"cutoff_utc"`
-	MinExcessRaw      int64          `json:"min_excess_raw"`
-	PostToleranceRaw  int64          `json:"post_tolerance_raw"`
-	TotalVaults       int            `json:"total_vaults"`
-	CleanRepair       int            `json:"clean_repair"`
-	AlreadyClean      int            `json:"already_clean"`
-	NeedsReview       int            `json:"needs_review"`
-	Applied           int            `json:"applied"`
-	ApplyFailed       int            `json:"apply_failed"`
-	TotalExcessBefore int64          `json:"total_excess_before_raw"`
-	TotalExcessAfter  int64          `json:"total_excess_after_raw"`
-	ReasonCounts      map[string]int `json:"reason_counts,omitempty"`
-	Results           []AuditResult  `json:"results"`
+	Mode                    string         `json:"mode"`
+	GeneratedAt             time.Time      `json:"generated_at"`
+	CutoffUTC               string         `json:"cutoff_utc"`
+	MinExcessRaw            int64          `json:"min_excess_raw"`
+	PostToleranceRaw        int64          `json:"post_tolerance_raw"`
+	TotalVaults             int            `json:"total_vaults"`
+	CleanRepair             int            `json:"clean_repair"`
+	CleanUnanchoredCleanup  int            `json:"clean_unanchored_cleanup"`
+	CleanSplitConsolidation int            `json:"clean_split_consolidation"`
+	AlreadyClean            int            `json:"already_clean"`
+	NeedsReview             int            `json:"needs_review"`
+	Applied                 int            `json:"applied"`
+	ApplyFailed             int            `json:"apply_failed"`
+	TotalExcessBefore       int64          `json:"total_excess_before_raw"`
+	TotalExcessAfter        int64          `json:"total_excess_after_raw"`
+	ReasonCounts            map[string]int `json:"reason_counts,omitempty"`
+	Results                 []AuditResult  `json:"results"`
 }
