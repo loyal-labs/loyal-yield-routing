@@ -141,9 +141,9 @@ func buildAuth(appDB *pgxpool.Pool, sessionGranted bool) (*webapp.Auth, *chain.C
 	return auth, rpcClient, err
 }
 
-type grantVerdicts struct{ Content, Stats, Session, EarnMax, Push, Yield, WithdrawalConsent, WithdrawalAttempt, WithdrawalStatus, ReleaseControl bool }
+type grantVerdicts struct{ Content, Stats, Session, EarnMax, AgentBeta, Push, Yield, WithdrawalConsent, WithdrawalAttempt, WithdrawalStatus, ReleaseControl bool }
 
-type grantStates struct{ Content, Stats, Session, EarnMax, Push, Yield, WithdrawalConsent, WithdrawalAttempt, WithdrawalStatus, ReleaseControl webapp.GrantStatus }
+type grantStates struct{ Content, Stats, Session, EarnMax, AgentBeta, Push, Yield, WithdrawalConsent, WithdrawalAttempt, WithdrawalStatus, ReleaseControl webapp.GrantStatus }
 
 type grantCheckEntry struct {
 	status *webapp.GrantStatus
@@ -158,6 +158,7 @@ func (s *grantStates) entries(appDB, yieldDB *pgxpool.Pool) []grantCheckEntry {
 		{&s.Stats, appDB, "earn stats", webapp.StatsGrants},
 		{&s.Session, appDB, "session routes", webapp.AuthGrants},
 		{&s.EarnMax, appDB, "Earn MAX routes", webapp.EarnMaxGrants},
+		{&s.AgentBeta, appDB, "Agent beta invite routes", webapp.AgentBetaGrants},
 		{&s.Push, appDB, "push tokens", webapp.PushGrants},
 		{&s.Yield, yieldDB, "Earn MAX route state", webapp.YieldGrants},
 		{&s.WithdrawalConsent, yieldDB, "Earn MAX withdrawal consent", webapp.WithdrawalConsentGrants},
@@ -173,6 +174,7 @@ func (s grantStates) verdicts() grantVerdicts {
 		Stats:             s.Stats == webapp.GrantHeld,
 		Session:           s.Session == webapp.GrantHeld,
 		EarnMax:           s.EarnMax == webapp.GrantHeld,
+		AgentBeta:         s.AgentBeta == webapp.GrantHeld,
 		Push:              s.Push == webapp.GrantHeld,
 		Yield:             s.Yield == webapp.GrantHeld,
 		WithdrawalConsent: s.WithdrawalConsent == webapp.GrantHeld,
@@ -185,7 +187,7 @@ func (s grantStates) verdicts() grantVerdicts {
 func (s grantStates) pending() int {
 	n := 0
 	for _, status := range []webapp.GrantStatus{
-		s.Content, s.Stats, s.Session, s.EarnMax, s.Push,
+		s.Content, s.Stats, s.Session, s.EarnMax, s.AgentBeta, s.Push,
 		s.Yield, s.WithdrawalConsent, s.WithdrawalAttempt, s.WithdrawalStatus, s.ReleaseControl,
 	} {
 		if status == webapp.GrantError {
@@ -435,6 +437,16 @@ func assembleWebHandler(
 		cfg.Auth = auth
 		cfg.EarnMax = earnMax(rpcClient, grants, yieldDB)
 		cfg.PushDB = grants.Push
+		if grants.AgentBeta {
+			if mode, err := webapp.ParseAgentBetaGateMode(os.Getenv("AGENT_BETA_GATE_MODE")); err != nil {
+				degraded("Agent beta invite routes", err)
+			} else {
+				cfg.AgentBeta = &webapp.AgentBeta{
+					Store:    webapp.NewAgentBetaStore(appDB),
+					GateMode: mode,
+				}
+			}
+		}
 	}
 	if earnBase != nil {
 		cloned := *earnBase

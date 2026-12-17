@@ -34,10 +34,13 @@ export const routes: RouteRow[] = [
   { next: "blog/[slug]/page.tsx", path: "/blog/$slug", kind: "page", host: "site", owner: "G4" },
   { next: "app/layout.tsx", path: "/app", kind: "layout", host: "app", owner: "G2" },
   { next: "app/page.tsx", path: "/app", kind: "page", host: "app", owner: "G2" },
+  { next: "app/agents/page.tsx", path: "/app/agents", kind: "page", host: "app", owner: "G2" },
+  { next: "app/agent-approve/[intentId]/page.tsx", path: "/app/agent-approve/$intentId", kind: "page", host: "app", owner: "G2" },
   { next: "app/invite/page.tsx", path: "/app/invite", kind: "page", host: "app", owner: "G2" },
   { next: "app/policies/page.tsx", path: "/app/policies", kind: "page", host: "app", owner: "G2" },
   { next: "app/settings/page.tsx", path: "/app/settings", kind: "page", host: "app", owner: "G2" },
   { next: "app/cherry/layout.tsx", path: "/app/cherry", kind: "layout", host: "app", owner: "G2" },
   { next: "app/cherry/page.tsx", path: "/app/cherry", kind: "page", host: "app", owner: "G2" },
+  { next: "oauth/authorize/page.tsx", path: "/oauth/authorize", kind: "page", host: "app", owner: "G2" },
   { next: "dev/txv1/page.tsx", path: "/dev/txv1", kind: "page", host: "app", owner: "G2" },
 ];

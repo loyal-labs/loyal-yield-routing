@@ -77,6 +77,17 @@ var EarnMaxGrants = []Grant{
 	TableGrant("earn_max_invite_redemptions", "INSERT"),
 }
 
+var AgentBetaGrants = []Grant{
+	TableGrant("agent_beta_invites", "SELECT"),
+	TableGrant("agent_beta_invites", "UPDATE"),
+	TableGrant("agent_beta_access", "SELECT"),
+	TableGrant("agent_beta_access", "INSERT"),
+	TableGrant("agent_beta_access", "UPDATE"),
+	TableGrant("agent_beta_waitlist", "SELECT"),
+	TableGrant("agent_beta_waitlist", "INSERT"),
+	TableGrant("agent_beta_waitlist", "UPDATE"),
+}
+
 var PushGrants = []Grant{
 	TableGrant("push_tokens", "SELECT"),
 	TableGrant("push_tokens", "INSERT"),

@@ -34,6 +34,7 @@ type Config struct {
 	Auth        *Auth
 	EarnMax     *EarnMax
 	Earn        *Earn
+	AgentBeta   *AgentBeta
 	PushDB      bool
 	WalletPush  *WalletPush
 	ContentDB   bool
@@ -104,6 +105,9 @@ func registerAPI(api huma.API, cfg Config) {
 		}
 		if cfg.PushDB {
 			registerPush(api, cfg.Auth, cfg.AppDB)
+		}
+		if cfg.AgentBeta != nil && cfg.AgentBeta.Store != nil {
+			newAgentBetaRoutes(cfg.Auth, *cfg.AgentBeta).register(api)
 		}
 	}
 	if cfg.WalletPush != nil && cfg.WalletPush.Secret != "" {

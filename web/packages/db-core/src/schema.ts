@@ -884,6 +884,102 @@ export type EarnMaxInviteRedemption =
 export type InsertEarnMaxInviteRedemption =
   typeof earnMaxInviteRedemptions.$inferInsert;
 
+// External AI Agent Access private beta invites, admitted wallets and waitlist.
+// Invites unlock all shipped agent features (binary access, no per-cohort tiers).
+export const agentBetaInvites = pgTable(
+  "agent_beta_invites",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    codeHashSha256: text("code_hash_sha256").notNull(),
+    codePrefix: text("code_prefix").notNull(),
+    label: text("label"),
+    maxUses: integer("max_uses").default(1).notNull(),
+    useCount: integer("use_count").default(0).notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    createdBy: text("created_by").notNull(),
+    disabledAt: timestamp("disabled_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("agent_beta_invites_code_hash_uidx").on(table.codeHashSha256),
+    index("agent_beta_invites_created_at_idx").on(table.createdAt),
+    check("agent_beta_invites_max_uses_positive", sql`${table.maxUses} > 0`),
+    check(
+      "agent_beta_invites_use_count_bounds",
+      sql`${table.useCount} >= 0 AND ${table.useCount} <= ${table.maxUses}`
+    ),
+  ]
+);
+
+export type AgentBetaInvite = typeof agentBetaInvites.$inferSelect;
+export type InsertAgentBetaInvite = typeof agentBetaInvites.$inferInsert;
+
+export const agentBetaAccess = pgTable(
+  "agent_beta_access",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    userId: uuid("user_id").references(() => appUsers.id, {
+      onDelete: "set null",
+    }),
+    walletAddress: text("wallet_address").notNull(),
+    settingsPda: text("settings_pda").default("").notNull(),
+    inviteId: uuid("invite_id").references(() => agentBetaInvites.id, {
+      onDelete: "set null",
+    }),
+    invitedByUserId: uuid("invited_by_user_id").references(() => appUsers.id, {
+      onDelete: "set null",
+    }),
+    inviteQuota: integer("invite_quota").default(0).notNull(),
+    note: text("note"),
+    grantedAt: timestamp("granted_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex("agent_beta_access_wallet_uidx").on(table.walletAddress),
+    uniqueIndex("agent_beta_access_user_uidx")
+      .on(table.userId)
+      .where(sql`${table.userId} IS NOT NULL`),
+    index("agent_beta_access_invite_idx").on(table.inviteId),
+    check(
+      "agent_beta_access_invite_quota_nonnegative",
+      sql`${table.inviteQuota} >= 0`
+    ),
+  ]
+);
+
+export type AgentBetaAccess = typeof agentBetaAccess.$inferSelect;
+export type InsertAgentBetaAccess = typeof agentBetaAccess.$inferInsert;
+
+export const agentBetaWaitlist = pgTable(
+  "agent_beta_waitlist",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    userId: uuid("user_id").references(() => appUsers.id, {
+      onDelete: "set null",
+    }),
+    walletAddress: text("wallet_address").notNull(),
+    email: text("email"),
+    preferredAssistant: text("preferred_assistant"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("agent_beta_waitlist_wallet_uidx").on(table.walletAddress),
+    index("agent_beta_waitlist_created_at_idx").on(table.createdAt),
+  ]
+);
+
+export type AgentBetaWaitlist = typeof agentBetaWaitlist.$inferSelect;
+export type InsertAgentBetaWaitlist = typeof agentBetaWaitlist.$inferInsert;
+
 export const appUserSmartAccounts = pgTable(
   "app_user_smart_accounts",
   {

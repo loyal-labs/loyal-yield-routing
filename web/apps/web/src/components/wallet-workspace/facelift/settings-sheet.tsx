@@ -2,6 +2,7 @@
 
 import type { SmartAccountPolicySnapshot } from "@loyal-labs/smart-account-vaults";
 import Image from "next/image";
+import { useRouter } from "next/navigation";
 import { useWallet } from "@solana/wallet-adapter-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { PrivyAccountPanel } from "@/components/auth/privy-account-panel";
@@ -128,6 +129,7 @@ export function SettingsSheet({
   updates: PolicyUpdates;
 }) {
   const { isDark, toggleTheme } = useTheme();
+  const router = useRouter();
   const { isAuthenticated, launched, user } = useAuthSession();
   const invite = useInviteLink(isOpen && isAuthenticated && launched);
   const { wallet, publicKey } = useWallet();
@@ -231,6 +233,17 @@ export function SettingsSheet({
   const accountRows = (
     <>
       {policyRow}
+      <SettingsRow
+        icon="settings/key.svg"
+        title="Connected AI Agents"
+        subtitle="Private beta · ChatGPT, Claude, Grok, Dot"
+        onClick={() => {
+          onClose();
+          router.push("/app/agents");
+        }}
+      >
+        <Chevron />
+      </SettingsRow>
       {launched ? (
         <>
           <div className="flex items-center pr-4">
