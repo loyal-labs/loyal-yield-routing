@@ -110,8 +110,10 @@ const pages = routes
   .flatMap((route) => {
     if (route.path === "/blog/$slug")
       return blogSlugs.map((slug) => ({ ...route, path: `/blog/${slug}` }));
-    if (route.path.includes("$"))
+    if (route.path.includes("$")) {
+      if (route.host === "app") return [route];
       throw new Error(`Unexpanded page route: ${route.path}`);
+    }
     return [route];
   });
 writeFileSync(

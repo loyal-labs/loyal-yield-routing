@@ -93,3 +93,28 @@ func TestPageManifestRequiredForReadiness(t *testing.T) {
 		}
 	}
 }
+
+func TestDynamicAppRoutePatternsServeSPAShell(t *testing.T) {
+	files := fstest.MapFS{
+		"index.html":      {Data: []byte("shell")},
+		"page-paths.json": {Data: []byte(`["/", "/app", "/app/agents", "/app/agents/pair/$code", "/app/agent-approve/$intentId"]`)},
+	}
+	handler := site(Config{Dist: files, AppHost: "app.askloyal.com"})
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"/app/agent-approve/550e8400-e29b-41d4-a716-446655440000", http.StatusOK},
+		{"/app/agents/pair/LOYAL-9K4M", http.StatusOK},
+		{"/app/agent-approve/a/b", http.StatusNotFound},
+		{"/app/unknown/route", http.StatusNotFound},
+	} {
+		req := httptest.NewRequest("GET", tc.path, nil)
+		req.Host = "app.askloyal.com"
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != tc.want {
+			t.Fatalf("%s: got %d, want %d", tc.path, w.Code, tc.want)
+		}
+	}
+}
