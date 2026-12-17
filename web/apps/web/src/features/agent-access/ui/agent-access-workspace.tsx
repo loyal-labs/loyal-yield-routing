@@ -22,6 +22,8 @@ import {
 import { SheetReveal } from "@/components/wallet-workspace/facelift/sheet-reveal";
 import type { WorkspacePage } from "@/components/wallet-workspace/facelift/shell";
 import { SlidingTabs } from "@/components/wallet-workspace/facelift/sliding-tabs";
+import { useSignInModal } from "@/contexts/sign-in-modal-context";
+import { useAuthCapability } from "@/lib/auth/capability";
 
 import {
   confirmAgentPoliciesActivated,
@@ -125,7 +127,11 @@ function AgentExplainerCard({
       <div className="min-h-0 flex-1 overflow-y-auto pb-4">
         {tab === "How it works" || !isPreview ? (
           <div className="flex flex-col items-center">
-            <div className="flex w-full flex-col items-center gap-3 px-6 pt-5 pb-3 text-center">
+            <div
+              className={`flex w-full flex-col items-center gap-3 px-6 pb-3 text-center ${
+                isPreview ? "pt-5" : "pt-8"
+              }`}
+            >
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 alt=""
@@ -267,15 +273,20 @@ export function AgentAccessWorkspace({
   const searchParams = useSearchParams();
   const { connection } = useConnection();
   const { publicKey, sendTransaction } = useWallet();
+  const { isHydrated, isSignedIn } = useAuthCapability();
+  const { open: openSignIn } = useSignInModal();
   const requestedView = searchParams.get("view");
   const requestedScenario = searchParams.get("scenario");
   const forcePreview = searchParams.get("preview") === "1";
+  const isProdHost =
+    typeof window !== "undefined" &&
+    window.location.hostname === "app.askloyal.com";
+  const isPreview = forcePreview && !isProdHost;
 
   const initialUnlocked =
-    requestedView !== null && requestedView !== "gate";
+    isPreview && requestedView !== null && requestedView !== "gate";
 
-  const [loadingStatus, setLoadingStatus] = useState(!forcePreview);
-  const [isPreview, setIsPreview] = useState(forcePreview);
+  const [loadingStatus, setLoadingStatus] = useState(!isPreview);
   const [betaStatus, setBetaStatus] = useState<AgentBetaStatus>({
     admitted: initialUnlocked,
     gateMode: "invite_only",
@@ -284,16 +295,16 @@ export function AgentAccessWorkspace({
   });
 
   const [subView, setSubView] = useState<MiddleSubView>(
-    requestedView === "connect"
+    isPreview && requestedView === "connect"
       ? "connect"
-      : requestedView === "limits"
+      : isPreview && requestedView === "limits"
       ? "limits"
       : "hub"
   );
 
   // Native 400px Loyal SheetReveal overlays
   const [approvalScenarioId, setApprovalScenarioId] = useState<string | null>(
-    requestedView === "approve"
+    isPreview && requestedView === "approve"
       ? requestedScenario ?? APPROVAL_SCENARIOS[0].id
       : null
   );
@@ -306,7 +317,7 @@ export function AgentAccessWorkspace({
     mode: "oauth" | "pairing";
     assistant: AssistantId;
   }>({
-    open: requestedView === "consent",
+    open: isPreview && requestedView === "consent",
     mode: searchParams.get("mode") === "pairing" ? "pairing" : "oauth",
     assistant: "chatgpt",
   });
@@ -315,14 +326,14 @@ export function AgentAccessWorkspace({
 
   // Workspace data
   const [grants, setGrants] = useState<ConnectedAgentGrant[]>(
-    INITIAL_CONNECTED_GRANTS
+    isPreview ? INITIAL_CONNECTED_GRANTS : []
   );
   const [activity, setActivity] = useState<AgentActivityEvent[]>(
-    INITIAL_AGENT_ACTIVITY
+    isPreview ? INITIAL_AGENT_ACTIVITY : []
   );
   const [allPaused, setAllPaused] = useState(false);
   const [destinations, setDestinations] = useState<TrustedDestination[]>(
-    INITIAL_TRUSTED_DESTINATIONS
+    isPreview ? INITIAL_TRUSTED_DESTINATIONS : []
   );
   const [openCapEnabled, setOpenCapEnabled] = useState(false);
   const [openPerTxUsd, setOpenPerTxUsd] = useState(50);
@@ -365,17 +376,34 @@ export function AgentAccessWorkspace({
   useEscapeOverlay(infoSheetOpen, () => setInfoSheetOpen(false));
 
   useEffect(() => {
-    if (forcePreview) {
-      setIsPreview(true);
+    if (isPreview) {
+      setLoadingStatus(false);
+      return;
+    }
+    if (!isHydrated) {
+      setLoadingStatus(true);
+      return;
+    }
+    if (!isSignedIn) {
+      setBetaStatus({
+        admitted: false,
+        gateMode: "invite_only",
+        waitlisted: false,
+        preferredAssistant: null,
+      });
+      setGrants([]);
+      setActivity([]);
+      setLiveIntents([]);
+      setLivePolicies([]);
       setLoadingStatus(false);
       return;
     }
 
     let cancelled = false;
+    setLoadingStatus(true);
     void fetchAgentBetaStatus().then((status) => {
       if (cancelled) return;
       if (status) {
-        setIsPreview(false);
         setBetaStatus(status);
         if (status.admitted || status.gateMode === "open") {
           void fetchAgentGrants().then((snapshot) => {
@@ -398,14 +426,19 @@ export function AgentAccessWorkspace({
           });
         }
       } else {
-        setIsPreview(true);
+        setBetaStatus({
+          admitted: false,
+          gateMode: "invite_only",
+          waitlisted: false,
+          preferredAssistant: null,
+        });
       }
       setLoadingStatus(false);
     });
     return () => {
       cancelled = true;
     };
-  }, [forcePreview]);
+  }, [isPreview, isHydrated, isSignedIn]);
 
   const refreshLiveGrants = async () => {
     const [snapshot, intents, pols, summary] = await Promise.all([
@@ -751,6 +784,8 @@ export function AgentAccessWorkspace({
               onJoinWaitlist={handleJoinWaitlist}
               onOpenInfo={() => setInfoSheetOpen(true)}
               onRedeem={handleRedeem}
+              onSignIn={openSignIn}
+              requiresSignIn={!isPreview && isHydrated && !isSignedIn}
               waitlisted={betaStatus.waitlisted}
             />
           </PaneReveal>
@@ -762,15 +797,21 @@ export function AgentAccessWorkspace({
                   onBack={() => setSubView("hub")}
                   onCreateKey={isPreview ? undefined : handleCreateLiveKey}
                   onKeyCreated={handleKeyCreated}
-                  onPreviewConsent={(assistant) =>
-                    setConsentSheet({ open: true, mode: "oauth", assistant })
+                  onPreviewConsent={
+                    isPreview
+                      ? (assistant) =>
+                          setConsentSheet({ open: true, mode: "oauth", assistant })
+                      : undefined
                   }
-                  onPreviewPairing={() =>
-                    setConsentSheet({
-                      open: true,
-                      mode: "pairing",
-                      assistant: "other",
-                    })
+                  onPreviewPairing={
+                    isPreview
+                      ? () =>
+                          setConsentSheet({
+                            open: true,
+                            mode: "pairing",
+                            assistant: "other",
+                          })
+                      : undefined
                   }
                 />
               ) : subView === "limits" ? (

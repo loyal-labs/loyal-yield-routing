@@ -28,6 +28,8 @@ export function AgentBetaInviteGate({
   onBack,
   onOpenInfo,
   isPreview,
+  requiresSignIn = false,
+  onSignIn,
   waitlisted,
   initialAssistant = "chatgpt",
   onRedeem,
@@ -37,6 +39,8 @@ export function AgentBetaInviteGate({
   onBack?: () => void;
   onOpenInfo?: () => void;
   isPreview: boolean;
+  requiresSignIn?: boolean;
+  onSignIn?: () => void;
   waitlisted: boolean;
   initialAssistant?: AssistantId;
   onRedeem: (code: string) => Promise<BetaRedeemResult>;
@@ -63,8 +67,10 @@ export function AgentBetaInviteGate({
   const errorId = useId();
 
   useEffect(() => {
-    inputRef.current?.focus();
-  }, []);
+    if (!requiresSignIn) {
+      inputRef.current?.focus();
+    }
+  }, [requiresSignIn]);
 
   const triggerShake = () => {
     if (!rowRef.current) return;
@@ -172,12 +178,24 @@ export function AgentBetaInviteGate({
           <h2 className="max-w-[260px] font-bold text-[28px] text-foreground uppercase leading-8 tracking-[-0.28px]">
             AI Agents are invite only
           </h2>
-          <p className="max-w-[260px] text-[16px] text-muted-foreground leading-5 tracking-[-0.16px]">
-            If you have a private beta code, enter it below
+          <p className="max-w-[280px] text-[16px] text-muted-foreground leading-5 tracking-[-0.16px]">
+            {requiresSignIn
+              ? "Connect your wallet to enter a private beta code or join the waitlist"
+              : "If you have a private beta code, enter it below"}
           </p>
         </div>
 
-        {/* One real input under six drawn cells — exact EarnMaxInvitePane pattern */}
+        {requiresSignIn ? (
+          <button
+            className="t-hover flex h-12 items-center justify-center rounded-full bg-foreground px-7 font-medium text-[16px] text-background leading-5 hover:-translate-y-0.5 hover:bg-foreground/90 active:translate-y-0"
+            onClick={onSignIn}
+            type="button"
+          >
+            Connect wallet
+          </button>
+        ) : (
+          <>
+            {/* One real input under six drawn cells — exact EarnMaxInvitePane pattern */}
         <label
           className={`${styles.field} relative flex w-full flex-col items-center`}
         >
@@ -306,24 +324,26 @@ export function AgentBetaInviteGate({
           )}
         </div>
 
-        {isPreview ? (
-          <div className="mt-6 flex items-center gap-2 text-[13px] text-muted-foreground">
-            <button
-              className="t-hover rounded-full bg-accent px-3.5 py-1.5 font-medium text-foreground hover:bg-accent-selected"
-              onClick={() => handleChange(PREVIEW_INVITE_CODE)}
-              type="button"
-            >
-              Use demo code {PREVIEW_INVITE_CODE}
-            </button>
-            <button
-              className="t-hover rounded-full bg-accent px-3 py-1.5 text-muted-foreground hover:bg-accent-selected hover:text-foreground"
-              onClick={() => handleChange("BAD000")}
-              type="button"
-            >
-              Test invalid
-            </button>
-          </div>
-        ) : null}
+            {isPreview ? (
+              <div className="mt-6 flex items-center gap-2 text-[13px] text-muted-foreground">
+                <button
+                  className="t-hover rounded-full bg-accent px-3.5 py-1.5 font-medium text-foreground hover:bg-accent-selected"
+                  onClick={() => handleChange(PREVIEW_INVITE_CODE)}
+                  type="button"
+                >
+                  Use demo code {PREVIEW_INVITE_CODE}
+                </button>
+                <button
+                  className="t-hover rounded-full bg-accent px-3 py-1.5 text-muted-foreground hover:bg-accent-selected hover:text-foreground"
+                  onClick={() => handleChange("BAD000")}
+                  type="button"
+                >
+                  Test invalid
+                </button>
+              </div>
+            ) : null}
+          </>
+        )}
       </div>
     </section>
   );
