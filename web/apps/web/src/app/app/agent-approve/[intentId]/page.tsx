@@ -2,9 +2,14 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useEffect, useState } from "react";
 
 import { ThemedIcon } from "@/components/wallet-workspace/facelift/themed-icon";
-import { ApprovalScreenView } from "@/features/agent-access";
+import {
+  ApprovalScreenView,
+  inspectAgentIntent,
+  type LiveApprovalIntent,
+} from "@/features/agent-access";
 import { useTheme } from "@/hooks/use-theme";
 
 const ASSET_BASE = "/wallet-workspace/facelift";
@@ -13,7 +18,21 @@ export default function AppAgentApprovePage() {
   const pathname = usePathname();
   const { isDark, toggleTheme } = useTheme();
   const segments = pathname.split("/").filter(Boolean);
-  const intentId = segments[segments.length - 1];
+  const intentId = segments[segments.length - 1] ?? "";
+  const [liveIntent, setLiveIntent] = useState<LiveApprovalIntent | null>(null);
+
+  useEffect(() => {
+    if (!intentId) return;
+    let cancelled = false;
+    void inspectAgentIntent(intentId).then((found) => {
+      if (!cancelled && found) {
+        setLiveIntent(found);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [intentId]);
 
   return (
     <div className="flex min-h-dvh w-full flex-col items-center bg-muted px-2 py-4 text-foreground sm:justify-center sm:p-6">
@@ -49,7 +68,11 @@ export default function AppAgentApprovePage() {
       </div>
 
       <main className="flex w-full max-w-[420px] flex-col overflow-clip rounded-3xl bg-card">
-        <ApprovalScreenView initialScenarioId={intentId} />
+        <ApprovalScreenView
+          initialScenarioId={intentId}
+          liveIntent={liveIntent}
+          showScenarioSwitcher={!liveIntent}
+        />
       </main>
     </div>
   );

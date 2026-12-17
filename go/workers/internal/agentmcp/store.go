@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/agentmcp/txguard"
 )
 
 type Store interface {
@@ -42,6 +44,16 @@ type Store interface {
 
 	AppendAuditEvent(ctx context.Context, ev AuditEvent) error
 	ListAuditEventsByWallet(ctx context.Context, wallet string, limit int) ([]AuditEvent, error)
+
+	CreateQuote(ctx context.Context, q AgentQuote) (AgentQuote, error)
+	ConsumeQuote(ctx context.Context, grantID, quoteID string, now time.Time) (AgentQuote, error)
+
+	CreateOrGetApprovalIntent(ctx context.Context, intent ApprovalIntent) (ApprovalIntent, bool, error)
+	GetApprovalIntent(ctx context.Context, id string) (ApprovalIntent, error)
+	ListApprovalIntentsByWallet(ctx context.Context, wallet string, statusFilter string, limit int) ([]ApprovalIntent, error)
+	UpdateApprovalIntentSimulation(ctx context.Context, id string, latest []txguard.BalanceDelta, drifted bool, wrappedTxBase64 string, now time.Time) (ApprovalIntent, error)
+	UpdateApprovalIntentStatus(ctx context.Context, wallet, id, status string, txSig, failureReason *string, now time.Time) (ApprovalIntent, error)
+	UpdateApprovalIntentChannels(ctx context.Context, id string, channels []string) error
 }
 
 // MemoryStore is an in-memory Store implementation used by unit and
@@ -55,6 +67,8 @@ type MemoryStore struct {
 	apiKeys  map[string]APIKey // keyed by keyHashSHA256
 	pairings map[string]PairingSession
 	audits   []AuditEvent
+	quotes   map[string]AgentQuote
+	intents  map[string]ApprovalIntent
 }
 
 func NewMemoryStore() *MemoryStore {
@@ -65,6 +79,8 @@ func NewMemoryStore() *MemoryStore {
 		refresh:  map[string]RefreshToken{},
 		apiKeys:  map[string]APIKey{},
 		pairings: map[string]PairingSession{},
+		quotes:   map[string]AgentQuote{},
+		intents:  map[string]ApprovalIntent{},
 	}
 }
 

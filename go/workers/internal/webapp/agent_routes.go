@@ -135,6 +135,36 @@ type agentOKOutput struct {
 	}
 }
 
+type agentIntentsListInput struct {
+	SessionInput
+	Status string `query:"status"`
+}
+
+type agentIntentsListOutput struct {
+	Body struct {
+		Intents []agentmcp.ApprovalIntent `json:"intents"`
+	}
+}
+
+type agentIntentPathInput struct {
+	SessionInput
+	IntentID string `path:"intentId"`
+}
+
+type agentIntentSubmitInput struct {
+	SessionInput
+	IntentID string `path:"intentId"`
+	Body     struct {
+		TxSignature string `json:"txSignature"`
+	}
+}
+
+type agentIntentOutput struct {
+	Body struct {
+		Intent agentmcp.ApprovalIntent `json:"intent"`
+	}
+}
+
 func (r agentRoutes) register(api huma.API) {
 	huma.Register(api, huma.Operation{
 		OperationID: "agent-grants-list",
@@ -396,6 +426,82 @@ func (r agentRoutes) register(api huma.API) {
 		}
 		out := &agentOKOutput{}
 		out.Body.OK = true
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "agent-intents-list",
+		Method:      http.MethodGet,
+		Path:        "/api/agent/intents",
+		Summary:     "List AI agent transaction approval intents for the signed-in user",
+	}, func(ctx context.Context, in *agentIntentsListInput) (*agentIntentsListOutput, error) {
+		p, err := r.resolvePrincipal(ctx, in.SessionInput)
+		if err != nil {
+			return nil, err
+		}
+		list, err := r.service.ListIntentsForUser(ctx, p.Wallet.String(), strings.TrimSpace(in.Status))
+		if err != nil {
+			return nil, mapAgentError(err)
+		}
+		out := &agentIntentsListOutput{}
+		out.Body.Intents = list
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "agent-intent-inspect",
+		Method:      http.MethodGet,
+		Path:        "/api/agent/intents/{intentId}",
+		Summary:     "Inspect an AI agent approval intent and run a fresh Loyal RPC re-simulation",
+	}, func(ctx context.Context, in *agentIntentPathInput) (*agentIntentOutput, error) {
+		p, err := r.resolvePrincipal(ctx, in.SessionInput)
+		if err != nil {
+			return nil, err
+		}
+		intent, err := r.service.InspectIntentForUser(ctx, p.Wallet.String(), in.IntentID)
+		if err != nil {
+			return nil, mapAgentError(err)
+		}
+		out := &agentIntentOutput{}
+		out.Body.Intent = intent
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "agent-intent-reject",
+		Method:      http.MethodPost,
+		Path:        "/api/agent/intents/{intentId}/reject",
+		Summary:     "Reject a pending AI agent approval intent",
+	}, func(ctx context.Context, in *agentIntentPathInput) (*agentIntentOutput, error) {
+		p, err := r.resolvePrincipal(ctx, in.SessionInput)
+		if err != nil {
+			return nil, err
+		}
+		intent, err := r.service.RejectIntentForUser(ctx, p.Wallet.String(), in.IntentID)
+		if err != nil {
+			return nil, mapAgentError(err)
+		}
+		out := &agentIntentOutput{}
+		out.Body.Intent = intent
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "agent-intent-submit",
+		Method:      http.MethodPost,
+		Path:        "/api/agent/intents/{intentId}/submit",
+		Summary:     "Record the user-signed transaction signature for a pending approval intent",
+	}, func(ctx context.Context, in *agentIntentSubmitInput) (*agentIntentOutput, error) {
+		p, err := r.resolvePrincipal(ctx, in.SessionInput)
+		if err != nil {
+			return nil, err
+		}
+		intent, err := r.service.RecordSignedIntentForUser(ctx, p.Wallet.String(), in.IntentID, in.Body.TxSignature)
+		if err != nil {
+			return nil, mapAgentError(err)
+		}
+		out := &agentIntentOutput{}
+		out.Body.Intent = intent
 		return out, nil
 	})
 }

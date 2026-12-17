@@ -1,5 +1,7 @@
 import type {
   AgentActivityEvent,
+  ApprovalScenario,
+  ApprovalScenarioKind,
   AssistantId,
   ConnectedAgentGrant,
 } from "../types";
@@ -429,6 +431,206 @@ export async function denyAgentPairing(userCode: string): Promise<boolean> {
       },
       body: JSON.stringify({ userCode }),
     });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+type ApiBalanceDelta = {
+  direction: "out" | "in";
+  mint: string;
+  symbol: string;
+  amountRaw: string;
+  decimals: number;
+  formattedAmount: string;
+  verifiedMint: boolean;
+};
+
+type ApiProgramVerdict = {
+  programId: string;
+  name: string;
+  verified: boolean;
+};
+
+type ApiApprovalIntent = {
+  id: string;
+  assistant: string;
+  agentName: string;
+  kind: string;
+  status: string;
+  actionTitle: string;
+  aiSummaryNote: string;
+  metadata?: {
+    recipientLabel?: string;
+    recipientAddress?: string;
+    targetChain?: string;
+    isNewAddress?: boolean;
+    feeLabel?: string;
+    arrivalLabel?: string;
+    vaultSource?: string;
+  };
+  wrappedTxBase64: string;
+  simDiff?: ApiBalanceDelta[];
+  latestSimDiff?: ApiBalanceDelta[];
+  simulationDrifted: boolean;
+  verifiedPrograms?: ApiProgramVerdict[];
+  allProgramsVerified: boolean;
+  deliveryChannels?: string[];
+  txSignature?: string | null;
+  expiresAt: string;
+};
+
+export type LiveApprovalIntent = {
+  id: string;
+  status: string;
+  expiresAt: string;
+  wrappedTxBase64: string;
+  simulationDrifted: boolean;
+  driftedSummary?: string;
+  txSignature?: string | null;
+  scenario: ApprovalScenario;
+};
+
+function shortProgramId(id: string): string {
+  if (id.length <= 12) return id;
+  return `${id.slice(0, 6)}…${id.slice(-4)}`;
+}
+
+function toScenarioKind(raw: string): ApprovalScenarioKind {
+  if (raw === "bridge" || raw === "swap" || raw === "custom_tx") return raw;
+  return "withdraw";
+}
+
+function mapApiIntent(raw: ApiApprovalIntent): LiveApprovalIntent {
+  const deltas =
+    raw.latestSimDiff && raw.latestSimDiff.length > 0
+      ? raw.latestSimDiff
+      : raw.simDiff ?? [];
+  const primaryProgram = raw.verifiedPrograms?.[0] ?? {
+    programId: "11111111111111111111111111111111",
+    name: raw.allProgramsVerified ? "Verified Program" : "Unverified Program",
+    verified: raw.allProgramsVerified,
+  };
+  const driftedSummary = raw.simulationDrifted
+    ? deltas.map((d) => `${d.formattedAmount} ${d.symbol}`).join(" · ")
+    : undefined;
+
+  const scenario: ApprovalScenario = {
+    id: raw.id,
+    kind: toScenarioKind(raw.kind),
+    label: raw.actionTitle,
+    agentName: raw.agentName || "AI Assistant",
+    assistant: toAssistantId(raw.assistant),
+    actionTitle: raw.actionTitle,
+    vaultSource: raw.metadata?.vaultSource || "Cash (Vault 0)",
+    recipientLabel: raw.metadata?.recipientLabel,
+    recipientAddress: raw.metadata?.recipientAddress,
+    targetChain: raw.metadata?.targetChain,
+    isNewAddress: raw.metadata?.isNewAddress,
+    feeLabel: raw.metadata?.feeLabel || "Sponsored by Loyal",
+    arrivalLabel: raw.metadata?.arrivalLabel,
+    balanceDeltas: deltas.map((d) => ({
+      direction: d.direction,
+      amount: d.formattedAmount,
+      symbol: d.symbol,
+      usdValue: "",
+      verified: d.verifiedMint,
+      mintShort: d.mint === "SOL" ? undefined : shortProgramId(d.mint),
+    })),
+    programName: primaryProgram.name,
+    programIdShort: shortProgramId(primaryProgram.programId),
+    programVerified: raw.allProgramsVerified,
+    aiSummaryNote: raw.aiSummaryNote || raw.actionTitle,
+    canSimulateDrift: false,
+    driftedDeltaLabel: driftedSummary,
+  };
+
+  return {
+    id: raw.id,
+    status: raw.status,
+    expiresAt: raw.expiresAt,
+    wrappedTxBase64: raw.wrappedTxBase64,
+    simulationDrifted: raw.simulationDrifted,
+    driftedSummary,
+    txSignature: raw.txSignature,
+    scenario,
+  };
+}
+
+export async function fetchPendingAgentIntents(): Promise<
+  LiveApprovalIntent[] | null
+> {
+  try {
+    const res = await fetch(
+      "/api/agent/intents?status=awaiting_user_approval",
+      {
+        credentials: "include",
+        headers: { Accept: "application/json" },
+      }
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as { intents?: ApiApprovalIntent[] };
+    if (!Array.isArray(data.intents)) return null;
+    return data.intents.map(mapApiIntent);
+  } catch {
+    return null;
+  }
+}
+
+export async function inspectAgentIntent(
+  intentId: string
+): Promise<LiveApprovalIntent | null> {
+  try {
+    const res = await fetch(
+      `/api/agent/intents/${encodeURIComponent(intentId)}`,
+      {
+        credentials: "include",
+        headers: { Accept: "application/json" },
+      }
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as { intent?: ApiApprovalIntent };
+    if (!data.intent) return null;
+    return mapApiIntent(data.intent);
+  } catch {
+    return null;
+  }
+}
+
+export async function rejectAgentIntent(intentId: string): Promise<boolean> {
+  try {
+    const res = await fetch(
+      `/api/agent/intents/${encodeURIComponent(intentId)}/reject`,
+      {
+        method: "POST",
+        credentials: "include",
+        headers: { Accept: "application/json" },
+      }
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function submitSignedAgentIntent(
+  intentId: string,
+  txSignature: string
+): Promise<boolean> {
+  try {
+    const res = await fetch(
+      `/api/agent/intents/${encodeURIComponent(intentId)}/submit`,
+      {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({ txSignature }),
+      }
+    );
     return res.ok;
   } catch {
     return false;

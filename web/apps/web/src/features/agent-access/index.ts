@@ -4,11 +4,16 @@ export {
   createAgentApiKey,
   denyAgentPairing,
   fetchAgentGrants,
+  fetchPendingAgentIntents,
+  inspectAgentIntent,
   lookupAgentPairing,
+  rejectAgentIntent,
   revokeAgentGrant,
   setAgentGrantPaused,
   setAllAgentGrantsPaused,
+  submitSignedAgentIntent,
   type ApiGuardrails,
+  type LiveApprovalIntent,
   type PairingLookupResult,
 } from "./data/agent-api";
 export { PREVIEW_INVITE_CODE } from "./data/assistants";

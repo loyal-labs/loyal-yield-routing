@@ -25,9 +25,12 @@ import { ThemedIcon } from "@/components/wallet-workspace/facelift/themed-icon";
 import {
   createAgentApiKey,
   fetchAgentGrants,
+  fetchPendingAgentIntents,
+  inspectAgentIntent,
   revokeAgentGrant,
   setAgentGrantPaused,
   setAllAgentGrantsPaused,
+  type LiveApprovalIntent,
 } from "../data/agent-api";
 import {
   APPROVAL_SCENARIOS,
@@ -279,6 +282,9 @@ export function AgentAccessWorkspace({
       ? requestedScenario ?? APPROVAL_SCENARIOS[0].id
       : null
   );
+  const [liveIntents, setLiveIntents] = useState<LiveApprovalIntent[]>([]);
+  const [activeLiveIntent, setActiveLiveIntent] =
+    useState<LiveApprovalIntent | null>(null);
   const [consentSheet, setConsentSheet] = useState<{
     open: boolean;
     mode: "oauth" | "pairing";
@@ -328,6 +334,10 @@ export function AgentAccessWorkspace({
             setActivity(snapshot.activity);
             setAllPaused(snapshot.allPaused);
           });
+          void fetchPendingAgentIntents().then((intents) => {
+            if (cancelled || !intents) return;
+            setLiveIntents(intents);
+          });
         }
       } else {
         setIsPreview(true);
@@ -340,11 +350,31 @@ export function AgentAccessWorkspace({
   }, [forcePreview]);
 
   const refreshLiveGrants = async () => {
-    const snapshot = await fetchAgentGrants();
-    if (!snapshot) return;
-    setGrants(snapshot.grants);
-    setActivity(snapshot.activity);
-    setAllPaused(snapshot.allPaused);
+    const [snapshot, intents] = await Promise.all([
+      fetchAgentGrants(),
+      fetchPendingAgentIntents(),
+    ]);
+    if (snapshot) {
+      setGrants(snapshot.grants);
+      setActivity(snapshot.activity);
+      setAllPaused(snapshot.allPaused);
+    }
+    if (intents) {
+      setLiveIntents(intents);
+    }
+  };
+
+  const handleOpenApproval = (id: string) => {
+    setApprovalScenarioId(id);
+    if (!isPreview) {
+      const existing = liveIntents.find((item) => item.id === id) ?? null;
+      setActiveLiveIntent(existing);
+      void inspectAgentIntent(id).then((fresh) => {
+        if (fresh) setActiveLiveIntent(fresh);
+      });
+    } else {
+      setActiveLiveIntent(null);
+    }
   };
 
   const handleRedeem = async (code: string): Promise<BetaRedeemResult> => {
@@ -611,10 +641,14 @@ export function AgentAccessWorkspace({
                 onOpenConnect={() => setSubView("connect")}
                 onOpenInfo={() => setInfoSheetOpen(true)}
                 onOpenLimits={() => setSubView("limits")}
-                onSelectApproval={(id) => setApprovalScenarioId(id)}
+                onSelectApproval={handleOpenApproval}
                 onSelectGrant={(grant) => setSelectedGrantId(grant.id)}
                 onTogglePauseAll={handleTogglePauseAll}
-                pendingApprovals={isPreview ? APPROVAL_SCENARIOS : []}
+                pendingApprovals={
+                  isPreview
+                    ? APPROVAL_SCENARIOS
+                    : liveIntents.map((item) => item.scenario)
+                }
               />
             </PaneReveal>
           </MiddlePaneSlide>
@@ -641,8 +675,18 @@ export function AgentAccessWorkspace({
 
       {/* Native 400px Right-Hand Overlays (bottom sheets on mobile) */}
       <AgentApprovalSheet
-        onApproved={handleApprovalDone}
-        onClose={() => setApprovalScenarioId(null)}
+        liveIntent={isPreview ? undefined : activeLiveIntent}
+        onApproved={(scenario) => {
+          handleApprovalDone(scenario);
+          if (!isPreview) void refreshLiveGrants();
+        }}
+        onClose={() => {
+          setApprovalScenarioId(null);
+          setActiveLiveIntent(null);
+        }}
+        onRejected={() => {
+          if (!isPreview) void refreshLiveGrants();
+        }}
         scenarioId={approvalScenarioId}
       />
 

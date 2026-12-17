@@ -253,6 +253,13 @@
       "when": 1797505500000,
       "tag": "0035_agent_auth_and_audit",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1797507000000,
+      "tag": "0036_agent_quotes_and_intents",
+      "breakpoints": true
     }
   ]
 }

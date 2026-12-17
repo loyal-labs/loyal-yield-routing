@@ -30,6 +30,7 @@ const (
 	policyCreationLegacyProgramInteraction byte  = 3
 	policyKindProgramInteraction           uint8 = 3
 
+	syncPayloadTransaction            byte = 0
 	syncPayloadPolicy                 byte = 1
 	policyPayloadProgramInteraction   byte = 1
 	transactionPayloadSyncTransaction byte = 1

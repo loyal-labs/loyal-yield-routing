@@ -456,6 +456,14 @@ func assembleWebHandler(
 					}
 					if secret != "" {
 						mcpGate, _ := agentmcp.ParseGateMode(string(mode))
+						var relay *bridge.Relay
+						if earnBase != nil && earnBase.Relay != nil {
+							relay = earnBase.Relay
+						} else {
+							relay = bridge.NewRelay()
+						}
+						jupKey, _ := engine.OptionalCredential("JUPITER_API_KEY")
+						resendKey, _ := engine.OptionalCredential("RESEND_API_KEY")
 						if svc, svcErr := agentmcp.NewService(agentmcp.Config{
 							IssuerURL:       envOr("AGENT_MCP_ISSUER_URL", "https://mcp.askloyal.com"),
 							ResourceURL:     envOr("AGENT_MCP_RESOURCE_URL", "https://mcp.askloyal.com/mcp"),
@@ -469,7 +477,14 @@ func assembleWebHandler(
 								}
 								return rec.Admitted, nil
 							}),
-							Store: agentmcp.NewPGStore(appDB),
+							Store:   agentmcp.NewPGStore(appDB),
+							RPC:     rpcClient,
+							Bridge:  relay,
+							Jupiter: agentmcp.NewJupiterClient(os.Getenv("JUPITER_API_BASE_URL"), jupKey),
+							Alerts: webapp.NewAgentAlertDispatcher(appDB, cfg.WalletPush, webapp.AgentEmailConfig{
+								ResendAPIKey: resendKey,
+								From:         os.Getenv("AGENT_ALERTS_EMAIL_FROM"),
+							}),
 						}); svcErr != nil {
 							degraded("Agent auth and grant routes", svcErr)
 						} else {

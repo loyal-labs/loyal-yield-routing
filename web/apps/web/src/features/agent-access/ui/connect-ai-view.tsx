@@ -102,7 +102,9 @@ export function ConnectAiView({
 
   const handleCreateKey = async () => {
     const trimmedName = keyName.trim() || "Dot";
-    const scopes = keyAllowInternal ? ["read", "internal:write"] : ["read"];
+    const scopes = keyAllowInternal
+      ? ["read", "withdraw:approve", "web3:swap", "web3:sign", "internal:write"]
+      : ["read", "withdraw:approve", "web3:swap", "web3:sign"];
     if (onCreateKey) {
       setKeySubmitting(true);
       setKeyError(null);

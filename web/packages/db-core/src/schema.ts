@@ -1219,6 +1219,121 @@ export const agentAuditEvents = pgTable(
 export type AgentAuditEvent = typeof agentAuditEvents.$inferSelect;
 export type InsertAgentAuditEvent = typeof agentAuditEvents.$inferInsert;
 
+export const agentQuotes = pgTable(
+  "agent_quotes",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    grantId: uuid("grant_id")
+      .notNull()
+      .references(() => agentGrants.id, { onDelete: "cascade" }),
+    walletAddress: text("wallet_address").notNull(),
+    settingsPda: text("settings_pda").notNull(),
+    kind: text("kind").notNull(),
+    quoteJson: jsonb("quote_json")
+      .$type<Record<string, unknown>>()
+      .default(sql`'{}'::jsonb`)
+      .notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("agent_quotes_grant_created_idx").on(table.grantId, table.createdAt),
+    index("agent_quotes_wallet_expires_idx").on(
+      table.walletAddress,
+      table.expiresAt
+    ),
+    check(
+      "agent_quotes_kind_check",
+      sql`${table.kind} IN ('withdraw', 'bridge', 'swap')`
+    ),
+  ]
+);
+
+export type AgentQuote = typeof agentQuotes.$inferSelect;
+export type InsertAgentQuote = typeof agentQuotes.$inferInsert;
+
+export const agentApprovalIntents = pgTable(
+  "agent_approval_intents",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    grantId: uuid("grant_id")
+      .notNull()
+      .references(() => agentGrants.id, { onDelete: "cascade" }),
+    walletAddress: text("wallet_address").notNull(),
+    settingsPda: text("settings_pda").notNull(),
+    assistant: text("assistant").default("").notNull(),
+    agentName: text("agent_name").default("").notNull(),
+    idempotencyKey: text("idempotency_key").notNull(),
+    quoteId: uuid("quote_id").references(() => agentQuotes.id, {
+      onDelete: "set null",
+    }),
+    kind: text("kind").notNull(),
+    status: text("status").default("awaiting_user_approval").notNull(),
+    actionTitle: text("action_title").notNull(),
+    aiSummaryNote: text("ai_summary_note").default("").notNull(),
+    metadataJson: jsonb("metadata_json")
+      .$type<Record<string, unknown>>()
+      .default(sql`'{}'::jsonb`)
+      .notNull(),
+    wrappedTxBase64: text("wrapped_tx_base64").default("").notNull(),
+    simDiffJson: jsonb("sim_diff_json")
+      .$type<Array<Record<string, unknown>>>()
+      .default(sql`'[]'::jsonb`)
+      .notNull(),
+    latestSimDiffJson: jsonb("latest_sim_diff_json").$type<
+      Array<Record<string, unknown>> | null
+    >(),
+    simulationDrifted: boolean("simulation_drifted").default(false).notNull(),
+    verifiedProgramsJson: jsonb("verified_programs_json")
+      .$type<Array<Record<string, unknown>>>()
+      .default(sql`'[]'::jsonb`)
+      .notNull(),
+    allProgramsVerified: boolean("all_programs_verified")
+      .default(false)
+      .notNull(),
+    deliveryChannelsJson: jsonb("delivery_channels_json")
+      .$type<string[]>()
+      .default(sql`'[]'::jsonb`)
+      .notNull(),
+    txSignature: text("tx_signature"),
+    failureReason: text("failure_reason"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("agent_approval_intents_grant_idemp_idx").on(
+      table.grantId,
+      table.idempotencyKey
+    ),
+    index("agent_approval_intents_wallet_status_idx").on(
+      table.walletAddress,
+      table.status,
+      table.createdAt
+    ),
+    check(
+      "agent_approval_intents_kind_check",
+      sql`${table.kind} IN ('withdraw', 'bridge', 'swap', 'custom_tx')`
+    ),
+    check(
+      "agent_approval_intents_status_check",
+      sql`${table.status} IN ('awaiting_user_approval', 'approved', 'rejected', 'expired', 'submitted', 'completed', 'failed')`
+    ),
+  ]
+);
+
+export type AgentApprovalIntent = typeof agentApprovalIntents.$inferSelect;
+export type InsertAgentApprovalIntent =
+  typeof agentApprovalIntents.$inferInsert;
+
 export const appUserSmartAccounts = pgTable(
   "app_user_smart_accounts",
   {

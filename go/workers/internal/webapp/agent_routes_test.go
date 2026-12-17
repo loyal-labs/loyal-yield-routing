@@ -301,3 +301,105 @@ func TestAgentRoutesOAuthApproveAndDevicePairing(t *testing.T) {
 
 	_ = time.Now()
 }
+
+func TestAgentRoutesApprovalIntentsAndMultiChannelAlerts(t *testing.T) {
+	handler, svc, cookie, _ := newTestAgentStack(t, true)
+	mcpHandler := svc.Handler()
+
+	// Mint key with read + withdraw:approve
+	req := httptest.NewRequest(http.MethodPost, "/api/agent/keys", bytes.NewBufferString(`{"name":"ChatGPT","assistant":"chatgpt","scopes":["read","withdraw:approve"]}`))
+	req.Header.Set("Cookie", cookie)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create key want 200, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	var created agentmcp.CreateAPIKeyResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &created)
+
+	// Agent previews + executes a Solana USDC send via MCP
+	recipient := solana.NewWallet().PublicKey().String()
+	callMCP := func(args map[string]any) map[string]any {
+		b, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"method":  "tools/call",
+			"params":  map[string]any{"name": "send_or_bridge", "arguments": args},
+		})
+		r := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader(b))
+		r.Header.Set("Authorization", "Bearer "+created.PlainKey)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		mcpHandler.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("MCP HTTP %d: %s", w.Code, w.Body.String())
+		}
+		var out map[string]any
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return out["result"].(map[string]any)["structuredContent"].(map[string]any)
+	}
+
+	prev := callMCP(map[string]any{"mode": "preview", "chain": "solana", "asset": "USDC", "amount": "50", "recipient": recipient})
+	exec := callMCP(map[string]any{"mode": "execute", "quote_id": prev["quote_id"], "idempotency_key": "web-intent-1"})
+	intentID := exec["request_id"].(string)
+
+	// Human lists pending intents via loyal-web
+	listReq := httptest.NewRequest(http.MethodGet, "/api/agent/intents?status=awaiting_user_approval", nil)
+	listReq.Header.Set("Cookie", cookie)
+	listRec := httptest.NewRecorder()
+	handler.ServeHTTP(listRec, listReq)
+	if listRec.Code != http.StatusOK || !strings.Contains(listRec.Body.String(), intentID) {
+		t.Fatalf("list intents want 200 with %s, got %d (%s)", intentID, listRec.Code, listRec.Body.String())
+	}
+
+	// Human inspects specific intent
+	getReq := httptest.NewRequest(http.MethodGet, "/api/agent/intents/"+intentID, nil)
+	getReq.Header.Set("Cookie", cookie)
+	getRec := httptest.NewRecorder()
+	handler.ServeHTTP(getRec, getReq)
+	if getRec.Code != http.StatusOK || !strings.Contains(getRec.Body.String(), `"wrappedTxBase64"`) {
+		t.Fatalf("inspect intent want 200, got %d (%s)", getRec.Code, getRec.Body.String())
+	}
+
+	// Human submits signed tx signature -> status transitions to completed
+	subReq := httptest.NewRequest(http.MethodPost, "/api/agent/intents/"+intentID+"/submit", bytes.NewBufferString(`{"txSignature":"5xSignedTxHash111"}`))
+	subReq.Header.Set("Cookie", cookie)
+	subReq.Header.Set("Content-Type", "application/json")
+	subRec := httptest.NewRecorder()
+	handler.ServeHTTP(subRec, subReq)
+	if subRec.Code != http.StatusOK || !strings.Contains(subRec.Body.String(), `"status":"completed"`) {
+		t.Fatalf("submit intent want 200 completed, got %d (%s)", subRec.Code, subRec.Body.String())
+	}
+
+	// Verify Resend email fallback fires when WalletPush is nil / has no mobile token
+	var capturedEmail map[string]any
+	emailSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&capturedEmail)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":"em_123"}`))
+	}))
+	defer emailSrv.Close()
+
+	dispatcher := NewAgentAlertDispatcher(nil, nil, AgentEmailConfig{
+		ResendAPIKey: "re_test_123",
+		APIURL:       emailSrv.URL,
+		LookupEmail: func(_ context.Context, _ string) (string, error) {
+			return "privy-web-user@example.com", nil
+		},
+	})
+	channels := dispatcher.SendApprovalAlert(context.Background(), agentmcp.AlertPayload{
+		WalletAddress:   "Wallet111",
+		IntentID:        intentID,
+		IdempotencyName: "test-alert",
+		Title:           "ChatGPT requested approval",
+		Body:            "Send 50 USDC — Review and sign in Loyal.",
+		DeepLinkURL:     "https://app.askloyal.com/app/agent-approve/" + intentID,
+	})
+	if len(channels) != 2 || channels[0] != "chat_link" || channels[1] != "email" {
+		t.Fatalf("expected [chat_link email], got %v", channels)
+	}
+	if capturedEmail == nil || capturedEmail["subject"] != "ChatGPT requested approval" {
+		t.Fatalf("unexpected captured email payload: %+v", capturedEmail)
+	}
+}

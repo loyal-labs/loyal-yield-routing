@@ -62,7 +62,9 @@ export function ConsentPairingView({
 
   const handleApprove = async () => {
     setErrorMsg(null);
-    const scopes = allowInternal ? ["read", "internal:write"] : ["read"];
+    const scopes = allowInternal
+      ? ["read", "withdraw:approve", "web3:swap", "web3:sign", "internal:write"]
+      : ["read", "withdraw:approve", "web3:swap", "web3:sign"];
     const guardrails: ApiGuardrails = {
       maxEntryFeeBps: maxFeeBps,
       reversalCooldownSec: cooldownHours * 3600,

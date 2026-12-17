@@ -67,11 +67,17 @@ Content-Type: application/json
 Pending responses return HTTP 400 with `+"`{\"error\":\"authorization_pending\"}`"+` (or `+"`slow_down`"+`, `+"`access_denied`"+`, `+"`expired_token`"+`).
 Once approved, polling returns `+"`access_token`"+` (15m JWT) and `+"`refresh_token`"+` (30d hard max / 14d idle auto-expiry, rotating on `+"`POST %s/oauth/token`"+`).
 
-## Available Read Tools (v1)
+## Available Tools
+### Read & Monitor
 - `+"`get_account_overview`"+` — Vault 0 (Cash), Vault 1 (Earn), Vault 2 (Earn MAX) balances, live APYs, idle-cash summary, and pending operations.
 - `+"`get_history`"+` — Earnings (`+"`7d`"+`, `+"`30d`"+`, `+"`all`"+`) and recent wallet/agent activity.
 - `+"`get_permissions`"+` — Active grant scopes, spending caps, Earn MAX guardrails, and grant expiry.
 - `+"`get_request_status`"+` — Polls approval intents, outbound bridges, Earn MAX withdrawal claims, and Vault 1 handoffs.
+
+### Human-Approved Vault 0 Web3 Actions
+- `+"`send_or_bridge`"+` — Preview (`+"`mode: \"preview\"`"+`) then prepare (`+"`mode: \"execute\"`"+`) Solana sends or cross-chain bridges (Tron TRC20, Ethereum, Base, Arbitrum, Optimism, Polygon, BNB, Avalanche, etc.) from Cash (Vault 0).
+- `+"`swap_tokens`"+` — Preview then prepare Jupiter swaps into verified tokens and Backed Finance xStocks (`+"`NVDAx`"+`, `+"`AAPLx`"+`, `+"`TSLAx`"+`, `+"`SPYx`"+`, `+"`QQQx`"+`, `+"`MSTRx`"+`, `+"`CRCLx`"+`).
+- `+"`request_transaction_signature`"+` — Submit custom Vault 0 Solana inner instructions for independent Loyal hard-filtering, RPC balance-diff simulation, and user signature. Always simulate client-side first to catch errors early; Loyal independently blocks Squads settings/policy calls, Vault 1/2 touches, SPL `+"`SetAuthority`"+`, SPL `+"`Approve`"+`, and `+"`SystemProgram.Assign`"+`, and re-simulates fresh when the user opens the Approval Screen.
 `, mcpURL, issuer, issuer, app, issuer, issuer, issuer)
 
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")

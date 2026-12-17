@@ -9,8 +9,10 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/solana-foundation/solana-go/v2"
 	"golang.org/x/time/rate"
 
+	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/agentmcp/txguard"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/jwt"
 )
 
@@ -23,6 +25,11 @@ type Config struct {
 	BetaChecker     BetaChecker
 	Store           Store
 	Portfolio       PortfolioReader
+	RPC             txguard.RPCClient
+	Bridge          BridgeQuoter
+	Jupiter         JupiterRouter
+	Alerts          AlertDispatcher
+	FeePayer        solana.PublicKey
 	CIMD            *CIMDFetcher
 	Now             func() time.Time
 	Ready           func() bool
@@ -210,7 +217,7 @@ func (s *Service) handleRESTRequestStatus(w http.ResponseWriter, r *http.Request
 		return
 	}
 	reqID := strings.TrimSpace(chi.URLParam(r, "requestId"))
-	st, err := s.portfolio.RequestStatus(r.Context(), ac.WalletAddress, ac.SettingsPDA, reqID)
+	st, err := s.lookupRequestStatus(r.Context(), ac.WalletAddress, ac.SettingsPDA, reqID)
 	if err != nil {
 		writeOAuthError(w, http.StatusBadGateway, "upstream_error", err.Error())
 		return

@@ -16,6 +16,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/agentmcp"
+	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/bridge"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/chain"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/earnmax"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/engine"
@@ -137,6 +138,35 @@ func main() {
 		Store:   store,
 	}
 
+	relay := bridge.NewRelay()
+	if k, err := engine.OptionalCredential("RELAY_API_KEY"); err == nil && strings.TrimSpace(k) != "" {
+		relay.APIKey = strings.TrimSpace(k)
+	}
+	if r := strings.TrimSpace(os.Getenv("RELAY_APP_FEE_RECIPIENT")); r != "" {
+		relay.AppFeeRecipient = r
+	}
+	jupKey, _ := engine.OptionalCredential("JUPITER_API_KEY")
+	resendKey, _ := engine.OptionalCredential("RESEND_API_KEY")
+
+	var walletPush *webapp.WalletPush
+	if appDB != nil {
+		osAppID := strings.TrimSpace(os.Getenv("ONESIGNAL_APP_ID"))
+		osKey, _ := engine.OptionalCredential("ONESIGNAL_REST_API_KEY")
+		if osAppID != "" && strings.TrimSpace(osKey) != "" {
+			walletPush = webapp.NewWalletPush(appDB, webapp.OneSignalConfig{
+				AppID:             osAppID,
+				RESTAPIKey:        strings.TrimSpace(osKey),
+				AlertsChannelID:   strings.TrimSpace(os.Getenv("ONESIGNAL_ALERTS_CHANNEL_ID")),
+				EarningsChannelID: strings.TrimSpace(os.Getenv("ONESIGNAL_EARNINGS_CHANNEL_ID")),
+			}, "")
+		}
+	}
+
+	alerts := webapp.NewAgentAlertDispatcher(appDB, walletPush, webapp.AgentEmailConfig{
+		ResendAPIKey: resendKey,
+		From:         os.Getenv("AGENT_ALERTS_EMAIL_FROM"),
+	})
+
 	svc, err := agentmcp.NewService(agentmcp.Config{
 		IssuerURL:       issuerURL,
 		ResourceURL:     resourceURL,
@@ -146,6 +176,10 @@ func main() {
 		BetaChecker:     betaChecker,
 		Store:           store,
 		Portfolio:       portfolio,
+		RPC:             rpcClient,
+		Bridge:          relay,
+		Jupiter:         agentmcp.NewJupiterClient(os.Getenv("JUPITER_API_BASE_URL"), jupKey),
+		Alerts:          alerts,
 		Ready: func() bool {
 			if appDB == nil {
 				return true

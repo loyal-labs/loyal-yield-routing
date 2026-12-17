@@ -111,6 +111,15 @@ var AgentAuthGrants = []Grant{
 	TableGrant("agent_audit_events", "INSERT"),
 }
 
+var AgentIntentGrants = []Grant{
+	TableGrant("agent_quotes", "SELECT"),
+	TableGrant("agent_quotes", "INSERT"),
+	TableGrant("agent_quotes", "UPDATE"),
+	TableGrant("agent_approval_intents", "SELECT"),
+	TableGrant("agent_approval_intents", "INSERT"),
+	TableGrant("agent_approval_intents", "UPDATE"),
+}
+
 var PushGrants = []Grant{
 	TableGrant("push_tokens", "SELECT"),
 	TableGrant("push_tokens", "INSERT"),

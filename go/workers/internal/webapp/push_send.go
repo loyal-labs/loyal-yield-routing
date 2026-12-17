@@ -141,6 +141,22 @@ func (p *WalletPush) registered(ctx context.Context, wallet string) (bool, error
 	return len(tokens) > 0, err
 }
 
+// SendAgentAlert dispatches an immediate high-priority push notification on the
+// Alerts channel via OneSignal (primary) or Expo (legacy fallback).
+func (p *WalletPush) SendAgentAlert(ctx context.Context, wallet, title, body, route, idempotencyName string) (bool, error) {
+	if p == nil {
+		return false, nil
+	}
+	return p.sendToWallet(ctx, wallet, autodepositWalletPush{
+		Title:           title,
+		Body:            body,
+		Route:           route,
+		Category:        pushCategoryAlerts,
+		Delivery:        pushDeliveryNow,
+		IdempotencyName: idempotencyName,
+	}, nil)
+}
+
 // sendToWallet reports whether the selected provider accepted at least one device.
 // A partial Expo acceptance can return both true and an error; callers must not retry it.
 func (p *WalletPush) sendToWallet(ctx context.Context, wallet string, msg autodepositWalletPush, data json.RawMessage) (bool, error) {

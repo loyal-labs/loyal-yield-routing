@@ -1,5 +1,7 @@
 "use client";
 
+import { useConnection, useWallet } from "@solana/wallet-adapter-react";
+import { Transaction, VersionedTransaction } from "@solana/web3.js";
 import { ChevronDown, ChevronUp, X } from "lucide-react";
 import { useEffect, useState } from "react";
 
@@ -8,8 +10,38 @@ import { SlidingTabs } from "@/components/wallet-workspace/facelift/sliding-tabs
 import { useEscapeOverlay } from "@/components/wallet-workspace/facelift/escape-owner";
 import { useLastValue } from "@/components/wallet-workspace/facelift/use-last-value";
 
+import {
+  rejectAgentIntent,
+  submitSignedAgentIntent,
+  type LiveApprovalIntent,
+} from "../data/agent-api";
 import { APPROVAL_SCENARIOS } from "../data/assistants";
 import type { ApprovalScenario } from "../types";
+
+function decodeBase64Bytes(b64: string): Uint8Array {
+  const binary = window.atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function deserializeSolanaTx(b64: string): Transaction | VersionedTransaction {
+  const raw = decodeBase64Bytes(b64);
+  try {
+    return Transaction.from(raw);
+  } catch {
+    return VersionedTransaction.deserialize(raw);
+  }
+}
+
+function remainingSeconds(expiresAt?: string): number {
+  if (!expiresAt) return 582;
+  const ms = Date.parse(expiresAt);
+  if (Number.isNaN(ms)) return 582;
+  return Math.max(0, Math.floor((ms - Date.now()) / 1000));
+}
 
 const MONO_FONT = "ui-monospace, SFMono-Regular, 'SF Mono', Menlo, monospace";
 
@@ -61,41 +93,70 @@ function ReviewRow({
 
 export function ApprovalScreenView({
   initialScenarioId,
+  liveIntent,
   onClose,
   showScenarioSwitcher = true,
   onApproved,
   onRejected,
 }: {
   initialScenarioId?: string;
+  liveIntent?: LiveApprovalIntent | null;
   onClose?: () => void;
   showScenarioSwitcher?: boolean;
   onApproved?: (scenario: ApprovalScenario) => void;
   onRejected?: (scenario: ApprovalScenario) => void;
 }) {
+  const { connection } = useConnection();
+  const { publicKey, sendTransaction } = useWallet();
   const [scenarioId, setScenarioId] = useState(
     initialScenarioId &&
       APPROVAL_SCENARIOS.some((s) => s.id === initialScenarioId)
       ? initialScenarioId
       : APPROVAL_SCENARIOS[0].id
   );
-  const [secondsLeft, setSecondsLeft] = useState(582);
+  const [secondsLeft, setSecondsLeft] = useState(() =>
+    remainingSeconds(liveIntent?.expiresAt)
+  );
   const [simulateDrift, setSimulateDrift] = useState(false);
   const [noteOpen, setNoteOpen] = useState(false);
+  const [signError, setSignError] = useState<string | null>(null);
   const [decision, setDecision] = useState<
     "pending" | "signing" | "approved" | "rejected"
-  >("pending");
+  >(() => {
+    if (liveIntent?.status === "completed" || liveIntent?.status === "submitted") {
+      return "approved";
+    }
+    if (liveIntent?.status === "rejected") {
+      return "rejected";
+    }
+    return "pending";
+  });
 
   useEffect(() => {
+    if (liveIntent) {
+      setSecondsLeft(remainingSeconds(liveIntent.expiresAt));
+      setSimulateDrift(liveIntent.simulationDrifted);
+      setSignError(null);
+      if (liveIntent.status === "completed" || liveIntent.status === "submitted") {
+        setDecision("approved");
+      } else if (liveIntent.status === "rejected") {
+        setDecision("rejected");
+      } else {
+        setDecision("pending");
+      }
+      return;
+    }
     if (
       initialScenarioId &&
       APPROVAL_SCENARIOS.some((s) => s.id === initialScenarioId)
     ) {
       setScenarioId(initialScenarioId);
       setSimulateDrift(false);
+      setSignError(null);
       setDecision("pending");
       setSecondsLeft(582);
     }
-  }, [initialScenarioId]);
+  }, [initialScenarioId, liveIntent]);
 
   useEffect(() => {
     if (decision !== "pending") return;
@@ -105,9 +166,10 @@ export function ApprovalScreenView({
     return () => window.clearInterval(id);
   }, [decision]);
 
-  const scenario: ApprovalScenario =
-    APPROVAL_SCENARIOS.find((item) => item.id === scenarioId) ??
-    APPROVAL_SCENARIOS[0];
+  const scenario: ApprovalScenario = liveIntent
+    ? liveIntent.scenario
+    : APPROVAL_SCENARIOS.find((item) => item.id === scenarioId) ??
+      APPROVAL_SCENARIOS[0];
 
   const mins = Math.floor(secondsLeft / 60);
   const secs = String(secondsLeft % 60).padStart(2, "0");
@@ -118,12 +180,44 @@ export function ApprovalScreenView({
     if (!found) return;
     setScenarioId(found.id);
     setSimulateDrift(false);
+    setSignError(null);
     setDecision("pending");
     setSecondsLeft(582);
     setNoteOpen(false);
   };
 
-  const handleApprove = () => {
+  const handleApprove = async () => {
+    setSignError(null);
+    if (liveIntent) {
+      if (!publicKey || !sendTransaction) {
+        setSignError("Connect or sign in to your Loyal wallet to sign this transaction.");
+        return;
+      }
+      if (!liveIntent.wrappedTxBase64) {
+        setSignError("Prepared Vault 0 transaction payload is missing.");
+        return;
+      }
+      setDecision("signing");
+      try {
+        const tx = deserializeSolanaTx(liveIntent.wrappedTxBase64);
+        const signature = await sendTransaction(tx, connection);
+        const ok = await submitSignedAgentIntent(liveIntent.id, signature);
+        if (!ok) {
+          setSignError("Transaction broadcast succeeded, but recording status failed.");
+        }
+        setDecision("approved");
+        onApproved?.(scenario);
+      } catch (err) {
+        setDecision("pending");
+        setSignError(
+          err instanceof Error
+            ? err.message
+            : "Wallet signature cancelled or failed."
+        );
+      }
+      return;
+    }
+
     setDecision("signing");
     window.setTimeout(() => {
       setDecision("approved");
@@ -131,7 +225,11 @@ export function ApprovalScreenView({
     }, 750);
   };
 
-  const handleReject = () => {
+  const handleReject = async () => {
+    setSignError(null);
+    if (liveIntent) {
+      await rejectAgentIntent(liveIntent.id);
+    }
     setDecision("rejected");
     onRejected?.(scenario);
   };
@@ -169,7 +267,7 @@ export function ApprovalScreenView({
       </header>
 
       <div className="flex min-h-0 w-full flex-1 flex-col overflow-y-auto px-4 pb-2">
-        {showScenarioSwitcher ? (
+        {showScenarioSwitcher && !liveIntent ? (
           <div className="pb-2">
             <div className="overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
               <SlidingTabs
@@ -245,12 +343,22 @@ export function ApprovalScreenView({
           </div>
         ) : null}
 
-        {simulateDrift && scenario.driftedDeltaLabel ? (
+        {(simulateDrift || liveIntent?.simulationDrifted) &&
+        scenario.driftedDeltaLabel ? (
           <div className="mb-2 rounded-2xl bg-destructive/[0.12] px-3.5 py-3 text-[13px] leading-5 text-destructive">
             <p className="font-semibold">Simulation changed since submission</p>
             <p className="mt-0.5">
               Fresh RPC check: {scenario.driftedDeltaLabel}
             </p>
+          </div>
+        ) : null}
+
+        {signError ? (
+          <div
+            className="mb-2 rounded-2xl bg-destructive/[0.12] px-3.5 py-3 text-[13px] leading-5 text-destructive"
+            role="alert"
+          >
+            {signError}
           </div>
         ) : null}
 
@@ -355,7 +463,7 @@ export function ApprovalScreenView({
           <button
             className="t-hover flex h-12 flex-1 items-center justify-center rounded-full bg-accent font-medium text-[16px] text-foreground leading-5 hover:bg-accent-active disabled:opacity-40"
             disabled={decision === "signing"}
-            onClick={handleReject}
+            onClick={() => void handleReject()}
             type="button"
           >
             Reject
@@ -363,7 +471,7 @@ export function ApprovalScreenView({
           <button
             className="t-hover flex h-12 flex-1 items-center justify-center rounded-full bg-foreground font-medium text-[16px] text-background leading-5 hover:-translate-y-0.5 hover:bg-foreground/90 active:translate-y-0 disabled:opacity-40"
             disabled={decision === "signing" || secondsLeft === 0}
-            onClick={handleApprove}
+            onClick={() => void handleApprove()}
             type="button"
           >
             {decision === "signing" ? "Signing…" : "Approve & Sign"}
@@ -376,16 +484,19 @@ export function ApprovalScreenView({
 
 export function AgentApprovalSheet({
   scenarioId,
+  liveIntent,
   onClose,
   onApproved,
   onRejected,
 }: {
   scenarioId: string | null;
+  liveIntent?: LiveApprovalIntent | null;
   onClose: () => void;
   onApproved?: (scenario: ApprovalScenario) => void;
   onRejected?: (scenario: ApprovalScenario) => void;
 }) {
   const activeId = useLastValue(scenarioId);
+  const activeLive = useLastValue(liveIntent ?? null);
   useEscapeOverlay(scenarioId !== null, onClose);
 
   return (
@@ -399,6 +510,7 @@ export function AgentApprovalSheet({
       {activeId ? (
         <ApprovalScreenView
           initialScenarioId={activeId}
+          liveIntent={liveIntent ? activeLive : undefined}
           onApproved={onApproved}
           onClose={onClose}
           onRejected={onRejected}
