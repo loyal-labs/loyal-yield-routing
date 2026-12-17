@@ -240,7 +240,7 @@ export function ApprovalScreenView({
       <header className="flex w-full shrink-0 items-center justify-between gap-2 p-2">
         <div className="flex min-w-0 items-center gap-2 pl-2">
           <span className="inline-flex items-center gap-1.5 rounded-full bg-accent px-2.5 py-1 font-medium text-[12px] text-foreground leading-4">
-            <span className="size-1.5 rounded-full bg-primary" />
+            <span className="size-1.5 rounded-full bg-positive" />
             {scenario.agentName}
           </span>
           <span className="whitespace-nowrap font-mono text-[12px] text-muted-foreground tabular-nums">

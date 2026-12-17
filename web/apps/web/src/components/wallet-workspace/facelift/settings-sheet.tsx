@@ -234,7 +234,7 @@ export function SettingsSheet({
     <>
       {policyRow}
       <SettingsRow
-        icon="settings/key.svg"
+        icon="settings/agents.svg"
         title="Connected AI Agents"
         subtitle="Private beta · ChatGPT, Claude, Grok, Dot"
         onClick={() => {
