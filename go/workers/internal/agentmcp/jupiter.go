@@ -149,11 +149,11 @@ func (c *JupiterClient) SwapInstructions(ctx context.Context, quote JupiterQuote
 		rawQuote, _ = json.Marshal(quote)
 	}
 	reqBody, err := json.Marshal(map[string]any{
-		"quoteResponse":             json.RawMessage(rawQuote),
-		"userPublicKey":             userVault0.String(),
-		"wrapAndUnwrapSol":          true,
-		"dynamicComputeUnitLimit":   true,
-		"useSharedAccounts":         true,
+		"quoteResponse":           json.RawMessage(rawQuote),
+		"userPublicKey":           userVault0.String(),
+		"wrapAndUnwrapSol":        true,
+		"dynamicComputeUnitLimit": true,
+		"useSharedAccounts":       true,
 	})
 	if err != nil {
 		return JupiterSwapPlan{}, err

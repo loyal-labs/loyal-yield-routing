@@ -57,14 +57,14 @@ func ClassifyProgram(programID solana.PublicKey) ProgramVerdict {
 }
 
 type TokenMeta struct {
-	Symbol        string
-	Name          string
-	Mint          solana.PublicKey
-	Decimals      uint8
-	TokenProgram  solana.PublicKey
-	Verified      bool
-	Category      string // stable | crypto | xstock | unverified
-	Aliases       []string
+	Symbol       string
+	Name         string
+	Mint         solana.PublicKey
+	Decimals     uint8
+	TokenProgram solana.PublicKey
+	Verified     bool
+	Category     string // stable | crypto | xstock | unverified
+	Aliases      []string
 }
 
 var curatedTokens = []TokenMeta{

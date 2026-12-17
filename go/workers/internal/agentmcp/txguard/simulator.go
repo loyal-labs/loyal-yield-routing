@@ -155,10 +155,10 @@ func WrapVault0Transaction(in WrapInput) (WrappedTransaction, error) {
 }
 
 type SimulationReport struct {
-	Slot        uint64
-	Units       uint64
-	Deltas      []BalanceDelta
-	Logs        []string
+	Slot         uint64
+	Units        uint64
+	Deltas       []BalanceDelta
+	Logs         []string
 	WrappedTxB64 string
 }
 

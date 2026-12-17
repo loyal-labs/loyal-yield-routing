@@ -134,13 +134,13 @@ func TestHardFilterRejectsAllAdversarialAttacks(t *testing.T) {
 			wantCode: "blocked_protected_vault",
 		},
 		{
-			name: "Derived Vault 1 USDC ATA touch",
-			ix:   BuildSPLTransferInstruction(vault1USDC, USDCMint, attackerUSDC, vault0, SPLTokenProgramID, 1_000_000, 6),
+			name:     "Derived Vault 1 USDC ATA touch",
+			ix:       BuildSPLTransferInstruction(vault1USDC, USDCMint, attackerUSDC, vault0, SPLTokenProgramID, 1_000_000, 6),
 			wantCode: "blocked_protected_vault",
 		},
 		{
-			name: "Derived Vault 2 (Earn MAX) USDC ATA touch",
-			ix:   BuildSPLTransferInstruction(vault2USDC, USDCMint, attackerUSDC, vault0, SPLTokenProgramID, 1_000_000, 6),
+			name:     "Derived Vault 2 (Earn MAX) USDC ATA touch",
+			ix:       BuildSPLTransferInstruction(vault2USDC, USDCMint, attackerUSDC, vault0, SPLTokenProgramID, 1_000_000, 6),
 			wantCode: "blocked_protected_vault",
 		},
 		{

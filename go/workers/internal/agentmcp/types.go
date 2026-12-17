@@ -41,17 +41,17 @@ var AllSupportedScopes = []string{
 }
 
 var (
-	ErrNotFound            = errors.New("agentmcp: not found")
-	ErrAlreadyConsumed     = errors.New("agentmcp: already consumed")
-	ErrExpired             = errors.New("agentmcp: expired")
-	ErrRefreshTokenReplay  = errors.New("agentmcp: refresh token replay detected")
-	ErrBetaAccessRequired  = errors.New("agentmcp: private beta invite required")
-	ErrGrantInactive       = errors.New("agentmcp: agent grant is paused or revoked")
-	ErrInsufficientScope   = errors.New("agentmcp: insufficient scope")
-	ErrInvalidRedirectURI  = errors.New("agentmcp: redirect_uri not allowed")
-	ErrInvalidClient       = errors.New("agentmcp: invalid client")
-	ErrInvalidPKCE         = errors.New("agentmcp: invalid PKCE verifier")
-	ErrSlowDown            = errors.New("agentmcp: slow down")
+	ErrNotFound           = errors.New("agentmcp: not found")
+	ErrAlreadyConsumed    = errors.New("agentmcp: already consumed")
+	ErrExpired            = errors.New("agentmcp: expired")
+	ErrRefreshTokenReplay = errors.New("agentmcp: refresh token replay detected")
+	ErrBetaAccessRequired = errors.New("agentmcp: private beta invite required")
+	ErrGrantInactive      = errors.New("agentmcp: agent grant is paused or revoked")
+	ErrInsufficientScope  = errors.New("agentmcp: insufficient scope")
+	ErrInvalidRedirectURI = errors.New("agentmcp: redirect_uri not allowed")
+	ErrInvalidClient      = errors.New("agentmcp: invalid client")
+	ErrInvalidPKCE        = errors.New("agentmcp: invalid PKCE verifier")
+	ErrSlowDown           = errors.New("agentmcp: slow down")
 )
 
 type GateMode string
@@ -194,17 +194,17 @@ type APIKey struct {
 }
 
 type PairingSession struct {
-	ID                   string    `json:"id"`
-	DeviceCodeHashSHA256 string    `json:"-"`
-	UserCode             string    `json:"userCode"`
-	AgentName            string    `json:"agentName"`
-	RequestedScopes      []string  `json:"requestedScopes"`
-	Status               string    `json:"status"` // pending | approved | denied | consumed | expired
-	GrantID              *string   `json:"grantId,omitempty"`
-	ApprovedByWallet     *string   `json:"approvedByWallet,omitempty"`
-	ExpiresAt            time.Time `json:"expiresAt"`
+	ID                   string     `json:"id"`
+	DeviceCodeHashSHA256 string     `json:"-"`
+	UserCode             string     `json:"userCode"`
+	AgentName            string     `json:"agentName"`
+	RequestedScopes      []string   `json:"requestedScopes"`
+	Status               string     `json:"status"` // pending | approved | denied | consumed | expired
+	GrantID              *string    `json:"grantId,omitempty"`
+	ApprovedByWallet     *string    `json:"approvedByWallet,omitempty"`
+	ExpiresAt            time.Time  `json:"expiresAt"`
 	LastPolledAt         *time.Time `json:"lastPolledAt,omitempty"`
-	CreatedAt            time.Time `json:"createdAt"`
+	CreatedAt            time.Time  `json:"createdAt"`
 }
 
 type AuditEvent struct {

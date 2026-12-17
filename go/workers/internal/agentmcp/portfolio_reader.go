@@ -24,15 +24,15 @@ var (
 )
 
 type VaultBalanceSummary struct {
-	VaultIndex   int      `json:"vaultIndex"`
-	Name         string   `json:"name"`
-	Address      string   `json:"address,omitempty"`
-	UsdcBalance  float64  `json:"usdcBalance"`
-	SolBalance   *float64 `json:"solBalance,omitempty"`
-	ApyPct       *float64 `json:"apyPct,omitempty"`
-	EarnedUsd    *float64 `json:"earnedUsd,omitempty"`
-	Status       string   `json:"status"`
-	PendingNote  string   `json:"pendingNote,omitempty"`
+	VaultIndex  int      `json:"vaultIndex"`
+	Name        string   `json:"name"`
+	Address     string   `json:"address,omitempty"`
+	UsdcBalance float64  `json:"usdcBalance"`
+	SolBalance  *float64 `json:"solBalance,omitempty"`
+	ApyPct      *float64 `json:"apyPct,omitempty"`
+	EarnedUsd   *float64 `json:"earnedUsd,omitempty"`
+	Status      string   `json:"status"`
+	PendingNote string   `json:"pendingNote,omitempty"`
 }
 
 type PendingOperationSummary struct {
@@ -45,45 +45,45 @@ type PendingOperationSummary struct {
 }
 
 type AccountOverview struct {
-	WalletAddress        string                    `json:"walletAddress"`
-	SettingsPDA          string                    `json:"settingsPda"`
-	TotalUsdcEquivalent  float64                   `json:"totalUsdcEquivalent"`
-	IdleCashUsdc         float64                   `json:"idleCashUsdc"`
-	Vaults               []VaultBalanceSummary     `json:"vaults"`
-	PendingOperations    []PendingOperationSummary `json:"pendingOperations"`
-	FetchedAt            string                    `json:"fetchedAt"`
-	Warnings             []string                  `json:"warnings,omitempty"`
+	WalletAddress       string                    `json:"walletAddress"`
+	SettingsPDA         string                    `json:"settingsPda"`
+	TotalUsdcEquivalent float64                   `json:"totalUsdcEquivalent"`
+	IdleCashUsdc        float64                   `json:"idleCashUsdc"`
+	Vaults              []VaultBalanceSummary     `json:"vaults"`
+	PendingOperations   []PendingOperationSummary `json:"pendingOperations"`
+	FetchedAt           string                    `json:"fetchedAt"`
+	Warnings            []string                  `json:"warnings,omitempty"`
 }
 
 type HistoryEntry struct {
-	ID          string  `json:"id"`
-	Kind        string  `json:"kind"` // earn_max | agent | earn
-	Title       string  `json:"title"`
-	Detail      string  `json:"detail,omitempty"`
-	AmountUsd   *float64 `json:"amountUsd,omitempty"`
-	Status      string  `json:"status"`
-	Signature   string  `json:"signature,omitempty"`
-	Timestamp   string  `json:"timestamp"`
+	ID        string   `json:"id"`
+	Kind      string   `json:"kind"` // earn_max | agent | earn
+	Title     string   `json:"title"`
+	Detail    string   `json:"detail,omitempty"`
+	AmountUsd *float64 `json:"amountUsd,omitempty"`
+	Status    string   `json:"status"`
+	Signature string   `json:"signature,omitempty"`
+	Timestamp string   `json:"timestamp"`
 }
 
 type AccountHistory struct {
-	Period          string         `json:"period"`
-	Kind            string         `json:"kind"`
-	EarnMaxEarned   *float64       `json:"earnMaxEarnedUsd,omitempty"`
-	Entries         []HistoryEntry `json:"entries"`
-	FetchedAt       string         `json:"fetchedAt"`
+	Period        string         `json:"period"`
+	Kind          string         `json:"kind"`
+	EarnMaxEarned *float64       `json:"earnMaxEarnedUsd,omitempty"`
+	Entries       []HistoryEntry `json:"entries"`
+	FetchedAt     string         `json:"fetchedAt"`
 }
 
 type RequestStatusView struct {
-	RequestID   string         `json:"requestId"`
-	Kind        string         `json:"kind"`
-	Status      string         `json:"status"`
-	Found       bool           `json:"found"`
-	CanClaim    bool           `json:"canClaim,omitempty"`
-	ReadyBy     string         `json:"readyBy,omitempty"`
-	AmountRaw   string         `json:"amountRaw,omitempty"`
-	Detail      map[string]any `json:"detail,omitempty"`
-	CheckedAt   string         `json:"checkedAt"`
+	RequestID string         `json:"requestId"`
+	Kind      string         `json:"kind"`
+	Status    string         `json:"status"`
+	Found     bool           `json:"found"`
+	CanClaim  bool           `json:"canClaim,omitempty"`
+	ReadyBy   string         `json:"readyBy,omitempty"`
+	AmountRaw string         `json:"amountRaw,omitempty"`
+	Detail    map[string]any `json:"detail,omitempty"`
+	CheckedAt string         `json:"checkedAt"`
 }
 
 type PortfolioReader interface {

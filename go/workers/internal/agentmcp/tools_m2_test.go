@@ -213,17 +213,17 @@ func TestMilestone2SendOrBridgeSwapTokensAndCustomSign(t *testing.T) {
 	}
 
 	svc, err := NewService(Config{
-		IssuerURL:       "https://mcp.askloyal.com",
-		ResourceURL:     "https://mcp.askloyal.com/mcp",
-		AppOrigin:       "https://app.askloyal.com",
+		IssuerURL:   "https://mcp.askloyal.com",
+		ResourceURL: "https://mcp.askloyal.com/mcp",
+		AppOrigin:   "https://app.askloyal.com",
 		TokenSealer: newTestTokenSealer([]byte("milestone2-test-signing-key-32bytes")),
-		GateMode:        GateModeOpen,
-		Store:           NewMemoryStore(),
-		RPC:             rpcStub,
-		Bridge:          bridgeStub,
-		Jupiter:         jupStub,
-		Alerts:          alerts,
-		Now:             func() time.Time { return clock },
+		GateMode:    GateModeOpen,
+		Store:       NewMemoryStore(),
+		RPC:         rpcStub,
+		Bridge:      bridgeStub,
+		Jupiter:     jupStub,
+		Alerts:      alerts,
+		Now:         func() time.Time { return clock },
 	})
 	if err != nil {
 		t.Fatalf("new service: %v", err)

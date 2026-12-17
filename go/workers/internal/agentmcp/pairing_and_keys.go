@@ -238,12 +238,12 @@ type CreateAPIKeyRequest struct {
 }
 
 type CreateAPIKeyResponse struct {
-	KeyID      string `json:"keyId"`
-	GrantID    string `json:"grantId"`
-	KeyPrefix  string `json:"keyPrefix"`
-	PlainKey   string `json:"plainKey"`
-	ExpiresAt  string `json:"expiresAt"`
-	Scopes     []string `json:"scopes"`
+	KeyID     string   `json:"keyId"`
+	GrantID   string   `json:"grantId"`
+	KeyPrefix string   `json:"keyPrefix"`
+	PlainKey  string   `json:"plainKey"`
+	ExpiresAt string   `json:"expiresAt"`
+	Scopes    []string `json:"scopes"`
 }
 
 // CreateAPIKeyForUser mints a scoped loyal_ak_... key for an authenticated,

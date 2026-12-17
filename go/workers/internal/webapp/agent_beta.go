@@ -314,9 +314,9 @@ type agentBetaStatusOutput struct {
 
 type agentBetaRedeemInput struct {
 	SessionInput
-	CFIP        string `header:"CF-Connecting-IP"`
+	CFIP         string `header:"CF-Connecting-IP"`
 	ForwardedFor string `header:"X-Forwarded-For"`
-	Raw         rawJSON
+	Raw          rawJSON
 }
 
 // RequireAccess enforces binary Private Beta access when GateMode is invite_only.

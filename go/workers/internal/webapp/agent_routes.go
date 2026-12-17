@@ -194,7 +194,7 @@ type agentPoliciesRevokePrepareInput struct {
 
 type agentUpdateGuardrailsInput struct {
 	SessionInput
-	GrantID string              `path:"grantId"`
+	GrantID string `path:"grantId"`
 	Body    agentmcp.Guardrails
 }
 

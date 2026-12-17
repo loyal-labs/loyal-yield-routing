@@ -26,18 +26,18 @@ const (
 // SpendingCapSummary captures live active Policy C1 / C2 state and 24h usage
 // for get_permissions, send_or_bridge preview, and /app/agents Spending Limits UI.
 type SpendingCapSummary struct {
-	OpenCapEnabled          bool                       `json:"openCapEnabled"`
-	OpenCapPolicyPDA        string                     `json:"openCapPolicyPda,omitempty"`
-	OpenPerTxCapUSD         int                        `json:"openPerTxCapUsd"`
-	OpenDailyCapUSD         int                        `json:"openDailyCapUsd"`
-	OpenUsed24hUSD          float64                    `json:"openUsed24hUsd"`
-	OpenRemaining24hUSD     float64                    `json:"openRemaining24hUsd"`
-	TrustedPolicyActive     bool                       `json:"trustedPolicyActive"`
-	TrustedPolicyPDA        string                     `json:"trustedPolicyPda,omitempty"`
-	TrustedUsed24hUSD       float64                    `json:"trustedUsed24hUsd"`
-	TrustedDestinations     []TrustedDestinationRecord `json:"trustedDestinations"`
-	InternalPolicyActive    bool                       `json:"internalPolicyActive"`
-	EarnMaxVoltrPolicyActive bool                      `json:"earnMaxVoltrPolicyActive"`
+	OpenCapEnabled           bool                       `json:"openCapEnabled"`
+	OpenCapPolicyPDA         string                     `json:"openCapPolicyPda,omitempty"`
+	OpenPerTxCapUSD          int                        `json:"openPerTxCapUsd"`
+	OpenDailyCapUSD          int                        `json:"openDailyCapUsd"`
+	OpenUsed24hUSD           float64                    `json:"openUsed24hUsd"`
+	OpenRemaining24hUSD      float64                    `json:"openRemaining24hUsd"`
+	TrustedPolicyActive      bool                       `json:"trustedPolicyActive"`
+	TrustedPolicyPDA         string                     `json:"trustedPolicyPda,omitempty"`
+	TrustedUsed24hUSD        float64                    `json:"trustedUsed24hUsd"`
+	TrustedDestinations      []TrustedDestinationRecord `json:"trustedDestinations"`
+	InternalPolicyActive     bool                       `json:"internalPolicyActive"`
+	EarnMaxVoltrPolicyActive bool                       `json:"earnMaxVoltrPolicyActive"`
 }
 
 func intFromConfig(cfg map[string]any, key string) int {
@@ -192,10 +192,10 @@ func (s *Service) PrepareOpenCapPolicySetup(ctx context.Context, wallet, setting
 			KMSKeyAlias:    s.cfg.CoSigner.KeyAlias(),
 			Status:         "pending_signature",
 			Config: map[string]any{
-				"vault":           0,
-				"mint":            squads.USDCMint.String(),
-				"perTxCapUsd":     perTxUSD,
-				"dailyCapUsd":     dailyUSD,
+				"vault":            0,
+				"mint":             squads.USDCMint.String(),
+				"perTxCapUsd":      perTxUSD,
+				"dailyCapUsd":      dailyUSD,
 				"replacesPolicies": removedPDAs,
 			},
 			ExpiresAt: &expTime,
@@ -389,11 +389,11 @@ func (s *Service) marshalUnsignedSettingsTx(ctx context.Context, ix squads.Instr
 // ---------- Autonomous SpendingLimit Evaluation & Execution ----------
 
 type spendingPolicyMatch struct {
-	Policy       SquadsPolicyRecord
-	PerTxCapRaw  uint64
-	DailyCapRaw  uint64
-	DestLabel    string
-	PolicyKind   string
+	Policy      SquadsPolicyRecord
+	PerTxCapRaw uint64
+	DailyCapRaw uint64
+	DestLabel   string
+	PolicyKind  string
 }
 
 func (s *Service) matchAutonomousSpendingPolicy(ctx context.Context, ac AuthContext, qd sendOrBridgeQuoteData, amountRaw uint64, now time.Time) (*spendingPolicyMatch, string) {

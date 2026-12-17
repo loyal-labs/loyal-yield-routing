@@ -27,44 +27,44 @@ type BridgeQuoter interface {
 var _ BridgeQuoter = (*bridge.Relay)(nil)
 
 type sendOrBridgeQuoteData struct {
-	Chain            string                  `json:"chain"`
-	Asset            string                  `json:"asset"`
-	Mint             string                  `json:"mint"`
-	Decimals         uint8                   `json:"decimals"`
-	TokenProgram     string                  `json:"tokenProgram"`
-	Recipient        string                  `json:"recipient"`
-	RecipientLabel   string                  `json:"recipientLabel,omitempty"`
-	IsNewAddress     bool                    `json:"isNewAddress"`
-	AmountRaw        string                  `json:"amountRaw"`
-	AmountFormatted  string                  `json:"amountFormatted"`
-	OutAmountRaw     string                  `json:"outAmountRaw,omitempty"`
-	OutAmountUSD     string                  `json:"outAmountUsd,omitempty"`
-	FeeLabel         string                  `json:"feeLabel"`
-	ArrivalLabel     string                  `json:"arrivalLabel"`
-	RelayRequestID   string                  `json:"relayRequestId,omitempty"`
-	LookupTables     []string                `json:"lookupTables,omitempty"`
-	Inner            []SerializedInstruction `json:"inner"`
+	Chain           string                  `json:"chain"`
+	Asset           string                  `json:"asset"`
+	Mint            string                  `json:"mint"`
+	Decimals        uint8                   `json:"decimals"`
+	TokenProgram    string                  `json:"tokenProgram"`
+	Recipient       string                  `json:"recipient"`
+	RecipientLabel  string                  `json:"recipientLabel,omitempty"`
+	IsNewAddress    bool                    `json:"isNewAddress"`
+	AmountRaw       string                  `json:"amountRaw"`
+	AmountFormatted string                  `json:"amountFormatted"`
+	OutAmountRaw    string                  `json:"outAmountRaw,omitempty"`
+	OutAmountUSD    string                  `json:"outAmountUsd,omitempty"`
+	FeeLabel        string                  `json:"feeLabel"`
+	ArrivalLabel    string                  `json:"arrivalLabel"`
+	RelayRequestID  string                  `json:"relayRequestId,omitempty"`
+	LookupTables    []string                `json:"lookupTables,omitempty"`
+	Inner           []SerializedInstruction `json:"inner"`
 }
 
 type swapQuoteData struct {
-	FromSymbol    string       `json:"fromSymbol"`
-	FromMint      string       `json:"fromMint"`
-	FromDecimals  uint8        `json:"fromDecimals"`
-	ToSymbol      string       `json:"toSymbol"`
-	ToName        string       `json:"toName"`
-	ToMint        string       `json:"toMint"`
-	ToDecimals    uint8        `json:"toDecimals"`
-	ToVerified    bool         `json:"toVerified"`
-	ToCategory    string       `json:"toCategory"`
-	InAmountRaw   string       `json:"inAmountRaw"`
-	InFormatted   string       `json:"inFormatted"`
-	OutAmountRaw  string       `json:"outAmountRaw"`
-	OutFormatted  string       `json:"outFormatted"`
-	MinOutRaw     string       `json:"minOutRaw"`
-	MinOutFormat  string       `json:"minOutFormatted"`
-	SlippageBps   int          `json:"slippageBps"`
-	PriceImpact   string       `json:"priceImpactPct"`
-	JupiterQuote  JupiterQuote `json:"jupiterQuote"`
+	FromSymbol   string       `json:"fromSymbol"`
+	FromMint     string       `json:"fromMint"`
+	FromDecimals uint8        `json:"fromDecimals"`
+	ToSymbol     string       `json:"toSymbol"`
+	ToName       string       `json:"toName"`
+	ToMint       string       `json:"toMint"`
+	ToDecimals   uint8        `json:"toDecimals"`
+	ToVerified   bool         `json:"toVerified"`
+	ToCategory   string       `json:"toCategory"`
+	InAmountRaw  string       `json:"inAmountRaw"`
+	InFormatted  string       `json:"inFormatted"`
+	OutAmountRaw string       `json:"outAmountRaw"`
+	OutFormatted string       `json:"outFormatted"`
+	MinOutRaw    string       `json:"minOutRaw"`
+	MinOutFormat string       `json:"minOutFormatted"`
+	SlippageBps  int          `json:"slippageBps"`
+	PriceImpact  string       `json:"priceImpactPct"`
+	JupiterQuote JupiterQuote `json:"jupiterQuote"`
 }
 
 func (s *Service) vaultAddresses(settingsStr string) (settings, v0, v1, v2 solana.PublicKey, err error) {
@@ -429,21 +429,21 @@ func (s *Service) sendOrBridgePreview(ctx context.Context, ac AuthContext, args 
 	}
 
 	resp := map[string]any{
-		"quote_id":           quote.ID,
-		"kind":               "bridge",
-		"chain":              dest.Chain,
-		"chain_name":         dest.Name,
-		"input_asset":        "USDC",
-		"input_amount":       formattedIn,
-		"destination_asset":  strings.ToUpper(assetName),
-		"estimated_receive":  outFormatted,
-		"recipient":          canonicalRecipient,
-		"is_new_address":     !trusted,
-		"fee":                feeLabel,
-		"estimated_eta":      etaLabel,
-		"relay_request_id":   outQuote.RequestID,
-		"requires_approval":  true,
-		"expires_at":         quote.ExpiresAt.UTC().Format("2006-01-02T15:04:05Z"),
+		"quote_id":          quote.ID,
+		"kind":              "bridge",
+		"chain":             dest.Chain,
+		"chain_name":        dest.Name,
+		"input_asset":       "USDC",
+		"input_amount":      formattedIn,
+		"destination_asset": strings.ToUpper(assetName),
+		"estimated_receive": outFormatted,
+		"recipient":         canonicalRecipient,
+		"is_new_address":    !trusted,
+		"fee":               feeLabel,
+		"estimated_eta":     etaLabel,
+		"relay_request_id":  outQuote.RequestID,
+		"requires_approval": true,
+		"expires_at":        quote.ExpiresAt.UTC().Format("2006-01-02T15:04:05Z"),
 	}
 	summary := fmt.Sprintf("Previewed bridging %s USDC to %s %s on %s (%s). quote_id=%s (expires in 90s). Human approval required.", formattedIn, outFormatted, strings.ToUpper(assetName), dest.Name, canonicalRecipient, quote.ID)
 	return resp, summary, nil
@@ -568,18 +568,18 @@ func (s *Service) sendOrBridgeExecute(ctx context.Context, ac AuthContext, args 
 	}
 	qid := quote.ID
 	intent := ApprovalIntent{
-		ID:                  uuid.NewString(),
-		GrantID:             ac.Grant.ID,
-		WalletAddress:       ac.WalletAddress,
-		SettingsPDA:         ac.SettingsPDA,
-		Assistant:           ac.Grant.Assistant,
-		AgentName:           ac.Grant.Name,
-		IdempotencyKey:      idemp,
-		QuoteID:             &qid,
-		Kind:                quote.Kind,
-		Status:              "awaiting_user_approval",
-		ActionTitle:         actionTitle,
-		AISummaryNote:       note,
+		ID:             uuid.NewString(),
+		GrantID:        ac.Grant.ID,
+		WalletAddress:  ac.WalletAddress,
+		SettingsPDA:    ac.SettingsPDA,
+		Assistant:      ac.Grant.Assistant,
+		AgentName:      ac.Grant.Name,
+		IdempotencyKey: idemp,
+		QuoteID:        &qid,
+		Kind:           quote.Kind,
+		Status:         "awaiting_user_approval",
+		ActionTitle:    actionTitle,
+		AISummaryNote:  note,
 		Metadata: IntentMetadata{
 			RecipientLabel:    qd.RecipientLabel,
 			RecipientAddress:  qd.Recipient,
@@ -623,11 +623,11 @@ func (s *Service) sendOrBridgeExecute(ctx context.Context, ac AuthContext, args 
 // ---------- Tool: swap_tokens ----------
 
 type swapTokensArgs struct {
-	Mode            string `json:"mode"`                      // preview | execute
-	FromToken       string `json:"from_token,omitempty"`      // default: USDC
-	ToToken         string `json:"to_token,omitempty"`        // symbol (e.g. NVDAx, SOL) or base58 mint
-	Amount          string `json:"amount,omitempty"`          // human decimal amount of from_token
-	SlippageBps     int    `json:"slippage_bps,omitempty"`    // default: 50 (0.5%)
+	Mode            string `json:"mode"`                   // preview | execute
+	FromToken       string `json:"from_token,omitempty"`   // default: USDC
+	ToToken         string `json:"to_token,omitempty"`     // symbol (e.g. NVDAx, SOL) or base58 mint
+	Amount          string `json:"amount,omitempty"`       // human decimal amount of from_token
+	SlippageBps     int    `json:"slippage_bps,omitempty"` // default: 50 (0.5%)
 	AllowUnverified bool   `json:"allow_unverified,omitempty"`
 	QuoteID         string `json:"quote_id,omitempty"`
 	IdempotencyKey  string `json:"idempotency_key,omitempty"`
@@ -741,23 +741,23 @@ func (s *Service) swapTokensPreview(ctx context.Context, ac AuthContext, args sw
 		warnings = append(warnings, "Unverified token mint — verify the contract address carefully before signing.")
 	}
 	resp := map[string]any{
-		"quote_id":         quote.ID,
-		"kind":             "swap",
-		"from_symbol":      fromTok.Symbol,
-		"from_mint":        fromTok.Mint.String(),
-		"input_amount":     inFormatted,
-		"to_symbol":        toTok.Symbol,
-		"to_name":          toTok.Name,
-		"to_mint":          toTok.Mint.String(),
-		"to_verified":      toTok.Verified,
-		"to_category":      toTok.Category,
-		"expected_output":  outFormatted,
-		"minimum_output":   minFormatted,
-		"slippage_bps":     slippage,
-		"price_impact_pct": jQuote.PriceImpactPct,
-		"warnings":         warnings,
+		"quote_id":          quote.ID,
+		"kind":              "swap",
+		"from_symbol":       fromTok.Symbol,
+		"from_mint":         fromTok.Mint.String(),
+		"input_amount":      inFormatted,
+		"to_symbol":         toTok.Symbol,
+		"to_name":           toTok.Name,
+		"to_mint":           toTok.Mint.String(),
+		"to_verified":       toTok.Verified,
+		"to_category":       toTok.Category,
+		"expected_output":   outFormatted,
+		"minimum_output":    minFormatted,
+		"slippage_bps":      slippage,
+		"price_impact_pct":  jQuote.PriceImpactPct,
+		"warnings":          warnings,
 		"requires_approval": true,
-		"expires_at":       quote.ExpiresAt.UTC().Format("2006-01-02T15:04:05Z"),
+		"expires_at":        quote.ExpiresAt.UTC().Format("2006-01-02T15:04:05Z"),
 	}
 	summary := fmt.Sprintf("Previewed swapping %s %s -> ~%s %s (%s) via Jupiter (quote_id=%s, expires in 90s). Human approval required.", inFormatted, fromTok.Symbol, outFormatted, toTok.Symbol, toTok.Mint.String(), quote.ID)
 	return resp, summary, nil
@@ -841,18 +841,18 @@ func (s *Service) swapTokensExecute(ctx context.Context, ac AuthContext, args sw
 	}
 	qid := quote.ID
 	intent := ApprovalIntent{
-		ID:                  uuid.NewString(),
-		GrantID:             ac.Grant.ID,
-		WalletAddress:       ac.WalletAddress,
-		SettingsPDA:         ac.SettingsPDA,
-		Assistant:           ac.Grant.Assistant,
-		AgentName:           ac.Grant.Name,
-		IdempotencyKey:      idemp,
-		QuoteID:             &qid,
-		Kind:                "swap",
-		Status:              "awaiting_user_approval",
-		ActionTitle:         actionTitle,
-		AISummaryNote:       note,
+		ID:             uuid.NewString(),
+		GrantID:        ac.Grant.ID,
+		WalletAddress:  ac.WalletAddress,
+		SettingsPDA:    ac.SettingsPDA,
+		Assistant:      ac.Grant.Assistant,
+		AgentName:      ac.Grant.Name,
+		IdempotencyKey: idemp,
+		QuoteID:        &qid,
+		Kind:           "swap",
+		Status:         "awaiting_user_approval",
+		ActionTitle:    actionTitle,
+		AISummaryNote:  note,
 		Metadata: IntentMetadata{
 			TargetChain:       "solana",
 			FeeLabel:          fmt.Sprintf("Slippage cap %.2f%% · Loyal sponsors gas", float64(qd.SlippageBps)/100),
@@ -936,17 +936,17 @@ func (s *Service) handleToolRequestTransactionSignature(ctx context.Context, ac 
 
 	now := s.nowUTC()
 	intent := ApprovalIntent{
-		ID:                  uuid.NewString(),
-		GrantID:             ac.Grant.ID,
-		WalletAddress:       ac.WalletAddress,
-		SettingsPDA:         ac.SettingsPDA,
-		Assistant:           ac.Grant.Assistant,
-		AgentName:           ac.Grant.Name,
-		IdempotencyKey:      idemp,
-		Kind:                "custom_tx",
-		Status:              "awaiting_user_approval",
-		ActionTitle:         title,
-		AISummaryNote:       note,
+		ID:             uuid.NewString(),
+		GrantID:        ac.Grant.ID,
+		WalletAddress:  ac.WalletAddress,
+		SettingsPDA:    ac.SettingsPDA,
+		Assistant:      ac.Grant.Assistant,
+		AgentName:      ac.Grant.Name,
+		IdempotencyKey: idemp,
+		Kind:           "custom_tx",
+		Status:         "awaiting_user_approval",
+		ActionTitle:    title,
+		AISummaryNote:  note,
 		Metadata: IntentMetadata{
 			TargetChain:       "solana",
 			FeeLabel:          "Sponsored by Loyal (~$0.00)",

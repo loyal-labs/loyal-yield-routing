@@ -358,12 +358,12 @@ func (p *PGStore) ConsumeQuote(ctx context.Context, grantID, quoteID string, now
 
 func scanApprovalIntent(row pgx.Row) (ApprovalIntent, error) {
 	var (
-		out      ApprovalIntent
-		metaRaw  []byte
-		diffRaw  []byte
-		latRaw   []byte
-		progRaw  []byte
-		chanRaw  []byte
+		out     ApprovalIntent
+		metaRaw []byte
+		diffRaw []byte
+		latRaw  []byte
+		progRaw []byte
+		chanRaw []byte
 	)
 	err := row.Scan(
 		&out.ID, &out.GrantID, &out.WalletAddress, &out.SettingsPDA,

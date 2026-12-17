@@ -82,16 +82,16 @@ type Store interface {
 // MemoryStore is an in-memory Store implementation used by unit and
 // integration tests without requiring a live Postgres database.
 type MemoryStore struct {
-	mu       sync.Mutex
-	clients  map[string]OAuthClient
-	grants   map[string]Grant
-	codes    map[string]AuthCode
-	refresh  map[string]RefreshToken
-	apiKeys  map[string]APIKey // keyed by keyHashSHA256
-	pairings map[string]PairingSession
-	audits   []AuditEvent
-	quotes   map[string]AgentQuote
-	intents  map[string]ApprovalIntent
+	mu          sync.Mutex
+	clients     map[string]OAuthClient
+	grants      map[string]Grant
+	codes       map[string]AuthCode
+	refresh     map[string]RefreshToken
+	apiKeys     map[string]APIKey // keyed by keyHashSHA256
+	pairings    map[string]PairingSession
+	audits      []AuditEvent
+	quotes      map[string]AgentQuote
+	intents     map[string]ApprovalIntent
 	policies    map[string]SquadsPolicyRecord
 	moves       map[string]InternalMoveRecord
 	exitRes     map[string]VaultExitReservation

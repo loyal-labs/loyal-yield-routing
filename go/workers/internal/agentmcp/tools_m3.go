@@ -90,12 +90,12 @@ type moveInternalArgs struct {
 }
 
 type feeGuardDecision struct {
-	Allowed         bool
-	Code            string
-	Reason          string
-	DailyUsedUSD    float64
-	DailyCapUSD     float64
-	CooldownUntil   *time.Time
+	Allowed       bool
+	Code          string
+	Reason        string
+	DailyUsedUSD  float64
+	DailyCapUSD   float64
+	CooldownUntil *time.Time
 }
 
 func (s *Service) evaluateFeeGuard(

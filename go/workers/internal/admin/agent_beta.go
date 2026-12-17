@@ -26,11 +26,11 @@ const (
 )
 
 type AgentBetaPage struct {
-	GateMode string                   `json:"gateMode"`
-	Invites  []AgentBetaInviteRow     `json:"invites" nullable:"false"`
-	Access   []AgentBetaAccessRow     `json:"access" nullable:"false"`
-	Waitlist []AgentBetaWaitlistRow   `json:"waitlist" nullable:"false"`
-	Totals   AgentBetaTotals          `json:"totals"`
+	GateMode string                 `json:"gateMode"`
+	Invites  []AgentBetaInviteRow   `json:"invites" nullable:"false"`
+	Access   []AgentBetaAccessRow   `json:"access" nullable:"false"`
+	Waitlist []AgentBetaWaitlistRow `json:"waitlist" nullable:"false"`
+	Totals   AgentBetaTotals        `json:"totals"`
 }
 
 type AgentBetaTotals struct {

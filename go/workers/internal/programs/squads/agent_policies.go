@@ -103,16 +103,16 @@ func EncodeInternalFundTransferPolicyAction(p InternalTransferPolicyParams) (Enc
 }
 
 type EarnMaxVoltrPolicyParams struct {
-	Settings        solana.PublicKey
-	PolicySeed      uint64
-	Delegate        solana.PublicKey
-	Vault2          solana.PublicKey
-	Vault2USDCATA   solana.PublicKey
-	Vault2LPATA     solana.PublicKey
-	Vault2EscrowLP  solana.PublicKey
-	Vault2Receipt   solana.PublicKey
-	VoltrVault      solana.PublicKey
-	ExpiresUnix     *int64
+	Settings       solana.PublicKey
+	PolicySeed     uint64
+	Delegate       solana.PublicKey
+	Vault2         solana.PublicKey
+	Vault2USDCATA  solana.PublicKey
+	Vault2LPATA    solana.PublicKey
+	Vault2EscrowLP solana.PublicKey
+	Vault2Receipt  solana.PublicKey
+	VoltrVault     solana.PublicKey
+	ExpiresUnix    *int64
 }
 
 // EncodeEarnMaxVoltrPolicyAction builds Policy B: a compact ProgramInteraction

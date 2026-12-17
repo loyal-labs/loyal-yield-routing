@@ -80,11 +80,11 @@ func (c *testClock) Advance(d time.Duration) {
 func newTestService(t *testing.T, clock *testClock, admitted map[string]bool) *Service {
 	t.Helper()
 	svc, err := NewService(Config{
-		IssuerURL:       "https://mcp.askloyal.com",
-		ResourceURL:     "https://mcp.askloyal.com/mcp",
-		AppOrigin:       "https://app.askloyal.com",
+		IssuerURL:   "https://mcp.askloyal.com",
+		ResourceURL: "https://mcp.askloyal.com/mcp",
+		AppOrigin:   "https://app.askloyal.com",
 		TokenSealer: newTestTokenSealer([]byte("test-signing-secret-material-32bytes")),
-		GateMode:        GateModeInviteOnly,
+		GateMode:    GateModeInviteOnly,
 		BetaChecker: BetaCheckerFunc(func(_ context.Context, wallet string) (bool, error) {
 			return admitted[wallet], nil
 		}),
