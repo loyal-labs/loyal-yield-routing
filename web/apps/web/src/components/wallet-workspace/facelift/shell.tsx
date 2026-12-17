@@ -1,7 +1,7 @@
 "use client";
 
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 
 import { WalletReconnectPrompt } from "@/components/auth/wallet-reconnect-prompt";
 import { ActivityPage } from "@/components/wallet-workspace/facelift/activity-page";
@@ -67,6 +67,7 @@ import {
 } from "@/components/wallet-workspace/facelift/workspace-skeleton";
 import { usePublicEnv } from "@/contexts/public-env-context";
 import { useSignInModal } from "@/contexts/sign-in-modal-context";
+import { AgentAccessWorkspace } from "@/features/agent-access";
 import { useEarnMax } from "@/features/earn-max";
 import { InvitePage } from "@/features/referrals/invite-page";
 import { useAuthSession } from "@/contexts/auth-session-context";
@@ -76,6 +77,7 @@ import type { EarnTransactionItem } from "@/lib/yield-optimization/earn-transact
 export type WorkspacePage =
   | "assets"
   | "activity"
+  | "agents"
   | "earn"
   | "earnmax"
   | "invite"
@@ -88,6 +90,7 @@ const EARN_MAX_VISIBLE = true;
 const WORKSPACE_PAGES: WorkspacePage[] = [
   "assets",
   "activity",
+  "agents",
   "earn",
   "earnmax",
   "invite",
@@ -123,6 +126,7 @@ export function WorkspaceFaceliftShell() {
   const router = useRouter();
   const pathname = usePathname();
   const inviteRoute = pathname === "/app/invite" || pathname === "/app/invite/";
+  const agentsRoute = pathname === "/app/agents" || pathname === "/app/agents/";
   const [settingsView, setSettingsView] = useState<"settings" | "policies">("settings");
   const openSettings = () => { setSettingsView("settings"); setIsSettingsOpen(true); };
   const openPolicies = () => { setSettingsView("policies"); setIsSettingsOpen(true); };
@@ -130,31 +134,37 @@ export function WorkspaceFaceliftShell() {
   // inline card, enlarged overlay) — enlarging must not reset the tab.
   const [chartTab, setChartTab] = useState<ChartTab | null>(null);
   const [workspacePage, setActivePage] =
-    useState<Exclude<WorkspacePage, "invite">>("earn");
+    useState<Exclude<WorkspacePage, "invite" | "agents">>("earn");
   const { isHydrated, isSignedIn } = useAuthCapability();
   const { launched, launchChecked, user } = useAuthSession();
   const isNarrowViewport = useIsNarrowViewport();
   const pageStorageKey = `${PAGE_STORAGE_KEY}:${user?.subjectAddress ?? "guest"}`;
   const [restoredPageKey, setRestoredPageKey] = useState<string | null>(null);
-  const activePage = inviteRoute && isSignedIn && launched ? "invite" : workspacePage;
+  const activePage: WorkspacePage = agentsRoute
+    ? "agents"
+    : inviteRoute && isSignedIn && launched
+    ? "invite"
+    : workspacePage;
   const { open: openSignIn } = useSignInModal();
   useEffect(() => {
     if (!isHydrated || restoredPageKey === pageStorageKey) return;
     const storedPage =
       readStoredPage(pageStorageKey) ?? readStoredPage(PAGE_STORAGE_KEY);
-    let page: Exclude<WorkspacePage, "invite"> =
+    let page: Exclude<WorkspacePage, "invite" | "agents"> =
       isSignedIn && isNarrowViewport ? "wallet" : "earn";
     if (storedPage === "invite") {
       if (isSignedIn && !launchChecked) return;
-      if (launched && !inviteRoute) router.replace("/app/invite");
+      if (launched && !inviteRoute && !agentsRoute) router.replace("/app/invite");
+    } else if (storedPage === "agents") {
+      page = isSignedIn && isNarrowViewport ? "wallet" : "earn";
     } else if (storedPage && (isSignedIn || storedPage === "earnmax")) {
       page = storedPage;
     }
     setActivePage(page === "wallet" && !isNarrowViewport ? "earn" : page);
     setRestoredPageKey(pageStorageKey);
   }, [
-    inviteRoute, isHydrated, isNarrowViewport, isSignedIn, launchChecked,
-    launched, pageStorageKey, restoredPageKey, router,
+    agentsRoute, inviteRoute, isHydrated, isNarrowViewport, isSignedIn,
+    launchChecked, launched, pageStorageKey, restoredPageKey, router,
   ]);
   useEffect(() => {
     if (
@@ -264,8 +274,14 @@ export function WorkspaceFaceliftShell() {
     if (!EARN_MAX_VISIBLE && page === "earnmax") {
       return;
     }
-    if (!isSignedIn && page !== "earn" && page !== "earnmax") {
+    if (!isSignedIn && page !== "earn" && page !== "earnmax" && page !== "agents") {
       openSignIn();
+      return;
+    }
+    if (page === "agents") {
+      if (!agentsRoute) {
+        router.push("/app/agents");
+      }
       return;
     }
     if (page === "invite") {
@@ -274,7 +290,7 @@ export function WorkspaceFaceliftShell() {
       }
       return;
     }
-    if (inviteRoute) router.push("/app");
+    if (inviteRoute || agentsRoute) router.push("/app");
     setActivePage(
       page === "activity" && activePage === "activity" ? "earn" : page
     );
@@ -498,7 +514,21 @@ export function WorkspaceFaceliftShell() {
               />
             </div>
           ) : null}
-          {activePage === "invite" ? (
+          {activePage === "agents" ? (
+            <Suspense fallback={null}>
+              <AgentAccessWorkspace
+                isSettingsOpen={isSettingsOpen}
+                onBack={() => handleSelectPage(isSignedIn ? "wallet" : "earn")}
+                onOpenSettings={openSettings}
+                onSelectPage={handleSelectPage}
+                showActivityBadge={hasUnseenActivity}
+                showReferrals={isSignedIn && launched}
+                showSettingsBadge={
+                  policyUpdates.earnCount + policyUpdates.earnMaxCount > 0
+                }
+              />
+            </Suspense>
+          ) : activePage === "invite" ? (
             <InvitePage
               isSettingsOpen={isSettingsOpen}
               onOpenSettings={openSettings}

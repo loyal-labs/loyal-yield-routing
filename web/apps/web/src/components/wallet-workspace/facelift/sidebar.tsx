@@ -607,6 +607,30 @@ export function FaceliftSidebar({
       )}
 
         <button
+          aria-current={activePage === "agents" ? "page" : undefined}
+          className={`t-hover mb-2 flex min-h-[60px] w-full items-center rounded-2xl px-4 text-left text-foreground ${
+            activePage === "agents" ? "bg-accent" : "hover:bg-accent"
+          }`}
+          onClick={() => onSelectPage("agents")}
+          type="button"
+        >
+          <span className="mr-3 flex size-11 shrink-0 items-center justify-center rounded-[11px] bg-foreground">
+            <ThemedIcon
+              className="size-6 text-background"
+              src={`${ASSET_BASE}/settings/key.svg`}
+            />
+          </span>
+          <span className="flex min-w-0 flex-1 items-center gap-2 py-2">
+            <span className="font-medium text-[16px] leading-5 text-foreground">
+              AI Agents
+            </span>
+            <span className="rounded-full bg-accent px-2 py-1 text-[11px] leading-[13px] text-muted-foreground">
+              Beta
+            </span>
+          </span>
+        </button>
+
+        <button
           className="flex min-h-[60px] w-full cursor-default items-center rounded-2xl px-4 text-left"
           disabled
           type="button"

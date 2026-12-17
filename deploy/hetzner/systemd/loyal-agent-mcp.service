@@ -1,0 +1,66 @@
+# Loyal External Agent MCP Server (Go).
+# Serves https://mcp.askloyal.com (Streamable HTTP MCP, OAuth 2.1 CIMD/DCR/PKCE,
+# Device Pairing, Scoped Agent API Keys, and /connect.md) behind Cloudflare Tunnel.
+[Unit]
+Description=Loyal External Agent MCP Server (Go)
+Documentation=https://github.com/loyal-labs/loyal-yield-routing/tree/main/docs/plans/2026-12-14-external-agent-access.md
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStart=/opt/loyal/bin/loyal-agent-mcp
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+
+Environment=LOYAL_AGENT_MCP_ADDRESS=127.0.0.1:10085
+Environment=LOYAL_METRICS_ADDRESS=127.0.0.1:9109
+Environment=AGENT_MCP_ISSUER_URL=https://mcp.askloyal.com
+Environment=AGENT_MCP_RESOURCE_URL=https://mcp.askloyal.com/mcp
+Environment=AGENT_MCP_APP_ORIGIN=https://app.askloyal.com
+Environment=AGENT_BETA_GATE_MODE=invite_only
+
+DynamicUser=yes
+User=loyal-agent-mcp
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=loyal-agent-mcp
+
+MemoryMax=256M
+CPUQuota=100%
+Nice=10
+TasksMax=256
+LimitCORE=0
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+UMask=0077
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

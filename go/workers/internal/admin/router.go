@@ -31,7 +31,7 @@ type Mux struct {
 
 var families = []func(*Mux){
 	registerDapps, registerLibrary, registerCommunities,
-	registerJourneys, registerSmartAccounts,
+	registerJourneys, registerSmartAccounts, registerAgentBeta,
 	registerEarn, registerRebalance, registerAutonomousVault, registerEarnMax, registerMetrics,
 }
 

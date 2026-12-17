@@ -402,7 +402,24 @@ func (c *borshCursor) skipSettingsAction(tag uint8) error {
 
 func (c *borshCursor) skipPolicyPayloadBody(tag uint8) error {
 	switch tag {
-	case 0, 2:
+	case 0:
+		// InternalFundTransfer: source_account_indices (Vec<u8>),
+		// destination_account_indices (Vec<u8>), allowed_mints (Vec<Pubkey>).
+		for range 2 {
+			n, err := c.u32()
+			if err != nil {
+				return err
+			}
+			if err := c.skip(int(n)); err != nil {
+				return err
+			}
+		}
+		mints, err := c.u32Len()
+		if err != nil {
+			return err
+		}
+		return c.skip(mints * 32)
+	case 2:
 		n, err := c.u32()
 		if err != nil {
 			return err

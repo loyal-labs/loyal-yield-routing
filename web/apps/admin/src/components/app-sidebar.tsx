@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import {
   AppWindowIcon,
   BookOpenIcon,
+  BotIcon,
   CircleDollarSignIcon,
   GaugeIcon,
   LandmarkIcon,
@@ -49,6 +50,7 @@ const NAV_GROUPS: NavGroup[] = [
       { href: "/metrics", icon: GaugeIcon, label: "Metrics" },
       { href: "/journeys", icon: RouteIcon, label: "User journeys" },
       { href: "/communities", icon: UsersRoundIcon, label: "Communities" },
+      { href: "/agent-beta", icon: BotIcon, label: "Agent beta" },
     ],
   },
   {

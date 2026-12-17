@@ -101,6 +101,125 @@ func ExecuteTransactionSyncV2(e ExecuteSync) (Instruction, error) {
 	return Instruction{ProgramID: ProgramID, Accounts: append(metas, accounts...), Data: data}, nil
 }
 
+type ExecuteVaultSync struct {
+	Settings, Signer, Vault solana.PublicKey
+	AccountIndex            uint8
+	Inner                   []Instruction
+}
+
+// ExecuteVaultSyncV2 builds execute_transaction_sync_v2 with one root settings
+// authority signer and SyncPayload::Transaction(compiled_instructions).
+// Accounts are [settings (w), program, signer (s), transaction accounts...].
+func ExecuteVaultSyncV2(e ExecuteVaultSync) (Instruction, error) {
+	if len(e.Inner) == 0 || len(e.Inner) > math.MaxUint8 {
+		return Instruction{}, errors.New("squads vault sync execution needs between 1 and 255 inner instructions")
+	}
+	var accounts []solana.AccountMeta
+	push := func(meta solana.AccountMeta) (uint8, error) {
+		for i := range accounts {
+			if accounts[i].PublicKey == meta.PublicKey {
+				accounts[i].IsSigner = accounts[i].IsSigner || meta.IsSigner
+				accounts[i].IsWritable = accounts[i].IsWritable || meta.IsWritable
+				return uint8(i), nil
+			}
+		}
+		if len(accounts) > math.MaxUint8 {
+			return 0, errors.New("squads sync transaction exceeds 256 accounts")
+		}
+		accounts = append(accounts, meta)
+		return uint8(len(accounts) - 1), nil
+	}
+	compiled := []byte{uint8(len(e.Inner))}
+	for _, ix := range e.Inner {
+		if len(ix.Accounts) > math.MaxUint8 || len(ix.Data) > math.MaxUint16 {
+			return Instruction{}, errors.New("squads sync inner instruction overflows its compact encoding")
+		}
+		indexes := make([]byte, 0, len(ix.Accounts))
+		for _, meta := range ix.Accounts {
+			index, err := push(meta)
+			if err != nil {
+				return Instruction{}, err
+			}
+			indexes = append(indexes, index)
+		}
+		program, err := push(solana.AccountMeta{PublicKey: ix.ProgramID})
+		if err != nil {
+			return Instruction{}, err
+		}
+		compiled = append(compiled, program, uint8(len(indexes)))
+		compiled = append(compiled, indexes...)
+		compiled = binary.LittleEndian.AppendUint16(compiled, uint16(len(ix.Data)))
+		compiled = append(compiled, ix.Data...)
+	}
+	for i := range accounts {
+		if e.Vault.IsZero() || accounts[i].PublicKey == e.Vault {
+			accounts[i].IsSigner = false
+		}
+	}
+	data := append([]byte(nil), ExecuteTransactionSyncV2Discriminator[:]...)
+	data = append(data, e.AccountIndex, syncSignerCount, syncPayloadTransaction)
+	data = binary.LittleEndian.AppendUint32(data, uint32(len(compiled)))
+	data = append(data, compiled...)
+	metas := make([]solana.AccountMeta, 0, 3+len(accounts))
+	metas = append(metas,
+		solana.AccountMeta{PublicKey: e.Settings, IsWritable: true},
+		solana.AccountMeta{PublicKey: ProgramID},
+		solana.AccountMeta{PublicKey: e.Signer, IsSigner: true},
+	)
+	return Instruction{ProgramID: ProgramID, Accounts: append(metas, accounts...), Data: data}, nil
+}
+
+func DecodeExecuteVaultSyncV2(ix Instruction) (ExecuteVaultSync, error) {
+	var out ExecuteVaultSync
+	bad := errors.New("instruction is not a canonical Squads vault sync execution")
+	d := ix.Data
+	if ix.ProgramID != ProgramID || len(ix.Accounts) < 3 || ix.Accounts[1].PublicKey != ProgramID || len(d) < 15 ||
+		!bytes.Equal(d[:8], ExecuteTransactionSyncV2Discriminator[:]) || d[9] != syncSignerCount || d[10] != syncPayloadTransaction {
+		return out, bad
+	}
+	out.Settings, out.Signer, out.AccountIndex = ix.Accounts[0].PublicKey, ix.Accounts[2].PublicKey, d[8]
+	compiledLen := int(binary.LittleEndian.Uint32(d[11:15]))
+	if compiledLen != len(d)-15 || compiledLen < 1 {
+		return out, bad
+	}
+	compiled, transaction := d[15:], ix.Accounts[3:]
+	count := int(compiled[0])
+	if count == 0 {
+		return out, bad
+	}
+	offset := 1
+	for range count {
+		if offset+2 > len(compiled) {
+			return out, bad
+		}
+		program, accCount := int(compiled[offset]), int(compiled[offset+1])
+		offset += 2
+		if program >= len(transaction) || offset+accCount+2 > len(compiled) {
+			return out, bad
+		}
+		inner := Instruction{ProgramID: transaction[program].PublicKey}
+		for _, index := range compiled[offset : offset+accCount] {
+			if int(index) >= len(transaction) {
+				return out, bad
+			}
+			inner.Accounts = append(inner.Accounts, transaction[index])
+		}
+		offset += accCount
+		size := int(binary.LittleEndian.Uint16(compiled[offset:]))
+		offset += 2
+		if offset+size > len(compiled) {
+			return out, bad
+		}
+		inner.Data = bytes.Clone(compiled[offset : offset+size])
+		offset += size
+		out.Inner = append(out.Inner, inner)
+	}
+	if offset != len(compiled) {
+		return out, bad
+	}
+	return out, nil
+}
+
 func DecodeExecuteTransactionSyncV2(ix Instruction) (ExecuteSync, error) {
 	var out ExecuteSync
 	bad := errors.New("instruction is not a canonical Squads sync policy execution")

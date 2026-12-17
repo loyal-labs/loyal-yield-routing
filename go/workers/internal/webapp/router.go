@@ -17,6 +17,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/agentmcp"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/earnstats"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/referral"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/webserve"
@@ -34,6 +35,8 @@ type Config struct {
 	Auth        *Auth
 	EarnMax     *EarnMax
 	Earn        *Earn
+	AgentBeta   *AgentBeta
+	AgentMCP    *agentmcp.Service
 	PushDB      bool
 	WalletPush  *WalletPush
 	ContentDB   bool
@@ -104,6 +107,12 @@ func registerAPI(api huma.API, cfg Config) {
 		}
 		if cfg.PushDB {
 			registerPush(api, cfg.Auth, cfg.AppDB)
+		}
+		if cfg.AgentBeta != nil && cfg.AgentBeta.Store != nil {
+			newAgentBetaRoutes(cfg.Auth, *cfg.AgentBeta).register(api)
+		}
+		if cfg.AgentMCP != nil {
+			newAgentRoutes(cfg.Auth, cfg.AgentMCP).register(api)
 		}
 	}
 	if cfg.WalletPush != nil && cfg.WalletPush.Secret != "" {
@@ -189,7 +198,7 @@ func site(cfg Config) http.Handler {
 			if slices.Contains(pages, pagePath) && app.Page(w, r, http.StatusOK) {
 				return
 			}
-			if slices.Contains(pages, pagePath) || inviteLink(pagePath) {
+			if matchPagePath(pages, pagePath) || inviteLink(pagePath) {
 				r = r.Clone(r.Context())
 				r.URL.Path = "/"
 			} else {
@@ -266,6 +275,42 @@ func inviteLink(pagePath string) bool {
 	}
 	_, err := referral.ParseCode(code)
 	return err == nil
+}
+
+// matchPagePath checks exact page manifest entries and single-segment "$param"
+// SPA routes (for example /app/agent-approve/$intentId and /app/agents/pair/$code).
+func matchPagePath(pages []string, pagePath string) bool {
+	if slices.Contains(pages, pagePath) {
+		return true
+	}
+	gotParts := strings.Split(strings.Trim(pagePath, "/"), "/")
+	for _, pattern := range pages {
+		if !strings.Contains(pattern, "$") {
+			continue
+		}
+		wantParts := strings.Split(strings.Trim(pattern, "/"), "/")
+		if len(wantParts) != len(gotParts) {
+			continue
+		}
+		matched := true
+		for i := range wantParts {
+			if strings.HasPrefix(wantParts[i], "$") {
+				if gotParts[i] == "" {
+					matched = false
+					break
+				}
+				continue
+			}
+			if wantParts[i] != gotParts[i] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
 }
 
 var nextMatcherSkips = regexp.MustCompile(`^/(?:_next|api|favicon.ico|.*\..*)`)

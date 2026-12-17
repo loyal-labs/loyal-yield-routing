@@ -77,6 +77,70 @@ var EarnMaxGrants = []Grant{
 	TableGrant("earn_max_invite_redemptions", "INSERT"),
 }
 
+var AgentBetaGrants = []Grant{
+	TableGrant("agent_beta_invites", "SELECT"),
+	TableGrant("agent_beta_invites", "UPDATE"),
+	TableGrant("agent_beta_access", "SELECT"),
+	TableGrant("agent_beta_access", "INSERT"),
+	TableGrant("agent_beta_access", "UPDATE"),
+	TableGrant("agent_beta_waitlist", "SELECT"),
+	TableGrant("agent_beta_waitlist", "INSERT"),
+	TableGrant("agent_beta_waitlist", "UPDATE"),
+}
+
+var AgentAuthGrants = []Grant{
+	TableGrant("agent_oauth_clients", "SELECT"),
+	TableGrant("agent_oauth_clients", "INSERT"),
+	TableGrant("agent_oauth_clients", "UPDATE"),
+	TableGrant("agent_grants", "SELECT"),
+	TableGrant("agent_grants", "INSERT"),
+	TableGrant("agent_grants", "UPDATE"),
+	TableGrant("agent_oauth_codes", "SELECT"),
+	TableGrant("agent_oauth_codes", "INSERT"),
+	TableGrant("agent_oauth_codes", "UPDATE"),
+	TableGrant("agent_refresh_tokens", "SELECT"),
+	TableGrant("agent_refresh_tokens", "INSERT"),
+	TableGrant("agent_refresh_tokens", "UPDATE"),
+	TableGrant("agent_api_keys", "SELECT"),
+	TableGrant("agent_api_keys", "INSERT"),
+	TableGrant("agent_api_keys", "UPDATE"),
+	TableGrant("agent_pairing_sessions", "SELECT"),
+	TableGrant("agent_pairing_sessions", "INSERT"),
+	TableGrant("agent_pairing_sessions", "UPDATE"),
+	TableGrant("agent_audit_events", "SELECT"),
+	TableGrant("agent_audit_events", "INSERT"),
+}
+
+var AgentIntentGrants = []Grant{
+	TableGrant("agent_quotes", "SELECT"),
+	TableGrant("agent_quotes", "INSERT"),
+	TableGrant("agent_quotes", "UPDATE"),
+	TableGrant("agent_approval_intents", "SELECT"),
+	TableGrant("agent_approval_intents", "INSERT"),
+	TableGrant("agent_approval_intents", "UPDATE"),
+}
+
+var AgentPolicyGrants = []Grant{
+	TableGrant("agent_squads_policies", "SELECT"),
+	TableGrant("agent_squads_policies", "INSERT"),
+	TableGrant("agent_squads_policies", "UPDATE"),
+	TableGrant("agent_internal_moves", "SELECT"),
+	TableGrant("agent_internal_moves", "INSERT"),
+	TableGrant("agent_internal_moves", "UPDATE"),
+	TableGrant("agent_vault_exit_reservations", "SELECT"),
+	TableGrant("agent_vault_exit_reservations", "INSERT"),
+	TableGrant("agent_vault_exit_reservations", "UPDATE"),
+}
+
+var AgentSpendingGrants = []Grant{
+	TableGrant("agent_trusted_destinations", "SELECT"),
+	TableGrant("agent_trusted_destinations", "INSERT"),
+	TableGrant("agent_trusted_destinations", "UPDATE"),
+	TableGrant("agent_spending_reservations", "SELECT"),
+	TableGrant("agent_spending_reservations", "INSERT"),
+	TableGrant("agent_spending_reservations", "UPDATE"),
+}
+
 var PushGrants = []Grant{
 	TableGrant("push_tokens", "SELECT"),
 	TableGrant("push_tokens", "INSERT"),
