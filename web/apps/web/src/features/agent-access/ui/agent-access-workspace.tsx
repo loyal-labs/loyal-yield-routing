@@ -25,17 +25,23 @@ import { SlidingTabs } from "@/components/wallet-workspace/facelift/sliding-tabs
 import { ThemedIcon } from "@/components/wallet-workspace/facelift/themed-icon";
 
 import {
+  confirmAgentPoliciesActivated,
   confirmAgentPoliciesRevoked,
   createAgentApiKey,
+  createAgentTrustedDestination,
+  deleteAgentTrustedDestination,
   fetchAgentGrants,
   fetchAgentPolicies,
+  fetchAgentSpendingLimits,
   fetchPendingAgentIntents,
   inspectAgentIntent,
   prepareAgentPoliciesRevoke,
+  prepareOpenCapPolicySetup,
   revokeAgentGrant,
   setAgentGrantPaused,
   setAllAgentGrantsPaused,
   updateAgentGrantGuardrails,
+  type AgentSpendingLimitsSummary,
   type AgentSquadsPolicy,
   type LiveApprovalIntent,
 } from "../data/agent-api";
@@ -321,6 +327,40 @@ export function AgentAccessWorkspace({
   const [openCapEnabled, setOpenCapEnabled] = useState(false);
   const [openPerTxUsd, setOpenPerTxUsd] = useState(50);
   const [openDailyUsd, setOpenDailyUsd] = useState(100);
+  const [openUsed24hUsd, setOpenUsed24hUsd] = useState(0);
+
+  const applySpendingSummary = (summary: AgentSpendingLimitsSummary) => {
+    setOpenCapEnabled(summary.openCapEnabled);
+    if (summary.openPerTxCapUsd > 0) setOpenPerTxUsd(summary.openPerTxCapUsd);
+    if (summary.openDailyCapUsd > 0) setOpenDailyUsd(summary.openDailyCapUsd);
+    setOpenUsed24hUsd(summary.openUsed24hUsd ?? 0);
+    setDestinations(
+      summary.trustedDestinations.map((d) => ({
+        id: d.id,
+        label: d.label,
+        address: d.address,
+        network: "Solana" as const,
+        perTxCapUsd: d.perTxCapUsd,
+        dailyCapUsd: d.dailyCapUsd,
+      }))
+    );
+  };
+
+  const signAndSendBase64Tx = async (unsignedTxBase64: string): Promise<string> => {
+    if (!publicKey || !sendTransaction) {
+      throw new Error("Connect your Loyal root wallet to sign this Smart Account policy.");
+    }
+    const bin = window.atob(unsignedTxBase64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    let tx: Transaction | VersionedTransaction;
+    try {
+      tx = Transaction.from(bytes);
+    } catch {
+      tx = VersionedTransaction.deserialize(bytes);
+    }
+    return sendTransaction(tx, connection);
+  };
 
   useEscapeOverlay(infoSheetOpen, () => setInfoSheetOpen(false));
 
@@ -352,6 +392,10 @@ export function AgentAccessWorkspace({
             if (cancelled || !pols) return;
             setLivePolicies(pols);
           });
+          void fetchAgentSpendingLimits().then((summary) => {
+            if (cancelled || !summary) return;
+            applySpendingSummary(summary);
+          });
         }
       } else {
         setIsPreview(true);
@@ -364,10 +408,11 @@ export function AgentAccessWorkspace({
   }, [forcePreview]);
 
   const refreshLiveGrants = async () => {
-    const [snapshot, intents, pols] = await Promise.all([
+    const [snapshot, intents, pols, summary] = await Promise.all([
       fetchAgentGrants(),
       fetchPendingAgentIntents(),
       fetchAgentPolicies(),
+      fetchAgentSpendingLimits(),
     ]);
     if (snapshot) {
       setGrants(snapshot.grants);
@@ -379,6 +424,9 @@ export function AgentAccessWorkspace({
     }
     if (pols) {
       setLivePolicies(pols);
+    }
+    if (summary) {
+      applySpendingSummary(summary);
     }
   };
 
@@ -401,16 +449,7 @@ export function AgentAccessWorkspace({
     if (activePdas.length === 0 || !publicKey || !sendTransaction) return;
     const prep = await prepareAgentPoliciesRevoke(activePdas);
     if (!prep.ok || !prep.unsignedTxBase64) return;
-    const bin = window.atob(prep.unsignedTxBase64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-    let tx: Transaction | VersionedTransaction;
-    try {
-      tx = Transaction.from(bytes);
-    } catch {
-      tx = VersionedTransaction.deserialize(bytes);
-    }
-    const sig = await sendTransaction(tx, connection);
+    const sig = await signAndSendBase64Tx(prep.unsignedTxBase64);
     await confirmAgentPoliciesRevoked(activePdas, sig);
     void refreshLiveGrants();
   };
@@ -550,31 +589,96 @@ export function AgentAccessWorkspace({
     }
   };
 
-  const handleAddDestination = (dest: Omit<TrustedDestination, "id">) => {
-    setDestinations((prev) => [
-      { ...dest, id: `dest-${Date.now()}` },
-      ...prev,
-    ]);
+  const handleAddDestination = async (
+    dest: Omit<TrustedDestination, "id">
+  ): Promise<string | null> => {
+    if (isPreview) {
+      setDestinations((prev) => [
+        { ...dest, id: `dest-${Date.now()}` },
+        ...prev,
+      ]);
+      return null;
+    }
+    const created = await createAgentTrustedDestination({
+      label: dest.label,
+      address: dest.address,
+      network: dest.network.toLowerCase(),
+      perTxCapUsd: dest.perTxCapUsd,
+      dailyCapUsd: dest.dailyCapUsd,
+    });
+    if (!created.ok) return created.error;
+    if (created.policyTx.unsignedTxBase64) {
+      try {
+        const sig = await signAndSendBase64Tx(created.policyTx.unsignedTxBase64);
+        const pdas = created.policyTx.policies.map((p) => p.policyPda);
+        if (pdas.length > 0) {
+          await confirmAgentPoliciesActivated(pdas, sig);
+        }
+      } catch (err) {
+        return err instanceof Error ? err.message : "Wallet signature cancelled";
+      }
+    }
+    void refreshLiveGrants();
+    return null;
   };
 
-  const handleRemoveDestination = (id: string) => {
+  const handleRemoveDestination = async (id: string) => {
     setDestinations((prev) => prev.filter((item) => item.id !== id));
+    if (isPreview) return;
+    const res = await deleteAgentTrustedDestination(id);
+    if (res.ok && res.policyTx.unsignedTxBase64 && publicKey) {
+      try {
+        const sig = await signAndSendBase64Tx(res.policyTx.unsignedTxBase64);
+        const pdas = res.policyTx.policies.map((p) => p.policyPda);
+        if (pdas.length > 0) {
+          await confirmAgentPoliciesActivated(pdas, sig);
+        }
+      } catch {
+        // Ignore if user cancels optional on-chain policy sync
+      }
+    }
+    void refreshLiveGrants();
   };
 
-  const handleSaveOpenCap = (next: {
+  const handleSaveOpenCap = async (next: {
     enabled: boolean;
     perTxUsd: number;
     dailyUsd: number;
-  }) => {
+  }): Promise<string | null> => {
+    if (isPreview) {
+      setOpenCapEnabled(next.enabled);
+      setOpenPerTxUsd(next.perTxUsd);
+      setOpenDailyUsd(next.dailyUsd);
+      setGrants((prev) =>
+        prev.map((grant) => ({
+          ...grant,
+          dailyCapUsd: next.enabled ? next.dailyUsd : null,
+        }))
+      );
+      return null;
+    }
+    const prep = await prepareOpenCapPolicySetup({
+      enabled: next.enabled,
+      perTxCapUsd: next.perTxUsd,
+      dailyCapUsd: next.dailyUsd,
+    });
+    if (!prep.ok) return prep.error;
+    if (prep.data.unsignedTxBase64) {
+      try {
+        const sig = await signAndSendBase64Tx(prep.data.unsignedTxBase64);
+        const pdas = prep.data.policies.map((p) => p.policyPda);
+        if (pdas.length > 0) {
+          await confirmAgentPoliciesActivated(pdas, sig);
+        }
+      } catch (err) {
+        return err instanceof Error ? err.message : "Wallet signature cancelled";
+      }
+    }
     setOpenCapEnabled(next.enabled);
     setOpenPerTxUsd(next.perTxUsd);
     setOpenDailyUsd(next.dailyUsd);
-    setGrants((prev) =>
-      prev.map((grant) => ({
-        ...grant,
-        dailyCapUsd: next.enabled ? next.dailyUsd : null,
-      }))
-    );
+    void refreshLiveGrants();
+    return null;
   };
 
   const handleApprovalDone = (scenario: ApprovalScenario) => {
@@ -680,6 +784,7 @@ export function AgentAccessWorkspace({
                   openCapEnabled={openCapEnabled}
                   openDailyUsd={openDailyUsd}
                   openPerTxUsd={openPerTxUsd}
+                  openUsed24hUsd={openUsed24hUsd}
                 />
               ) : null
             }

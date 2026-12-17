@@ -267,6 +267,13 @@
       "when": 1797508500000,
       "tag": "0037_agent_policies_and_internal_moves",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1797510000000,
+      "tag": "0038_agent_spending_reservations",
+      "breakpoints": true
     }
   ]
 }

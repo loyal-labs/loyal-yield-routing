@@ -38,10 +38,35 @@ type ApiAuditEvent = {
   createdAt: string;
 };
 
+export type AgentSpendingLimitsSummary = {
+  openCapEnabled: boolean;
+  openCapPolicyPda?: string;
+  openPerTxCapUsd: number;
+  openDailyCapUsd: number;
+  openUsed24hUsd: number;
+  openRemaining24hUsd: number;
+  trustedPolicyActive: boolean;
+  trustedPolicyPda?: string;
+  trustedUsed24hUsd: number;
+  trustedDestinations: Array<{
+    id: string;
+    label: string;
+    address: string;
+    network: string;
+    perTxCapUsd: number;
+    dailyCapUsd: number;
+    policyPda?: string;
+    status: string;
+  }>;
+  internalPolicyActive: boolean;
+  earnMaxVoltrPolicyActive: boolean;
+};
+
 export type AgentGrantsSnapshot = {
   grants: ConnectedAgentGrant[];
   activity: AgentActivityEvent[];
   allPaused: boolean;
+  spendingSummary?: AgentSpendingLimitsSummary;
 };
 
 export type CreateApiKeyResult =
@@ -240,16 +265,26 @@ export async function fetchAgentGrants(): Promise<AgentGrantsSnapshot | null> {
       grants?: ApiGrant[];
       activity?: ApiAuditEvent[];
       allPaused?: boolean;
+      spendingSummary?: AgentSpendingLimitsSummary;
     };
     if (!Array.isArray(data.grants)) return null;
+    const summary = data.spendingSummary;
     return {
       grants: data.grants
         .filter((g) => g.status !== "revoked")
-        .map(mapGrant),
+        .map((g) => {
+          const mapped = mapGrant(g);
+          if (summary?.openCapEnabled && summary.openDailyCapUsd > 0) {
+            mapped.dailyCapUsd = summary.openDailyCapUsd;
+            mapped.dailySpentUsd = summary.openUsed24hUsd;
+          }
+          return mapped;
+        }),
       activity: Array.isArray(data.activity)
         ? data.activity.map(mapAuditEvent)
         : [],
       allPaused: Boolean(data.allPaused),
+      spendingSummary: summary,
     };
   } catch {
     return null;
@@ -782,5 +817,125 @@ export async function updateAgentGrantGuardrails(
     return res.ok;
   } catch {
     return false;
+  }
+}
+
+export async function fetchAgentSpendingLimits(): Promise<AgentSpendingLimitsSummary | null> {
+  try {
+    const res = await fetch("/api/agent/spending-limits", {
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as AgentSpendingLimitsSummary;
+  } catch {
+    return null;
+  }
+}
+
+export async function prepareOpenCapPolicySetup(input: {
+  enabled: boolean;
+  perTxCapUsd: number;
+  dailyCapUsd: number;
+}): Promise<{ ok: true; data: PreparedPolicyTx } | { ok: false; error: string }> {
+  try {
+    const res = await fetch("/api/agent/policies/open-cap/prepare", {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: await readErrorMessage(
+          res,
+          "Could not prepare daily spending cap policy"
+        ),
+      };
+    }
+    const data = (await res.json()) as PreparedPolicyTx;
+    return { ok: true, data };
+  } catch {
+    return { ok: false, error: "Network error while preparing spending cap" };
+  }
+}
+
+export async function createAgentTrustedDestination(input: {
+  label: string;
+  address: string;
+  network?: string;
+  perTxCapUsd: number;
+  dailyCapUsd: number;
+}): Promise<
+  | {
+      ok: true;
+      destination: AgentSpendingLimitsSummary["trustedDestinations"][number];
+      policyTx: PreparedPolicyTx;
+    }
+  | { ok: false; error: string }
+> {
+  try {
+    const res = await fetch("/api/agent/trusted-destinations", {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: await readErrorMessage(res, "Could not add trusted destination"),
+      };
+    }
+    const data = (await res.json()) as {
+      destination: AgentSpendingLimitsSummary["trustedDestinations"][number];
+      policyTx: PreparedPolicyTx;
+    };
+    return { ok: true, ...data };
+  } catch {
+    return {
+      ok: false,
+      error: "Network error while saving trusted destination",
+    };
+  }
+}
+
+export async function deleteAgentTrustedDestination(
+  destinationId: string
+): Promise<
+  { ok: true; policyTx: PreparedPolicyTx } | { ok: false; error: string }
+> {
+  try {
+    const res = await fetch(
+      `/api/agent/trusted-destinations/${encodeURIComponent(destinationId)}`,
+      {
+        method: "DELETE",
+        credentials: "include",
+        headers: { Accept: "application/json" },
+      }
+    );
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: await readErrorMessage(
+          res,
+          "Could not remove trusted destination"
+        ),
+      };
+    }
+    const data = (await res.json()) as { policyTx: PreparedPolicyTx };
+    return { ok: true, policyTx: data.policyTx };
+  } catch {
+    return {
+      ok: false,
+      error: "Network error while removing trusted destination",
+    };
   }
 }

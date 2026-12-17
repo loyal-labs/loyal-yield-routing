@@ -67,6 +67,16 @@ type Store interface {
 	CreateVaultExitReservation(ctx context.Context, res VaultExitReservation) (VaultExitReservation, error)
 	HasActiveVaultExitReservation(ctx context.Context, vault1Address string, now time.Time) (bool, error)
 	UpdateVaultExitReservationStatus(ctx context.Context, id, status string, now time.Time) error
+
+	UpsertTrustedDestination(ctx context.Context, rec TrustedDestinationRecord) (TrustedDestinationRecord, error)
+	ListTrustedDestinationsByWallet(ctx context.Context, wallet string) ([]TrustedDestinationRecord, error)
+	RemoveTrustedDestination(ctx context.Context, wallet, id string, now time.Time) (TrustedDestinationRecord, error)
+
+	ReserveSpendingBudget(ctx context.Context, req SpendingReservationRecord, dailyCapRaw uint64, now time.Time) (SpendingReservationRecord, bool, error)
+	GetSpendingReservation(ctx context.Context, id string) (SpendingReservationRecord, error)
+	GetSpendingReservationByIdempotency(ctx context.Context, grantID, idempotencyKey string) (SpendingReservationRecord, error)
+	UpdateSpendingReservationStatus(ctx context.Context, id, status string, txSig *string, now time.Time) (SpendingReservationRecord, error)
+	SumActiveSpendingUsage24h(ctx context.Context, wallet, policyPDA string, now time.Time) (uint64, error)
 }
 
 // MemoryStore is an in-memory Store implementation used by unit and
@@ -82,24 +92,28 @@ type MemoryStore struct {
 	audits   []AuditEvent
 	quotes   map[string]AgentQuote
 	intents  map[string]ApprovalIntent
-	policies map[string]SquadsPolicyRecord
-	moves    map[string]InternalMoveRecord
-	exitRes  map[string]VaultExitReservation
+	policies    map[string]SquadsPolicyRecord
+	moves       map[string]InternalMoveRecord
+	exitRes     map[string]VaultExitReservation
+	trustedDest map[string]TrustedDestinationRecord
+	spendRes    map[string]SpendingReservationRecord
 }
 
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
-		clients:  map[string]OAuthClient{},
-		grants:   map[string]Grant{},
-		codes:    map[string]AuthCode{},
-		refresh:  map[string]RefreshToken{},
-		apiKeys:  map[string]APIKey{},
-		pairings: map[string]PairingSession{},
-		quotes:   map[string]AgentQuote{},
-		intents:  map[string]ApprovalIntent{},
-		policies: map[string]SquadsPolicyRecord{},
-		moves:    map[string]InternalMoveRecord{},
-		exitRes:  map[string]VaultExitReservation{},
+		clients:     map[string]OAuthClient{},
+		grants:      map[string]Grant{},
+		codes:       map[string]AuthCode{},
+		refresh:     map[string]RefreshToken{},
+		apiKeys:     map[string]APIKey{},
+		pairings:    map[string]PairingSession{},
+		quotes:      map[string]AgentQuote{},
+		intents:     map[string]ApprovalIntent{},
+		policies:    map[string]SquadsPolicyRecord{},
+		moves:       map[string]InternalMoveRecord{},
+		exitRes:     map[string]VaultExitReservation{},
+		trustedDest: map[string]TrustedDestinationRecord{},
+		spendRes:    map[string]SpendingReservationRecord{},
 	}
 }
 

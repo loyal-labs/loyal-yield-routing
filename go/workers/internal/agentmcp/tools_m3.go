@@ -329,6 +329,7 @@ func (s *Service) handleToolMoveInternal(ctx context.Context, ac AuthContext, ra
 		return nil, "", fmt.Errorf("deposit_waiting_nav_publication: Earn MAX NAV publication is pending")
 	}
 	if !guard.Allowed {
+		s.metrics.IncGuardrailRefusal(guard.Code)
 		gid := ac.Grant.ID
 		_ = s.store.AppendAuditEvent(ctx, AuditEvent{
 			GrantID:       &gid,
@@ -605,8 +606,11 @@ func (s *Service) signAndBroadcastCoSigned(ctx context.Context, cosignerPub sola
 	if err != nil {
 		return solana.Signature{}, fmt.Errorf("compile cosigned tx: %w", err)
 	}
-	if err := s.cfg.CoSigner.SignTransaction(ctx, tx); err != nil {
-		return solana.Signature{}, fmt.Errorf("kms cosign: %w", err)
+	signStart := time.Now()
+	signErr := s.cfg.CoSigner.SignTransaction(ctx, tx)
+	s.metrics.ObserveKMSSign("internal_move", time.Since(signStart), signErr)
+	if signErr != nil {
+		return solana.Signature{}, fmt.Errorf("kms cosign: %w", signErr)
 	}
 	wire, err := tx.MarshalBinary()
 	if err != nil {
@@ -915,6 +919,34 @@ func (s *Service) ConfirmPoliciesActivated(ctx context.Context, wallet string, p
 		rec, err := s.store.UpdateSquadsPolicyStatus(ctx, wallet, strings.TrimSpace(pda), "active", &sig, now)
 		if err != nil {
 			return nil, err
+		}
+		// Mark any atomically replaced prior policies as revoked.
+		if rec.Config != nil {
+			if rawPrev, ok := rec.Config["replacesPolicies"]; ok {
+				switch prevList := rawPrev.(type) {
+				case []string:
+					for _, prev := range prevList {
+						_, _ = s.store.UpdateSquadsPolicyStatus(ctx, wallet, prev, "revoked", &sig, now)
+					}
+				case []any:
+					for _, item := range prevList {
+						if prev, ok := item.(string); ok && prev != "" {
+							_, _ = s.store.UpdateSquadsPolicyStatus(ctx, wallet, prev, "revoked", &sig, now)
+						}
+					}
+				}
+			}
+		}
+		// Link active trusted destinations to the newly confirmed Policy C2 PDA.
+		if rec.PolicyKind == PolicyKindTrustedDestinations {
+			if dests, dErr := s.store.ListTrustedDestinationsByWallet(ctx, wallet); dErr == nil {
+				pdaCopy := rec.PolicyPDA
+				for _, d := range dests {
+					d.PolicyPDA = &pdaCopy
+					d.Status = "active"
+					_, _ = s.store.UpsertTrustedDestination(ctx, d)
+				}
+			}
 		}
 		updated = append(updated, rec)
 	}

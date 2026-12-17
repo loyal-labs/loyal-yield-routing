@@ -132,6 +132,15 @@ var AgentPolicyGrants = []Grant{
 	TableGrant("agent_vault_exit_reservations", "UPDATE"),
 }
 
+var AgentSpendingGrants = []Grant{
+	TableGrant("agent_trusted_destinations", "SELECT"),
+	TableGrant("agent_trusted_destinations", "INSERT"),
+	TableGrant("agent_trusted_destinations", "UPDATE"),
+	TableGrant("agent_spending_reservations", "SELECT"),
+	TableGrant("agent_spending_reservations", "INSERT"),
+	TableGrant("agent_spending_reservations", "UPDATE"),
+}
+
 var PushGrants = []Grant{
 	TableGrant("push_tokens", "SELECT"),
 	TableGrant("push_tokens", "INSERT"),

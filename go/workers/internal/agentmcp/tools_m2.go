@@ -121,6 +121,7 @@ func (s *Service) filterAndSimulateVault0(
 		if errors.As(err, &rej) {
 			rejCode = rej.Code
 		}
+		s.metrics.IncTxFilterBlocked(rejCode)
 		_ = s.store.AppendAuditEvent(ctx, AuditEvent{
 			GrantID:       &gid,
 			WalletAddress: ac.WalletAddress,
@@ -225,6 +226,17 @@ func (s *Service) sendOrBridgePreview(ctx context.Context, ac AuthContext, args 
 	}
 
 	trusted, trustedLabel := isTrustedRecipient(ac.Grant, recipient, chainName)
+	if !trusted {
+		if savedDests, dErr := s.store.ListTrustedDestinationsByWallet(ctx, ac.WalletAddress); dErr == nil {
+			for _, d := range savedDests {
+				if strings.EqualFold(d.Address, recipient) && (d.Network == "" || strings.EqualFold(d.Network, chainName)) {
+					trusted = true
+					trustedLabel = d.Label
+					break
+				}
+			}
+		}
+	}
 	now := s.nowUTC()
 
 	if chainName == "solana" {
@@ -286,20 +298,41 @@ func (s *Service) sendOrBridgePreview(ctx context.Context, ac AuthContext, args 
 		if err != nil {
 			return nil, "", err
 		}
-		resp := map[string]any{
-			"quote_id":       quote.ID,
-			"kind":           "withdraw",
-			"chain":          "solana",
-			"asset":          tok.Symbol,
-			"amount":         formatted,
-			"recipient":      destOwner.String(),
-			"is_new_address": !trusted,
-			"fee":            qd.FeeLabel,
-			"estimated_eta":  qd.ArrivalLabel,
-			"requires_approval": true,
-			"expires_at":     quote.ExpiresAt.UTC().Format("2006-01-02T15:04:05Z"),
+		match, fallbackReason := s.matchAutonomousSpendingPolicy(ctx, ac, qd, amountRaw, now)
+		requiresApproval := match == nil
+		execPath := "human_approval_screen"
+		if match != nil {
+			if match.PolicyKind == PolicyKindTrustedDestinations {
+				execPath = "autonomous_trusted_destination"
+			} else {
+				execPath = "autonomous_open_cap"
+			}
+			// Check whether remaining 24h budget is currently enough
+			usedRaw, _ := s.store.SumActiveSpendingUsage24h(ctx, ac.WalletAddress, match.Policy.PolicyPDA, now)
+			if usedRaw+amountRaw > match.DailyCapRaw {
+				requiresApproval = true
+				execPath = "human_approval_screen"
+				fallbackReason = "daily_spending_cap_exhausted"
+			}
 		}
-		summary := fmt.Sprintf("Previewed sending %s %s on Solana to %s (quote_id=%s, expires in 90s). Human approval required.", formatted, tok.Symbol, destOwner.String(), quote.ID)
+		resp := map[string]any{
+			"quote_id":          quote.ID,
+			"kind":              "withdraw",
+			"chain":             "solana",
+			"asset":             tok.Symbol,
+			"amount":            formatted,
+			"recipient":         destOwner.String(),
+			"is_new_address":    !trusted,
+			"fee":               qd.FeeLabel,
+			"estimated_eta":     qd.ArrivalLabel,
+			"execution_path":    execPath,
+			"requires_approval": requiresApproval,
+			"expires_at":        quote.ExpiresAt.UTC().Format("2006-01-02T15:04:05Z"),
+		}
+		if fallbackReason != "" {
+			resp["fallback_reason"] = fallbackReason
+		}
+		summary := fmt.Sprintf("Previewed sending %s %s on Solana to %s (quote_id=%s, expires in 90s). Execution path: %s.", formatted, tok.Symbol, destOwner.String(), quote.ID, execPath)
 		return resp, summary, nil
 	}
 
@@ -454,8 +487,12 @@ func (s *Service) sendOrBridgeExecute(ctx context.Context, ac AuthContext, args 
 		return nil, "", fmt.Errorf("quote_id from preview mode is required in execute mode")
 	}
 
-	// Deterministic idempotency check: if this grant already created an intent
-	// for this idempotency_key, return it immediately without consuming another quote.
+	// Deterministic idempotency check across BOTH prior autonomous spending
+	// reservations and prior human approval intents before consuming a quote.
+	if existingRes, lookupErr := s.store.GetSpendingReservationByIdempotency(ctx, ac.Grant.ID, idemp); lookupErr == nil {
+		r, sum := s.formatSpendingReservationResponse(ctx, existingRes)
+		return r, sum, nil
+	}
 	if existing, found := s.findIntentByIdempotency(ctx, ac.Grant.ID, ac.WalletAddress, idemp); found {
 		return s.formatIntentToolResponse(existing)
 	}
@@ -479,6 +516,19 @@ func (s *Service) sendOrBridgeExecute(ctx context.Context, ac AuthContext, args 
 	if err := json.Unmarshal(quote.QuoteJSON, &qd); err != nil {
 		return nil, "", fmt.Errorf("corrupt quote payload")
 	}
+
+	// Milestone 4: Attempt autonomous Vault 0 SpendingLimit execution (Policy C2
+	// trusted destination or Policy C1 open daily cap). If over-cap, non-allowlisted,
+	// cross-chain, or missing withdraw:auto scope, fall through seamlessly to the
+	// M2 human Approval Screen.
+	autoResp, autoSummary, handled, fallbackReason, autoErr := s.tryAutonomousSpendingLimitSend(ctx, ac, qd, idemp, now)
+	if autoErr != nil {
+		return nil, "", autoErr
+	}
+	if handled {
+		return autoResp, autoSummary, nil
+	}
+
 	inner, err := DeserializeInstructions(qd.Inner)
 	if err != nil {
 		return nil, "", err
@@ -561,7 +611,13 @@ func (s *Service) sendOrBridgeExecute(ctx context.Context, ac AuthContext, args 
 		saved.DeliveryChannels = channels
 		_ = s.store.UpdateApprovalIntentChannels(ctx, saved.ID, channels)
 	}
-	return s.formatIntentToolResponse(saved)
+	resp, summary, fErr := s.formatIntentToolResponse(saved)
+	if fErr == nil && fallbackReason != "" {
+		if m, ok := resp.(map[string]any); ok {
+			m["fallback_reason"] = fallbackReason
+		}
+	}
+	return resp, summary, fErr
 }
 
 // ---------- Tool: swap_tokens ----------
@@ -1157,6 +1213,31 @@ func (s *Service) lookupRequestStatus(ctx context.Context, wallet, settingsPDA, 
 			RequestID: mv.ID,
 			Kind:      "internal_move",
 			Status:    mv.Status,
+			Found:     true,
+			Detail:    detail,
+			CheckedAt: s.nowUTC().Format("2006-01-02T15:04:05Z"),
+		}, nil
+	}
+	if res, rErr := s.store.GetSpendingReservation(ctx, requestID); rErr == nil && res.WalletAddress == wallet {
+		status := res.Status
+		if status == "confirmed" {
+			status = "completed"
+		}
+		detail := map[string]any{
+			"autonomous":  true,
+			"policy_kind": res.PolicyKind,
+			"policy_pda":  res.PolicyPDA,
+			"destination": res.Destination,
+			"chain":       res.Chain,
+			"amount_usdc": txguard.FormatRawAmount(res.AmountRaw, 6),
+		}
+		if res.TxSignature != nil {
+			detail["tx_signature"] = *res.TxSignature
+		}
+		return RequestStatusView{
+			RequestID: res.ID,
+			Kind:      "withdraw",
+			Status:    status,
 			Found:     true,
 			Detail:    detail,
 			CheckedAt: s.nowUTC().Format("2006-01-02T15:04:05Z"),

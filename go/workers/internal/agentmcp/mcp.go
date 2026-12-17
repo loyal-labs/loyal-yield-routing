@@ -398,6 +398,11 @@ func (s *Service) callTool(ctx context.Context, ac AuthContext, name string, raw
 	case "get_permissions":
 		now := s.nowUTC()
 		perms := buildPermissionsView(ac.Grant, now)
+		perms.SpendingLimits = s.GetSpendingCapSummary(ctx, ac.WalletAddress)
+		if perms.SpendingLimits.OpenCapEnabled && perms.SpendingLimits.OpenDailyCapUSD > 0 {
+			perms.ExternalTxRequires = fmt.Sprintf("autonomous_up_to_$%d_per_day_($%.2f_remaining)_else_human_approval",
+				perms.SpendingLimits.OpenDailyCapUSD, perms.SpendingLimits.OpenRemaining24hUSD)
+		}
 		payload = perms
 		summary = fmt.Sprintf("Grant %s (%s) is %s with scopes [%s]; expires %s.",
 			ac.Grant.Name, ac.Grant.AuthKind, ac.Grant.Status, strings.Join(ac.Grant.Scopes, ", "),
@@ -444,6 +449,7 @@ func (s *Service) callTool(ctx context.Context, ac AuthContext, name string, raw
 		outcome = "error"
 		detail["error"] = err.Error()
 	}
+	s.metrics.IncMCPRequest(name, outcome)
 	_ = s.store.AppendAuditEvent(ctx, AuditEvent{
 		GrantID:       &gid,
 		WalletAddress: ac.WalletAddress,
@@ -473,18 +479,19 @@ func (s *Service) callTool(ctx context.Context, ac AuthContext, name string, raw
 }
 
 type PermissionsView struct {
-	GrantID             string     `json:"grantId"`
-	Name                string     `json:"name"`
-	Assistant           string     `json:"assistant"`
-	AuthKind            string     `json:"authKind"`
-	Status              string     `json:"status"`
-	Scopes              []string   `json:"scopes"`
-	Guardrails          Guardrails `json:"guardrails"`
-	LastUsedAt          string     `json:"lastUsedAt"`
-	ExpiresAt           string     `json:"expiresAt"`
-	IdleExpiresAt       string     `json:"idleExpiresAt"`
-	ExpiresInDays       int        `json:"expiresInDays"`
-	ExternalTxRequires  string     `json:"externalTxRequires"`
+	GrantID            string             `json:"grantId"`
+	Name               string             `json:"name"`
+	Assistant          string             `json:"assistant"`
+	AuthKind           string             `json:"authKind"`
+	Status             string             `json:"status"`
+	Scopes             []string           `json:"scopes"`
+	Guardrails         Guardrails         `json:"guardrails"`
+	SpendingLimits     SpendingCapSummary `json:"spendingLimits"`
+	LastUsedAt         string             `json:"lastUsedAt"`
+	ExpiresAt          string             `json:"expiresAt"`
+	IdleExpiresAt      string             `json:"idleExpiresAt"`
+	ExpiresInDays      int                `json:"expiresInDays"`
+	ExternalTxRequires string             `json:"externalTxRequires"`
 }
 
 func buildPermissionsView(g Grant, now time.Time) PermissionsView {

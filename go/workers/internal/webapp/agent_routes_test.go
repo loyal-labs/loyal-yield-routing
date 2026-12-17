@@ -472,3 +472,84 @@ func TestAgentRoutesPolicySetupConfirmGuardrailsAndRevoke(t *testing.T) {
 		t.Fatalf("confirm revoke want 200, got %d (%s)", revConfRec.Code, revConfRec.Body.String())
 	}
 }
+
+func TestAgentRoutesSpendingLimitsAndTrustedDestinations(t *testing.T) {
+	handler, _, cookie, _ := newTestAgentStack(t, true)
+
+	// 1. Prepare + confirm Policy C1 open daily cap ($50/tx, $150/day)
+	c1Body := bytes.NewBufferString(`{"enabled":true,"perTxCapUsd":50,"dailyCapUsd":150}`)
+	c1Req := httptest.NewRequest(http.MethodPost, "/api/agent/policies/open-cap/prepare", c1Body)
+	c1Req.Header.Set("Cookie", cookie)
+	c1Req.Header.Set("Content-Type", "application/json")
+	c1Rec := httptest.NewRecorder()
+	handler.ServeHTTP(c1Rec, c1Req)
+	if c1Rec.Code != http.StatusOK {
+		t.Fatalf("prepare open cap want 200, got %d (%s)", c1Rec.Code, c1Rec.Body.String())
+	}
+	var c1Prep agentmcp.PreparePolicyTxResponse
+	_ = json.Unmarshal(c1Rec.Body.Bytes(), &c1Prep)
+	if c1Prep.UnsignedTxBase64 == "" || len(c1Prep.Policies) != 1 {
+		t.Fatalf("unexpected Policy C1 prep: %+v", c1Prep)
+	}
+
+	confBody, _ := json.Marshal(map[string]any{
+		"policyPdas":  []string{c1Prep.Policies[0].PolicyPDA},
+		"txSignature": "sig-open-cap-live",
+	})
+	confReq := httptest.NewRequest(http.MethodPost, "/api/agent/policies/confirm", bytes.NewReader(confBody))
+	confReq.Header.Set("Cookie", cookie)
+	confReq.Header.Set("Content-Type", "application/json")
+	confRec := httptest.NewRecorder()
+	handler.ServeHTTP(confRec, confReq)
+	if confRec.Code != http.StatusOK {
+		t.Fatalf("confirm open cap want 200, got %d (%s)", confRec.Code, confRec.Body.String())
+	}
+
+	// 2. Add a trusted destination -> returns saved record + unsigned Policy C2 tx
+	trustedAddr := solana.NewWallet().PublicKey().String()
+	destBody, _ := json.Marshal(map[string]any{
+		"label":       "My Coinbase USDC",
+		"address":     trustedAddr,
+		"perTxCapUsd": 500,
+		"dailyCapUsd": 1500,
+	})
+	addReq := httptest.NewRequest(http.MethodPost, "/api/agent/trusted-destinations", bytes.NewReader(destBody))
+	addReq.Header.Set("Cookie", cookie)
+	addReq.Header.Set("Content-Type", "application/json")
+	addRec := httptest.NewRecorder()
+	handler.ServeHTTP(addRec, addReq)
+	if addRec.Code != http.StatusOK {
+		t.Fatalf("add trusted destination want 200, got %d (%s)", addRec.Code, addRec.Body.String())
+	}
+	var addOut struct {
+		Destination agentmcp.TrustedDestinationRecord `json:"destination"`
+		PolicyTx    agentmcp.PreparePolicyTxResponse  `json:"policyTx"`
+	}
+	_ = json.Unmarshal(addRec.Body.Bytes(), &addOut)
+	if addOut.Destination.ID == "" || addOut.PolicyTx.UnsignedTxBase64 == "" || len(addOut.PolicyTx.Policies) != 1 {
+		t.Fatalf("unexpected trusted destination output: %+v", addOut)
+	}
+
+	// 3. GET /api/agent/spending-limits shows active Policy C1 + saved trusted destination
+	sumReq := httptest.NewRequest(http.MethodGet, "/api/agent/spending-limits", nil)
+	sumReq.Header.Set("Cookie", cookie)
+	sumRec := httptest.NewRecorder()
+	handler.ServeHTTP(sumRec, sumReq)
+	if sumRec.Code != http.StatusOK {
+		t.Fatalf("get spending limits want 200, got %d (%s)", sumRec.Code, sumRec.Body.String())
+	}
+	var summary agentmcp.SpendingCapSummary
+	_ = json.Unmarshal(sumRec.Body.Bytes(), &summary)
+	if !summary.OpenCapEnabled || summary.OpenDailyCapUSD != 150 || len(summary.TrustedDestinations) != 1 {
+		t.Fatalf("unexpected spending limits summary: %+v", summary)
+	}
+
+	// 4. DELETE trusted destination removes it cleanly
+	delReq := httptest.NewRequest(http.MethodDelete, "/api/agent/trusted-destinations/"+addOut.Destination.ID, nil)
+	delReq.Header.Set("Cookie", cookie)
+	delRec := httptest.NewRecorder()
+	handler.ServeHTTP(delRec, delReq)
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("delete trusted destination want 200, got %d (%s)", delRec.Code, delRec.Body.String())
+	}
+}

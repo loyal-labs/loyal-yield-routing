@@ -83,6 +83,7 @@ type Config struct {
 	EarnMaxQuoter EarnMaxMoveQuoter
 	Vault1Handoff Vault1HandoffCoordinator
 	FeePayer      solana.PublicKey
+	Metrics       *Metrics
 	CIMD          *CIMDFetcher
 	Now           func() time.Time
 	Ready         func() bool
@@ -93,6 +94,7 @@ type Service struct {
 	store     Store
 	portfolio PortfolioReader
 	cimd      *CIMDFetcher
+	metrics   *Metrics
 
 	rateMu   sync.Mutex
 	limiters map[string]*rate.Limiter
@@ -126,6 +128,7 @@ func NewService(cfg Config) (*Service, error) {
 		store:     cfg.Store,
 		portfolio: cfg.Portfolio,
 		cimd:      cfg.CIMD,
+		metrics:   cfg.Metrics,
 		limiters:  map[string]*rate.Limiter{},
 	}, nil
 }

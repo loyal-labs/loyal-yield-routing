@@ -1478,6 +1478,105 @@ export type AgentVaultExitReservation =
 export type InsertAgentVaultExitReservation =
   typeof agentVaultExitReservations.$inferInsert;
 
+export const agentTrustedDestinations = pgTable(
+  "agent_trusted_destinations",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    walletAddress: text("wallet_address").notNull(),
+    settingsPda: text("settings_pda").notNull(),
+    label: text("label").notNull(),
+    address: text("address").notNull(),
+    network: text("network").default("solana").notNull(),
+    perTxCapUsd: integer("per_tx_cap_usd").notNull(),
+    dailyCapUsd: integer("daily_cap_usd").notNull(),
+    policyPda: text("policy_pda"),
+    status: text("status").default("active").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("agent_trusted_destinations_wallet_status_idx").on(
+      table.walletAddress,
+      table.status,
+      table.createdAt
+    ),
+    uniqueIndex("agent_trusted_destinations_wallet_addr_active_uidx")
+      .on(table.walletAddress, table.address, table.network)
+      .where(sql`${table.status} <> 'removed'`),
+    check(
+      "agent_trusted_destinations_caps_check",
+      sql`${table.perTxCapUsd} > 0 AND ${table.dailyCapUsd} >= ${table.perTxCapUsd}`
+    ),
+    check(
+      "agent_trusted_destinations_status_check",
+      sql`${table.status} IN ('pending_signature', 'active', 'removed')`
+    ),
+  ]
+);
+
+export type AgentTrustedDestination =
+  typeof agentTrustedDestinations.$inferSelect;
+export type InsertAgentTrustedDestination =
+  typeof agentTrustedDestinations.$inferInsert;
+
+export const agentSpendingReservations = pgTable(
+  "agent_spending_reservations",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    grantId: uuid("grant_id")
+      .notNull()
+      .references(() => agentGrants.id, { onDelete: "cascade" }),
+    walletAddress: text("wallet_address").notNull(),
+    policyPda: text("policy_pda").notNull(),
+    policyKind: text("policy_kind").notNull(),
+    idempotencyKey: text("idempotency_key").notNull(),
+    destination: text("destination").notNull(),
+    chain: text("chain").default("solana").notNull(),
+    amountRaw: bigint("amount_raw", { mode: "bigint" }).notNull(),
+    status: text("status").default("reserved").notNull(),
+    txSignature: text("tx_signature"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("agent_spending_reservations_grant_idemp_uidx").on(
+      table.grantId,
+      table.idempotencyKey
+    ),
+    index("agent_spending_reservations_wallet_policy_status_idx").on(
+      table.walletAddress,
+      table.policyPda,
+      table.status,
+      table.createdAt
+    ),
+    check(
+      "agent_spending_reservations_amount_check",
+      sql`${table.amountRaw} > 0`
+    ),
+    check(
+      "agent_spending_reservations_policy_kind_check",
+      sql`${table.policyKind} IN ('open_spending_cap', 'trusted_destinations')`
+    ),
+    check(
+      "agent_spending_reservations_status_check",
+      sql`${table.status} IN ('reserved', 'submitted', 'confirmed', 'uncertain', 'released', 'failed')`
+    ),
+  ]
+);
+
+export type AgentSpendingReservation =
+  typeof agentSpendingReservations.$inferSelect;
+export type InsertAgentSpendingReservation =
+  typeof agentSpendingReservations.$inferInsert;
+
 export const appUserSmartAccounts = pgTable(
   "app_user_smart_accounts",
   {

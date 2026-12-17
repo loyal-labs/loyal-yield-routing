@@ -27,21 +27,23 @@ export function SpendingLimitsView({
   openCapEnabled,
   openPerTxUsd,
   openDailyUsd,
+  openUsed24hUsd = 0,
   onSaveOpenCap,
   onSaveGuardrails,
 }: {
   onBack?: () => void;
   destinations: TrustedDestination[];
-  onAddDestination: (dest: Omit<TrustedDestination, "id">) => void;
-  onRemoveDestination: (id: string) => void;
+  onAddDestination: (dest: Omit<TrustedDestination, "id">) => Promise<string | null> | void;
+  onRemoveDestination: (id: string) => Promise<void> | void;
   openCapEnabled: boolean;
   openPerTxUsd: number;
   openDailyUsd: number;
+  openUsed24hUsd?: number;
   onSaveOpenCap: (next: {
     enabled: boolean;
     perTxUsd: number;
     dailyUsd: number;
-  }) => void;
+  }) => Promise<string | null> | void;
   onSaveGuardrails?: (next: {
     maxEntryFeeBps: number;
     reversalCooldownSec: number;
@@ -54,6 +56,7 @@ export function SpendingLimitsView({
   const [capSaveState, setCapSaveState] = useState<"idle" | "signing" | "saved">(
     "idle"
   );
+  const [capError, setCapError] = useState<string | null>(null);
 
   const [addingDest, setAddingDest] = useState(false);
   const [destLabel, setDestLabel] = useState("");
@@ -68,7 +71,7 @@ export function SpendingLimitsView({
   const [dailyInternalCap, setDailyInternalCap] = useState(10000);
   const [guardrailSaved, setGuardrailSaved] = useState(false);
 
-  const handleSaveOpenCap = () => {
+  const handleSaveOpenCap = async () => {
     const safeDaily = Math.max(10, Math.min(5000, Math.round(dailyUsd || 100)));
     const safePerTx = Math.max(
       5,
@@ -76,19 +79,23 @@ export function SpendingLimitsView({
     );
     setDailyUsd(safeDaily);
     setPerTxUsd(safePerTx);
+    setCapError(null);
     setCapSaveState("signing");
-    window.setTimeout(() => {
-      onSaveOpenCap({
-        enabled: capEnabled,
-        perTxUsd: safePerTx,
-        dailyUsd: safeDaily,
-      });
-      setCapSaveState("saved");
-      window.setTimeout(() => setCapSaveState("idle"), 2000);
-    }, 600);
+    const err = await onSaveOpenCap({
+      enabled: capEnabled,
+      perTxUsd: safePerTx,
+      dailyUsd: safeDaily,
+    });
+    if (err) {
+      setCapError(err);
+      setCapSaveState("idle");
+      return;
+    }
+    setCapSaveState("saved");
+    window.setTimeout(() => setCapSaveState("idle"), 2000);
   };
 
-  const handleCreateDestination = () => {
+  const handleCreateDestination = async () => {
     const label = destLabel.trim();
     const address = destAddress.trim();
     if (!label) {
@@ -106,21 +113,23 @@ export function SpendingLimitsView({
     );
     setDestError(null);
     setDestSaving(true);
-    window.setTimeout(() => {
-      onAddDestination({
-        label,
-        address,
-        network: "Solana",
-        perTxCapUsd: safePerTx,
-        dailyCapUsd: safeDaily,
-      });
-      setDestLabel("");
-      setDestAddress("");
-      setDestPerTx(500);
-      setDestDaily(1500);
-      setDestSaving(false);
-      setAddingDest(false);
-    }, 550);
+    const err = await onAddDestination({
+      label,
+      address,
+      network: "Solana",
+      perTxCapUsd: safePerTx,
+      dailyCapUsd: safeDaily,
+    });
+    setDestSaving(false);
+    if (err) {
+      setDestError(err);
+      return;
+    }
+    setDestLabel("");
+    setDestAddress("");
+    setDestPerTx(500);
+    setDestDaily(1500);
+    setAddingDest(false);
   };
 
   const handleSaveGuardrails = async () => {
@@ -266,6 +275,36 @@ export function SpendingLimitsView({
                     </div>
                   </label>
                 </div>
+
+                {openCapEnabled && openDailyUsd > 0 ? (
+                  <div className="rounded-xl bg-card px-3.5 py-2.5">
+                    <div className="flex items-center justify-between text-[12px] leading-4 tabular-nums">
+                      <span className="text-muted-foreground">
+                        Rolling 24h usage
+                      </span>
+                      <span className="font-medium text-foreground">
+                        ${openUsed24hUsd.toFixed(2)} / ${openDailyUsd}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-accent">
+                      <div
+                        className="h-full rounded-full bg-foreground transition-all"
+                        style={{
+                          width: `${Math.min(
+                            100,
+                            Math.round((openUsed24hUsd / openDailyUsd) * 100)
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                ) : null}
+
+                {capError ? (
+                  <p className="text-[12.5px] text-destructive leading-4">
+                    {capError}
+                  </p>
+                ) : null}
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                   <p className="text-[12px] text-muted-foreground leading-4">

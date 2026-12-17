@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/solana-foundation/solana-go/v2"
 
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/agentmcp"
 )
@@ -64,9 +65,10 @@ func mapAgentError(err error) error {
 
 type agentGrantsListOutput struct {
 	Body struct {
-		Grants    []agentmcp.Grant      `json:"grants"`
-		Activity  []agentmcp.AuditEvent `json:"activity"`
-		AllPaused bool                  `json:"allPaused"`
+		Grants          []agentmcp.Grant            `json:"grants"`
+		Activity        []agentmcp.AuditEvent       `json:"activity"`
+		AllPaused       bool                        `json:"allPaused"`
+		SpendingSummary agentmcp.SpendingCapSummary `json:"spendingSummary"`
 	}
 }
 
@@ -196,6 +198,42 @@ type agentUpdateGuardrailsInput struct {
 	Body    agentmcp.Guardrails
 }
 
+type agentSpendingSummaryOutput struct {
+	Body agentmcp.SpendingCapSummary
+}
+
+type agentOpenCapPrepareInput struct {
+	SessionInput
+	Body struct {
+		Enabled     bool `json:"enabled"`
+		PerTxCapUSD int  `json:"perTxCapUsd,omitempty"`
+		DailyCapUSD int  `json:"dailyCapUsd,omitempty"`
+	}
+}
+
+type agentTrustedDestCreateInput struct {
+	SessionInput
+	Body struct {
+		Label       string `json:"label"`
+		Address     string `json:"address"`
+		Network     string `json:"network,omitempty"`
+		PerTxCapUSD int    `json:"perTxCapUsd"`
+		DailyCapUSD int    `json:"dailyCapUsd"`
+	}
+}
+
+type agentTrustedDestPathInput struct {
+	SessionInput
+	DestinationID string `path:"destinationId"`
+}
+
+type agentTrustedDestMutateOutput struct {
+	Body struct {
+		Destination agentmcp.TrustedDestinationRecord `json:"destination"`
+		PolicyTx    agentmcp.PreparePolicyTxResponse  `json:"policyTx"`
+	}
+}
+
 func (r agentRoutes) register(api huma.API) {
 	huma.Register(api, huma.Operation{
 		OperationID: "agent-grants-list",
@@ -233,6 +271,7 @@ func (r agentRoutes) register(api huma.API) {
 		out.Body.Grants = grants
 		out.Body.Activity = events
 		out.Body.AllPaused = allPaused
+		out.Body.SpendingSummary = r.service.GetSpendingCapSummary(ctx, wallet)
 		return out, nil
 	})
 
@@ -645,6 +684,135 @@ func (r agentRoutes) register(api huma.API) {
 		}
 		out := &agentGrantOutput{}
 		out.Body.Grant = g
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "agent-spending-limits-get",
+		Method:      http.MethodGet,
+		Path:        "/api/agent/spending-limits",
+		Summary:     "Return active open daily spending cap, live 24h usage, and trusted destinations",
+	}, func(ctx context.Context, in *SessionInput) (*agentSpendingSummaryOutput, error) {
+		p, err := r.resolvePrincipal(ctx, *in)
+		if err != nil {
+			return nil, err
+		}
+		return &agentSpendingSummaryOutput{
+			Body: r.service.GetSpendingCapSummary(ctx, p.Wallet.String()),
+		}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "agent-policies-open-cap-prepare",
+		Method:      http.MethodPost,
+		Path:        "/api/agent/policies/open-cap/prepare",
+		Summary:     "Build user-signed Squads SpendingLimit Policy C1 (open daily cap on Vault 0 USDC)",
+	}, func(ctx context.Context, in *agentOpenCapPrepareInput) (*agentPreparePolicyOutput, error) {
+		p, err := r.resolvePrincipal(ctx, in.SessionInput)
+		if err != nil {
+			return nil, err
+		}
+		res, err := r.service.PrepareOpenCapPolicySetup(ctx, p.Wallet.String(), p.Settings.String(), in.Body.Enabled, in.Body.PerTxCapUSD, in.Body.DailyCapUSD)
+		if err != nil {
+			if errors.Is(err, agentmcp.ErrBetaAccessRequired) {
+				return nil, mapAgentError(err)
+			}
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		return &agentPreparePolicyOutput{Body: res}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "agent-policies-trusted-prepare",
+		Method:      http.MethodPost,
+		Path:        "/api/agent/policies/trusted/prepare",
+		Summary:     "Build user-signed Squads SpendingLimit Policy C2 for saved trusted destinations",
+	}, func(ctx context.Context, in *SessionInput) (*agentPreparePolicyOutput, error) {
+		p, err := r.resolvePrincipal(ctx, *in)
+		if err != nil {
+			return nil, err
+		}
+		res, err := r.service.PrepareTrustedDestinationsPolicySetup(ctx, p.Wallet.String(), p.Settings.String())
+		if err != nil {
+			if errors.Is(err, agentmcp.ErrBetaAccessRequired) {
+				return nil, mapAgentError(err)
+			}
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		return &agentPreparePolicyOutput{Body: res}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "agent-trusted-destinations-create",
+		Method:      http.MethodPost,
+		Path:        "/api/agent/trusted-destinations",
+		Summary:     "Save a trusted destination and build the updated Policy C2 transaction",
+	}, func(ctx context.Context, in *agentTrustedDestCreateInput) (*agentTrustedDestMutateOutput, error) {
+		p, err := r.resolvePrincipal(ctx, in.SessionInput)
+		if err != nil {
+			return nil, err
+		}
+		label := strings.TrimSpace(in.Body.Label)
+		addr := strings.TrimSpace(in.Body.Address)
+		if label == "" || addr == "" {
+			return nil, huma.Error400BadRequest("label and address are required")
+		}
+		if _, pkErr := solana.PublicKeyFromBase58(addr); pkErr != nil {
+			return nil, huma.Error400BadRequest("address must be a valid Solana base58 public key")
+		}
+		perTx := in.Body.PerTxCapUSD
+		daily := in.Body.DailyCapUSD
+		if perTx < agentmcp.MinSpendingCapUSD || daily < perTx {
+			return nil, huma.Error400BadRequest("invalid per-transfer or daily cap")
+		}
+		network := strings.ToLower(strings.TrimSpace(in.Body.Network))
+		if network == "" {
+			network = "solana"
+		}
+		rec, err := r.service.Store().UpsertTrustedDestination(ctx, agentmcp.TrustedDestinationRecord{
+			WalletAddress: p.Wallet.String(),
+			SettingsPDA:   p.Settings.String(),
+			Label:         label,
+			Address:       addr,
+			Network:       network,
+			PerTxCapUSD:   perTx,
+			DailyCapUSD:   daily,
+			Status:        "active",
+		})
+		if err != nil {
+			return nil, mapAgentError(err)
+		}
+		policyTx, err := r.service.PrepareTrustedDestinationsPolicySetup(ctx, p.Wallet.String(), p.Settings.String())
+		if err != nil {
+			return nil, mapAgentError(err)
+		}
+		out := &agentTrustedDestMutateOutput{}
+		out.Body.Destination = rec
+		out.Body.PolicyTx = policyTx
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "agent-trusted-destinations-delete",
+		Method:      http.MethodDelete,
+		Path:        "/api/agent/trusted-destinations/{destinationId}",
+		Summary:     "Remove a trusted destination and build the updated Policy C2 transaction",
+	}, func(ctx context.Context, in *agentTrustedDestPathInput) (*agentTrustedDestMutateOutput, error) {
+		p, err := r.resolvePrincipal(ctx, in.SessionInput)
+		if err != nil {
+			return nil, err
+		}
+		removed, err := r.service.Store().RemoveTrustedDestination(ctx, p.Wallet.String(), strings.TrimSpace(in.DestinationID), time.Now().UTC())
+		if err != nil {
+			return nil, mapAgentError(err)
+		}
+		policyTx, err := r.service.PrepareTrustedDestinationsPolicySetup(ctx, p.Wallet.String(), p.Settings.String())
+		if err != nil && !errors.Is(err, agentmcp.ErrNotFound) {
+			return nil, mapAgentError(err)
+		}
+		out := &agentTrustedDestMutateOutput{}
+		out.Body.Destination = removed
+		out.Body.PolicyTx = policyTx
 		return out, nil
 	})
 }

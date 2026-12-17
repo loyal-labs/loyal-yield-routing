@@ -200,20 +200,24 @@ func main() {
 		}
 	}
 
+	registry := prometheus.NewRegistry()
+	agentMetrics := agentmcp.NewMetrics(registry)
+
 	svc, err := agentmcp.NewService(agentmcp.Config{
 		IssuerURL:   issuerURL,
 		ResourceURL: resourceURL,
 		AppOrigin:   appOrigin,
 		TokenSealer: newHS256TokenSealer([]byte(tokenSecret)),
 		GateMode:    gateMode,
-		BetaChecker:     betaChecker,
-		Store:           store,
-		Portfolio:       portfolio,
-		RPC:             rpcClient,
-		Bridge:          relay,
-		Jupiter:         agentmcp.NewJupiterClient(os.Getenv("JUPITER_API_BASE_URL"), jupKey),
-		Alerts:          alerts,
-		CoSigner:        cosigner,
+		BetaChecker: betaChecker,
+		Store:       store,
+		Portfolio:   portfolio,
+		RPC:         rpcClient,
+		Bridge:      relay,
+		Jupiter:     agentmcp.NewJupiterClient(os.Getenv("JUPITER_API_BASE_URL"), jupKey),
+		Alerts:      alerts,
+		CoSigner:    cosigner,
+		Metrics:     agentMetrics,
 		Ready: func() bool {
 			if appDB == nil {
 				return true
@@ -229,7 +233,6 @@ func main() {
 	}
 
 	if metricsAddr != "" && metricsAddr != "none" {
-		registry := prometheus.NewRegistry()
 		metrics, mErr := engine.ListenMetrics(metricsAddr, registry)
 		if mErr != nil {
 			slog.Warn("failed to listen metrics", "addr", metricsAddr, "error", mErr)
