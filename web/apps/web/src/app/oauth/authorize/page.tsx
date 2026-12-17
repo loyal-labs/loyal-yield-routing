@@ -7,9 +7,13 @@ import { Suspense, useEffect, useState } from "react";
 import { ThemedIcon } from "@/components/wallet-workspace/facelift/themed-icon";
 import {
   AgentBetaInviteGate,
+  approveAgentPairing,
+  approveOAuthConsent,
   ConsentPairingView,
+  denyAgentPairing,
   fetchAgentBetaStatus,
   joinAgentBetaWaitlist,
+  lookupAgentPairing,
   PREVIEW_INVITE_CODE,
   redeemAgentBetaCode,
   type AssistantId,
@@ -37,6 +41,14 @@ function OAuthAuthorizeContent() {
   const searchParams = useSearchParams();
   const { isDark, toggleTheme } = useTheme();
   const mode = searchParams.get("mode") === "pairing" ? "pairing" : "oauth";
+  const clientId = searchParams.get("client_id") ?? "";
+  const redirectUri = searchParams.get("redirect_uri") ?? "";
+  const codeChallenge = searchParams.get("code_challenge") ?? "";
+  const codeChallengeMethod =
+    searchParams.get("code_challenge_method") ?? "S256";
+  const oauthState = searchParams.get("state") ?? "";
+  const oauthResource = searchParams.get("resource") ?? "";
+  const queryAgentName = searchParams.get("agent_name") ?? "";
   const assistant = parseAssistant(
     searchParams.get("assistant") ?? searchParams.get("client_id")
   );
@@ -46,6 +58,12 @@ function OAuthAuthorizeContent() {
   const [isPreview, setIsPreview] = useState(true);
   const [admitted, setAdmitted] = useState(!gatedPreview);
   const [waitlisted, setWaitlisted] = useState(false);
+  const [resolvedAgentName, setResolvedAgentName] = useState<string | undefined>(
+    queryAgentName || undefined
+  );
+
+  const hasLiveOAuthParams =
+    mode === "oauth" && Boolean(clientId && redirectUri && codeChallenge);
 
   useEffect(() => {
     let cancelled = false;
@@ -55,6 +73,13 @@ function OAuthAuthorizeContent() {
         setIsPreview(false);
         setAdmitted(status.admitted || status.gateMode === "open");
         setWaitlisted(status.waitlisted);
+        if (mode === "pairing" && searchParams.get("user_code")) {
+          void lookupAgentPairing(pairingCode).then((session) => {
+            if (!cancelled && session?.agentName) {
+              setResolvedAgentName(session.agentName);
+            }
+          });
+        }
       } else {
         setIsPreview(true);
       }
@@ -62,7 +87,7 @@ function OAuthAuthorizeContent() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [mode, pairingCode, searchParams]);
 
   const handleRedeem = async (code: string): Promise<BetaRedeemResult> => {
     if (isPreview) {
@@ -146,9 +171,43 @@ function OAuthAuthorizeContent() {
           />
         ) : (
           <ConsentPairingView
+            agentName={resolvedAgentName}
+            allowModeSwitch={isPreview}
             assistant={assistant}
             initialMode={mode}
+            onApprove={
+              !isPreview && (hasLiveOAuthParams || mode === "pairing")
+                ? async ({ scopes, guardrails }) => {
+                    if (mode === "pairing") {
+                      return approveAgentPairing({
+                        userCode: pairingCode,
+                        scopes,
+                        guardrails,
+                      });
+                    }
+                    const res = await approveOAuthConsent({
+                      clientId,
+                      redirectUri,
+                      codeChallenge,
+                      codeChallengeMethod,
+                      state: oauthState,
+                      resource: oauthResource,
+                      scopes,
+                      guardrails,
+                    });
+                    if (!res.ok) return res;
+                    return { ok: true, redirectUrl: res.redirectUrl };
+                  }
+                : undefined
+            }
             onComplete={() => router.push("/app/agents?view=hub")}
+            onDeny={
+              !isPreview && mode === "pairing"
+                ? async () => {
+                    await denyAgentPairing(pairingCode);
+                  }
+                : undefined
+            }
             pairingCode={pairingCode}
           />
         )}

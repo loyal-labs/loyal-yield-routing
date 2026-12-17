@@ -980,6 +980,245 @@ export const agentBetaWaitlist = pgTable(
 export type AgentBetaWaitlist = typeof agentBetaWaitlist.$inferSelect;
 export type InsertAgentBetaWaitlist = typeof agentBetaWaitlist.$inferInsert;
 
+export const agentOauthClients = pgTable(
+  "agent_oauth_clients",
+  {
+    clientId: text("client_id").primaryKey(),
+    registrationKind: text("registration_kind").notNull(),
+    clientName: text("client_name").notNull(),
+    redirectUris: jsonb("redirect_uris").$type<string[]>().notNull(),
+    tokenEndpointAuthMethod: text("token_endpoint_auth_method")
+      .default("none")
+      .notNull(),
+    clientSecretHashSha256: text("client_secret_hash_sha256"),
+    metadataJson: jsonb("metadata_json")
+      .$type<Record<string, unknown>>()
+      .default(sql`'{}'::jsonb`)
+      .notNull(),
+    metadataFetchedAt: timestamp("metadata_fetched_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    check(
+      "agent_oauth_clients_registration_kind_check",
+      sql`${table.registrationKind} IN ('cimd', 'dcr', 'static')`
+    ),
+    check(
+      "agent_oauth_clients_auth_method_check",
+      sql`${table.tokenEndpointAuthMethod} IN ('none', 'client_secret_basic', 'client_secret_post')`
+    ),
+  ]
+);
+
+export type AgentOauthClient = typeof agentOauthClients.$inferSelect;
+export type InsertAgentOauthClient = typeof agentOauthClients.$inferInsert;
+
+export const agentGrants = pgTable(
+  "agent_grants",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    userId: uuid("user_id").references(() => appUsers.id, {
+      onDelete: "set null",
+    }),
+    walletAddress: text("wallet_address").notNull(),
+    settingsPda: text("settings_pda").default("").notNull(),
+    clientId: text("client_id").notNull(),
+    name: text("name").notNull(),
+    assistant: text("assistant").default("other").notNull(),
+    authKind: text("auth_kind").notNull(),
+    scopes: jsonb("scopes")
+      .$type<string[]>()
+      .default(sql`'["read"]'::jsonb`)
+      .notNull(),
+    status: text("status").default("active").notNull(),
+    guardrailsJson: jsonb("guardrails_json")
+      .$type<Record<string, unknown>>()
+      .default(sql`'{}'::jsonb`)
+      .notNull(),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("agent_grants_wallet_idx").on(table.walletAddress),
+    index("agent_grants_user_idx").on(table.userId),
+    index("agent_grants_status_idx").on(table.status),
+    check(
+      "agent_grants_auth_kind_check",
+      sql`${table.authKind} IN ('oauth', 'api_key', 'device_pair')`
+    ),
+    check(
+      "agent_grants_status_check",
+      sql`${table.status} IN ('active', 'paused', 'revoked')`
+    ),
+  ]
+);
+
+export type AgentGrant = typeof agentGrants.$inferSelect;
+export type InsertAgentGrant = typeof agentGrants.$inferInsert;
+
+export const agentOauthCodes = pgTable(
+  "agent_oauth_codes",
+  {
+    codeHashSha256: text("code_hash_sha256").primaryKey(),
+    grantId: uuid("grant_id")
+      .notNull()
+      .references(() => agentGrants.id, { onDelete: "cascade" }),
+    clientId: text("client_id").notNull(),
+    redirectUri: text("redirect_uri").notNull(),
+    codeChallenge: text("code_challenge").notNull(),
+    resource: text("resource").notNull(),
+    scopes: jsonb("scopes").$type<string[]>().notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [index("agent_oauth_codes_grant_idx").on(table.grantId)]
+);
+
+export type AgentOauthCode = typeof agentOauthCodes.$inferSelect;
+export type InsertAgentOauthCode = typeof agentOauthCodes.$inferInsert;
+
+export const agentRefreshTokens = pgTable(
+  "agent_refresh_tokens",
+  {
+    tokenHashSha256: text("token_hash_sha256").primaryKey(),
+    grantId: uuid("grant_id")
+      .notNull()
+      .references(() => agentGrants.id, { onDelete: "cascade" }),
+    familyId: uuid("family_id").notNull(),
+    resource: text("resource").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    rotatedAt: timestamp("rotated_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("agent_refresh_tokens_grant_idx").on(table.grantId),
+    index("agent_refresh_tokens_family_idx").on(table.familyId),
+  ]
+);
+
+export type AgentRefreshToken = typeof agentRefreshTokens.$inferSelect;
+export type InsertAgentRefreshToken = typeof agentRefreshTokens.$inferInsert;
+
+export const agentApiKeys = pgTable(
+  "agent_api_keys",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    grantId: uuid("grant_id")
+      .notNull()
+      .references(() => agentGrants.id, { onDelete: "cascade" }),
+    keyPrefix: text("key_prefix").notNull(),
+    keyHashSha256: text("key_hash_sha256").notNull(),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("agent_api_keys_hash_uidx").on(table.keyHashSha256),
+    index("agent_api_keys_grant_idx").on(table.grantId),
+  ]
+);
+
+export type AgentApiKey = typeof agentApiKeys.$inferSelect;
+export type InsertAgentApiKey = typeof agentApiKeys.$inferInsert;
+
+export const agentPairingSessions = pgTable(
+  "agent_pairing_sessions",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    deviceCodeHashSha256: text("device_code_hash_sha256").notNull(),
+    userCode: text("user_code").notNull(),
+    agentName: text("agent_name").notNull(),
+    requestedScopes: jsonb("requested_scopes")
+      .$type<string[]>()
+      .default(sql`'["read"]'::jsonb`)
+      .notNull(),
+    status: text("status").default("pending").notNull(),
+    grantId: uuid("grant_id").references(() => agentGrants.id, {
+      onDelete: "set null",
+    }),
+    approvedByWallet: text("approved_by_wallet"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    lastPolledAt: timestamp("last_polled_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("agent_pairing_sessions_device_hash_uidx").on(
+      table.deviceCodeHashSha256
+    ),
+    uniqueIndex("agent_pairing_sessions_user_code_uidx").on(table.userCode),
+    index("agent_pairing_sessions_expires_idx").on(table.expiresAt),
+    check(
+      "agent_pairing_sessions_status_check",
+      sql`${table.status} IN ('pending', 'approved', 'denied', 'consumed', 'expired')`
+    ),
+  ]
+);
+
+export type AgentPairingSession = typeof agentPairingSessions.$inferSelect;
+export type InsertAgentPairingSession = typeof agentPairingSessions.$inferInsert;
+
+export const agentAuditEvents = pgTable(
+  "agent_audit_events",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    grantId: uuid("grant_id").references(() => agentGrants.id, {
+      onDelete: "set null",
+    }),
+    walletAddress: text("wallet_address").notNull(),
+    assistant: text("assistant").default("").notNull(),
+    eventKind: text("event_kind").notNull(),
+    toolName: text("tool_name"),
+    outcome: text("outcome").notNull(),
+    detailJson: jsonb("detail_json")
+      .$type<Record<string, unknown>>()
+      .default(sql`'{}'::jsonb`)
+      .notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("agent_audit_events_wallet_created_idx").on(
+      table.walletAddress,
+      table.createdAt
+    ),
+    index("agent_audit_events_grant_created_idx").on(
+      table.grantId,
+      table.createdAt
+    ),
+  ]
+);
+
+export type AgentAuditEvent = typeof agentAuditEvents.$inferSelect;
+export type InsertAgentAuditEvent = typeof agentAuditEvents.$inferInsert;
+
 export const appUserSmartAccounts = pgTable(
   "app_user_smart_accounts",
   {

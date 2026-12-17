@@ -23,6 +23,13 @@ import { SlidingTabs } from "@/components/wallet-workspace/facelift/sliding-tabs
 import { ThemedIcon } from "@/components/wallet-workspace/facelift/themed-icon";
 
 import {
+  createAgentApiKey,
+  fetchAgentGrants,
+  revokeAgentGrant,
+  setAgentGrantPaused,
+  setAllAgentGrantsPaused,
+} from "../data/agent-api";
+import {
   APPROVAL_SCENARIOS,
   INITIAL_AGENT_ACTIVITY,
   INITIAL_CONNECTED_GRANTS,
@@ -314,6 +321,14 @@ export function AgentAccessWorkspace({
       if (status) {
         setIsPreview(false);
         setBetaStatus(status);
+        if (status.admitted || status.gateMode === "open") {
+          void fetchAgentGrants().then((snapshot) => {
+            if (cancelled || !snapshot) return;
+            setGrants(snapshot.grants);
+            setActivity(snapshot.activity);
+            setAllPaused(snapshot.allPaused);
+          });
+        }
       } else {
         setIsPreview(true);
       }
@@ -323,6 +338,14 @@ export function AgentAccessWorkspace({
       cancelled = true;
     };
   }, [forcePreview]);
+
+  const refreshLiveGrants = async () => {
+    const snapshot = await fetchAgentGrants();
+    if (!snapshot) return;
+    setGrants(snapshot.grants);
+    setActivity(snapshot.activity);
+    setAllPaused(snapshot.allPaused);
+  };
 
   const handleRedeem = async (code: string): Promise<BetaRedeemResult> => {
     if (isPreview) {
@@ -338,6 +361,7 @@ export function AgentAccessWorkspace({
     if (result === "admitted") {
       setBetaStatus((prev) => ({ ...prev, admitted: true }));
       setSubView("connect");
+      void refreshLiveGrants();
     }
     return result;
   };
@@ -395,21 +419,54 @@ export function AgentAccessWorkspace({
     ]);
   };
 
+  const handleCreateLiveKey = async (input: {
+    name: string;
+    assistant: AssistantId;
+    scopes: string[];
+  }): Promise<{ ok: true; plainKey: string } | { ok: false; error: string }> => {
+    const res = await createAgentApiKey(input);
+    if (!res.ok) return res;
+    void refreshLiveGrants();
+    return { ok: true, plainKey: res.plainKey };
+  };
+
   const handleTogglePauseGrant = (id: string) => {
+    const existing = grants.find((item) => item.id === id);
+    const shouldPause = existing ? existing.status !== "paused" : true;
     setGrants((prev) =>
       prev.map((item) =>
         item.id === id
           ? {
               ...item,
-              status: item.status === "paused" ? "active" : "paused",
+              status: shouldPause ? "paused" : "active",
             }
           : item
       )
     );
+    if (!isPreview) {
+      void setAgentGrantPaused(id, shouldPause).then(() => {
+        void refreshLiveGrants();
+      });
+    }
   };
 
   const handleDisconnectGrant = (id: string) => {
     setGrants((prev) => prev.filter((item) => item.id !== id));
+    if (!isPreview) {
+      void revokeAgentGrant(id).then(() => {
+        void refreshLiveGrants();
+      });
+    }
+  };
+
+  const handleTogglePauseAll = () => {
+    const nextPaused = !allPaused;
+    setAllPaused(nextPaused);
+    if (!isPreview) {
+      void setAllAgentGrantsPaused(nextPaused).then(() => {
+        void refreshLiveGrants();
+      });
+    }
   };
 
   const handleAddDestination = (dest: Omit<TrustedDestination, "id">) => {
@@ -518,6 +575,7 @@ export function AgentAccessWorkspace({
               subView === "connect" ? (
                 <ConnectAiView
                   onBack={() => setSubView("hub")}
+                  onCreateKey={isPreview ? undefined : handleCreateLiveKey}
                   onKeyCreated={handleKeyCreated}
                   onPreviewConsent={(assistant) =>
                     setConsentSheet({ open: true, mode: "oauth", assistant })
@@ -555,8 +613,8 @@ export function AgentAccessWorkspace({
                 onOpenLimits={() => setSubView("limits")}
                 onSelectApproval={(id) => setApprovalScenarioId(id)}
                 onSelectGrant={(grant) => setSelectedGrantId(grant.id)}
-                onTogglePauseAll={() => setAllPaused((prev) => !prev)}
-                pendingApprovals={APPROVAL_SCENARIOS}
+                onTogglePauseAll={handleTogglePauseAll}
+                pendingApprovals={isPreview ? APPROVAL_SCENARIOS : []}
               />
             </PaneReveal>
           </MiddlePaneSlide>

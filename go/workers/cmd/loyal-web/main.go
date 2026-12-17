@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/agentmcp"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/bridge"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/chain"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/earnmax"
@@ -141,9 +142,9 @@ func buildAuth(appDB *pgxpool.Pool, sessionGranted bool) (*webapp.Auth, *chain.C
 	return auth, rpcClient, err
 }
 
-type grantVerdicts struct{ Content, Stats, Session, EarnMax, AgentBeta, Push, Yield, WithdrawalConsent, WithdrawalAttempt, WithdrawalStatus, ReleaseControl bool }
+type grantVerdicts struct{ Content, Stats, Session, EarnMax, AgentBeta, AgentAuth, Push, Yield, WithdrawalConsent, WithdrawalAttempt, WithdrawalStatus, ReleaseControl bool }
 
-type grantStates struct{ Content, Stats, Session, EarnMax, AgentBeta, Push, Yield, WithdrawalConsent, WithdrawalAttempt, WithdrawalStatus, ReleaseControl webapp.GrantStatus }
+type grantStates struct{ Content, Stats, Session, EarnMax, AgentBeta, AgentAuth, Push, Yield, WithdrawalConsent, WithdrawalAttempt, WithdrawalStatus, ReleaseControl webapp.GrantStatus }
 
 type grantCheckEntry struct {
 	status *webapp.GrantStatus
@@ -159,6 +160,7 @@ func (s *grantStates) entries(appDB, yieldDB *pgxpool.Pool) []grantCheckEntry {
 		{&s.Session, appDB, "session routes", webapp.AuthGrants},
 		{&s.EarnMax, appDB, "Earn MAX routes", webapp.EarnMaxGrants},
 		{&s.AgentBeta, appDB, "Agent beta invite routes", webapp.AgentBetaGrants},
+		{&s.AgentAuth, appDB, "Agent auth and grant routes", webapp.AgentAuthGrants},
 		{&s.Push, appDB, "push tokens", webapp.PushGrants},
 		{&s.Yield, yieldDB, "Earn MAX route state", webapp.YieldGrants},
 		{&s.WithdrawalConsent, yieldDB, "Earn MAX withdrawal consent", webapp.WithdrawalConsentGrants},
@@ -175,6 +177,7 @@ func (s grantStates) verdicts() grantVerdicts {
 		Session:           s.Session == webapp.GrantHeld,
 		EarnMax:           s.EarnMax == webapp.GrantHeld,
 		AgentBeta:         s.AgentBeta == webapp.GrantHeld,
+		AgentAuth:         s.AgentAuth == webapp.GrantHeld,
 		Push:              s.Push == webapp.GrantHeld,
 		Yield:             s.Yield == webapp.GrantHeld,
 		WithdrawalConsent: s.WithdrawalConsent == webapp.GrantHeld,
@@ -187,7 +190,7 @@ func (s grantStates) verdicts() grantVerdicts {
 func (s grantStates) pending() int {
 	n := 0
 	for _, status := range []webapp.GrantStatus{
-		s.Content, s.Stats, s.Session, s.EarnMax, s.AgentBeta, s.Push,
+		s.Content, s.Stats, s.Session, s.EarnMax, s.AgentBeta, s.AgentAuth, s.Push,
 		s.Yield, s.WithdrawalConsent, s.WithdrawalAttempt, s.WithdrawalStatus, s.ReleaseControl,
 	} {
 		if status == webapp.GrantError {
@@ -441,9 +444,38 @@ func assembleWebHandler(
 			if mode, err := webapp.ParseAgentBetaGateMode(os.Getenv("AGENT_BETA_GATE_MODE")); err != nil {
 				degraded("Agent beta invite routes", err)
 			} else {
+				betaStore := webapp.NewAgentBetaStore(appDB)
 				cfg.AgentBeta = &webapp.AgentBeta{
-					Store:    webapp.NewAgentBetaStore(appDB),
+					Store:    betaStore,
 					GateMode: mode,
+				}
+				if grants.AgentAuth {
+					secret, _ := engine.OptionalCredential("AGENT_MCP_TOKEN_SECRET")
+					if secret == "" {
+						secret, _ = engine.OptionalCredential("AUTH_JWT_SECRET")
+					}
+					if secret != "" {
+						mcpGate, _ := agentmcp.ParseGateMode(string(mode))
+						if svc, svcErr := agentmcp.NewService(agentmcp.Config{
+							IssuerURL:       envOr("AGENT_MCP_ISSUER_URL", "https://mcp.askloyal.com"),
+							ResourceURL:     envOr("AGENT_MCP_RESOURCE_URL", "https://mcp.askloyal.com/mcp"),
+							AppOrigin:       envOr("AGENT_MCP_APP_ORIGIN", "https://app.askloyal.com"),
+							TokenSigningKey: []byte(secret),
+							GateMode:        mcpGate,
+							BetaChecker: agentmcp.BetaCheckerFunc(func(ctx context.Context, wallet string) (bool, error) {
+								rec, err := betaStore.Status(ctx, wallet)
+								if err != nil {
+									return false, err
+								}
+								return rec.Admitted, nil
+							}),
+							Store: agentmcp.NewPGStore(appDB),
+						}); svcErr != nil {
+							degraded("Agent auth and grant routes", svcErr)
+						} else {
+							cfg.AgentMCP = svc
+						}
+					}
 				}
 			}
 		}

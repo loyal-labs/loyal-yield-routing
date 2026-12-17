@@ -88,6 +88,29 @@ var AgentBetaGrants = []Grant{
 	TableGrant("agent_beta_waitlist", "UPDATE"),
 }
 
+var AgentAuthGrants = []Grant{
+	TableGrant("agent_oauth_clients", "SELECT"),
+	TableGrant("agent_oauth_clients", "INSERT"),
+	TableGrant("agent_oauth_clients", "UPDATE"),
+	TableGrant("agent_grants", "SELECT"),
+	TableGrant("agent_grants", "INSERT"),
+	TableGrant("agent_grants", "UPDATE"),
+	TableGrant("agent_oauth_codes", "SELECT"),
+	TableGrant("agent_oauth_codes", "INSERT"),
+	TableGrant("agent_oauth_codes", "UPDATE"),
+	TableGrant("agent_refresh_tokens", "SELECT"),
+	TableGrant("agent_refresh_tokens", "INSERT"),
+	TableGrant("agent_refresh_tokens", "UPDATE"),
+	TableGrant("agent_api_keys", "SELECT"),
+	TableGrant("agent_api_keys", "INSERT"),
+	TableGrant("agent_api_keys", "UPDATE"),
+	TableGrant("agent_pairing_sessions", "SELECT"),
+	TableGrant("agent_pairing_sessions", "INSERT"),
+	TableGrant("agent_pairing_sessions", "UPDATE"),
+	TableGrant("agent_audit_events", "SELECT"),
+	TableGrant("agent_audit_events", "INSERT"),
+}
+
 var PushGrants = []Grant{
 	TableGrant("push_tokens", "SELECT"),
 	TableGrant("push_tokens", "INSERT"),

@@ -1,3 +1,16 @@
+export {
+  approveAgentPairing,
+  approveOAuthConsent,
+  createAgentApiKey,
+  denyAgentPairing,
+  fetchAgentGrants,
+  lookupAgentPairing,
+  revokeAgentGrant,
+  setAgentGrantPaused,
+  setAllAgentGrantsPaused,
+  type ApiGuardrails,
+  type PairingLookupResult,
+} from "./data/agent-api";
 export { PREVIEW_INVITE_CODE } from "./data/assistants";
 export {
   fetchAgentBetaStatus,

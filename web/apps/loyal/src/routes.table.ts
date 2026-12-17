@@ -35,6 +35,7 @@ export const routes: RouteRow[] = [
   { next: "app/layout.tsx", path: "/app", kind: "layout", host: "app", owner: "G2" },
   { next: "app/page.tsx", path: "/app", kind: "page", host: "app", owner: "G2" },
   { next: "app/agents/page.tsx", path: "/app/agents", kind: "page", host: "app", owner: "G2" },
+  { next: "app/agents/pair/[code]/page.tsx", path: "/app/agents/pair/$code", kind: "page", host: "app", owner: "G2" },
   { next: "app/agent-approve/[intentId]/page.tsx", path: "/app/agent-approve/$intentId", kind: "page", host: "app", owner: "G2" },
   { next: "app/invite/page.tsx", path: "/app/invite", kind: "page", host: "app", owner: "G2" },
   { next: "app/policies/page.tsx", path: "/app/policies", kind: "page", host: "app", owner: "G2" },

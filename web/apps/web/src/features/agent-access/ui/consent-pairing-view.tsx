@@ -7,20 +7,37 @@ import { SheetReveal } from "@/components/wallet-workspace/facelift/sheet-reveal
 import { SlidingTabs } from "@/components/wallet-workspace/facelift/sliding-tabs";
 import { useEscapeOverlay } from "@/components/wallet-workspace/facelift/escape-owner";
 
+import type { ApiGuardrails } from "../data/agent-api";
 import type { AssistantId } from "../types";
 
 const MODE_TABS = ["OAuth", "Device pairing"] as const;
 
+export type ConsentSubmission = {
+  mode: "oauth" | "pairing";
+  scopes: string[];
+  guardrails: ApiGuardrails;
+};
+
 export function ConsentPairingView({
   initialMode = "oauth",
   assistant = "chatgpt",
+  agentName,
   pairingCode = "ABCD-1234",
+  allowModeSwitch = true,
+  onApprove,
+  onDeny,
   onClose,
   onComplete,
 }: {
   initialMode?: "oauth" | "pairing";
   assistant?: AssistantId;
+  agentName?: string;
   pairingCode?: string;
+  allowModeSwitch?: boolean;
+  onApprove?: (
+    submission: ConsentSubmission
+  ) => Promise<{ ok: true; redirectUrl?: string } | { ok: false; error: string }>;
+  onDeny?: () => Promise<void> | void;
   onClose?: () => void;
   onComplete?: () => void;
 }) {
@@ -28,20 +45,45 @@ export function ConsentPairingView({
   const [allowInternal, setAllowInternal] = useState(false);
   const [maxFeeBps, setMaxFeeBps] = useState(25);
   const [cooldownHours, setCooldownHours] = useState(24);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [step, setStep] = useState<"review" | "signing" | "connected">(
     "review"
   );
 
   const assistantLabel =
-    mode === "pairing"
+    agentName ||
+    (mode === "pairing"
       ? "OpenClaw Agent"
       : assistant === "claude"
       ? "Claude"
       : assistant === "grok"
       ? "Grok"
-      : "ChatGPT";
+      : "ChatGPT");
 
-  const handleApprove = () => {
+  const handleApprove = async () => {
+    setErrorMsg(null);
+    const scopes = allowInternal ? ["read", "internal:write"] : ["read"];
+    const guardrails: ApiGuardrails = {
+      maxEntryFeeBps: maxFeeBps,
+      reversalCooldownSec: cooldownHours * 3600,
+    };
+
+    if (onApprove) {
+      setStep("signing");
+      const res = await onApprove({ mode, scopes, guardrails });
+      if (!res.ok) {
+        setStep("review");
+        setErrorMsg(res.error);
+        return;
+      }
+      if (res.redirectUrl) {
+        window.location.assign(res.redirectUrl);
+        return;
+      }
+      setStep("connected");
+      return;
+    }
+
     if (!allowInternal) {
       setStep("connected");
       return;
@@ -52,18 +94,32 @@ export function ConsentPairingView({
     }, 750);
   };
 
+  const handleCancel = async () => {
+    if (onDeny) {
+      await onDeny();
+    }
+    (onClose ?? onComplete)?.();
+  };
+
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col">
       <header className="flex w-full shrink-0 items-center justify-between gap-2 p-2">
         <div className="pl-2">
-          <SlidingTabs
-            activeTab={mode === "pairing" ? "Device pairing" : "OAuth"}
-            onSelect={(tab) => {
-              setMode(tab === "Device pairing" ? "pairing" : "oauth");
-              setStep("review");
-            }}
-            tabs={MODE_TABS}
-          />
+          {allowModeSwitch ? (
+            <SlidingTabs
+              activeTab={mode === "pairing" ? "Device pairing" : "OAuth"}
+              onSelect={(tab) => {
+                setMode(tab === "Device pairing" ? "pairing" : "oauth");
+                setStep("review");
+                setErrorMsg(null);
+              }}
+              tabs={MODE_TABS}
+            />
+          ) : (
+            <span className="inline-flex rounded-full bg-accent px-3 py-1.5 font-medium text-[13px] text-foreground">
+              {mode === "pairing" ? "Device pairing" : "OAuth 2.1"}
+            </span>
+          )}
         </div>
         {onClose ? (
           <button
@@ -237,6 +293,15 @@ export function ConsentPairingView({
                 require your signature unless you add Spending Limits later.
                 Expires in 30d (14d idle).
               </p>
+
+              {errorMsg ? (
+                <p
+                  className="rounded-2xl bg-destructive/[0.12] px-4 py-3 text-[13px] leading-4 text-destructive"
+                  role="alert"
+                >
+                  {errorMsg}
+                </p>
+              ) : null}
             </div>
           </>
         )}
@@ -246,7 +311,7 @@ export function ConsentPairingView({
         <div className="flex w-full shrink-0 gap-2 px-4 pt-2 pb-4">
           <button
             className="t-hover flex h-12 flex-1 items-center justify-center rounded-full bg-accent font-medium text-[16px] text-foreground leading-5 hover:bg-accent-active"
-            onClick={onClose ?? onComplete}
+            onClick={() => void handleCancel()}
             type="button"
           >
             Cancel
@@ -254,7 +319,7 @@ export function ConsentPairingView({
           <button
             className="t-hover flex h-12 flex-1 items-center justify-center rounded-full bg-foreground font-medium text-[16px] text-background leading-5 hover:-translate-y-0.5 hover:bg-foreground/90 active:translate-y-0 disabled:opacity-40"
             disabled={step === "signing"}
-            onClick={handleApprove}
+            onClick={() => void handleApprove()}
             type="button"
           >
             {step === "signing"

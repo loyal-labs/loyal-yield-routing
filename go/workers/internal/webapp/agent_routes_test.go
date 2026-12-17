@@ -1,0 +1,303 @@
+package webapp
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/danielgtaylor/huma/v2/adapters/humachi"
+	"github.com/go-chi/chi/v5"
+	"github.com/solana-foundation/solana-go/v2"
+
+	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/agentmcp"
+)
+
+func newTestAgentStack(t *testing.T, admitted bool) (http.Handler, *agentmcp.Service, string, func(bool)) {
+	t.Helper()
+	betaAllowed := admitted
+	wallet := solana.NewWallet().PublicKey()
+	settings := solana.NewWallet().PublicKey()
+
+	svc, err := agentmcp.NewService(agentmcp.Config{
+		IssuerURL:       "https://mcp.askloyal.com",
+		ResourceURL:     "https://mcp.askloyal.com/mcp",
+		AppOrigin:       "https://app.askloyal.com",
+		TokenSigningKey: []byte("test-signing-key-for-agent-routes-32bytes"),
+		GateMode:        agentmcp.GateModeInviteOnly,
+		BetaChecker: agentmcp.BetaCheckerFunc(func(_ context.Context, w string) (bool, error) {
+			return betaAllowed && w == wallet.String(), nil
+		}),
+		Store: agentmcp.NewMemoryStore(),
+	})
+	if err != nil {
+		t.Fatalf("new agentmcp service: %v", err)
+	}
+
+	r := chi.NewRouter()
+	api := humachi.New(r, apiConfig())
+	routes := newAgentRoutes(nil, svc)
+	routes.principal = func(_ context.Context, in SessionInput) (Principal, error) {
+		if in.Cookie == "" {
+			return Principal{}, refuse(Unauthenticated, nil)
+		}
+		return Principal{Wallet: wallet, Settings: settings, SmartAccount: settings}, nil
+	}
+	routes.register(api)
+
+	return r, svc, walletSessionCookie + "=test-session", func(v bool) { betaAllowed = v }
+}
+
+func TestAgentRoutesRequireAuthAndBetaAccess(t *testing.T) {
+	handler, _, cookie, _ := newTestAgentStack(t, false)
+
+	// Unauthenticated -> 401
+	req := httptest.NewRequest(http.MethodGet, "/api/agent/grants", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated grants want 401, got %d", rec.Code)
+	}
+
+	// Authenticated but not beta-admitted -> 403 on key create
+	req = httptest.NewRequest(http.MethodPost, "/api/agent/keys", bytes.NewBufferString(`{"name":"Dot","assistant":"dot","scopes":["read"]}`))
+	req.Header.Set("Cookie", cookie)
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("beta denied key create want 403, got %d (%s)", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAgentRoutesKeyLifecyclePauseAllAndRevoke(t *testing.T) {
+	handler, svc, cookie, _ := newTestAgentStack(t, true)
+	mcpHandler := svc.Handler()
+
+	// Empty list returns [] arrays, not null
+	req := httptest.NewRequest(http.MethodGet, "/api/agent/grants", nil)
+	req.Header.Set("Cookie", cookie)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("initial grants want 200, got %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), `"grants":[]`) {
+		t.Fatalf("expected empty JSON array for grants, got %s", rec.Body.String())
+	}
+
+	// Create Dot API key
+	req = httptest.NewRequest(http.MethodPost, "/api/agent/keys", bytes.NewBufferString(`{"name":"Dot","assistant":"dot","scopes":["read"]}`))
+	req.Header.Set("Cookie", cookie)
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create key want 200, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	var created agentmcp.CreateAPIKeyResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode created key: %v", err)
+	}
+	if !strings.HasPrefix(created.PlainKey, agentmcp.APIKeyPrefix) || created.GrantID == "" {
+		t.Fatalf("unexpected key response: %+v", created)
+	}
+
+	// Key authenticates against live MCP endpoint
+	mcpCall := func() int {
+		r := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewBufferString(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+		r.Header.Set("Authorization", "Bearer "+created.PlainKey)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		mcpHandler.ServeHTTP(w, r)
+		return w.Code
+	}
+	if code := mcpCall(); code != http.StatusOK {
+		t.Fatalf("active API key MCP call want 200, got %d", code)
+	}
+
+	// Pause-all immediately blocks MCP
+	req = httptest.NewRequest(http.MethodPost, "/api/agent/grants/pause-all", nil)
+	req.Header.Set("Cookie", cookie)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("pause-all want 200, got %d", rec.Code)
+	}
+	if code := mcpCall(); code != http.StatusUnauthorized {
+		t.Fatalf("paused API key MCP call want 401, got %d", code)
+	}
+
+	// Resume individual grant restores MCP access
+	req = httptest.NewRequest(http.MethodPost, "/api/agent/grants/"+created.GrantID+"/resume", nil)
+	req.Header.Set("Cookie", cookie)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("resume want 200, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	if code := mcpCall(); code != http.StatusOK {
+		t.Fatalf("resumed API key MCP call want 200, got %d", code)
+	}
+
+	// Delete permanently revokes grant and API key
+	req = httptest.NewRequest(http.MethodDelete, "/api/agent/grants/"+created.GrantID, nil)
+	req.Header.Set("Cookie", cookie)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("revoke want 200, got %d", rec.Code)
+	}
+	if code := mcpCall(); code != http.StatusUnauthorized {
+		t.Fatalf("revoked API key MCP call want 401, got %d", code)
+	}
+}
+
+func TestAgentRoutesOAuthApproveAndDevicePairing(t *testing.T) {
+	handler, svc, cookie, _ := newTestAgentStack(t, true)
+	mcpHandler := svc.Handler()
+
+	// 1) DCR client + OAuth approve -> /oauth/token exchange
+	dcrReq := httptest.NewRequest(http.MethodPost, "/oauth/register", bytes.NewBufferString(`{
+		"client_name": "Claude",
+		"redirect_uris": ["https://claude.ai/api/mcp/auth_callback"]
+	}`))
+	dcrReq.Header.Set("Content-Type", "application/json")
+	dcrRec := httptest.NewRecorder()
+	mcpHandler.ServeHTTP(dcrRec, dcrReq)
+	if dcrRec.Code != http.StatusCreated {
+		t.Fatalf("DCR want 201, got %d (%s)", dcrRec.Code, dcrRec.Body.String())
+	}
+	var dcrResp struct {
+		ClientID string `json:"client_id"`
+	}
+	_ = json.Unmarshal(dcrRec.Body.Bytes(), &dcrResp)
+
+	verifier := "super-secret-pkce-verifier-with-more-than-43-characters-12345"
+	sum := sha256.Sum256([]byte(verifier))
+	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+
+	approveBody, _ := json.Marshal(agentmcp.OAuthApproveRequest{
+		ClientID:            dcrResp.ClientID,
+		RedirectURI:         "https://claude.ai/api/mcp/auth_callback",
+		State:               "xyz-state",
+		CodeChallenge:       challenge,
+		CodeChallengeMethod: "S256",
+		Resource:            "https://mcp.askloyal.com/mcp",
+		Scopes:              []string{"read"},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/agent/oauth/approve", bytes.NewReader(approveBody))
+	req.Header.Set("Cookie", cookie)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("oauth approve want 200, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	var approveResp agentmcp.OAuthApproveResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &approveResp)
+	parsed, err := url.Parse(approveResp.RedirectURL)
+	if err != nil {
+		t.Fatalf("parse redirectUrl: %v", err)
+	}
+	if parsed.Query().Get("state") != "xyz-state" || parsed.Query().Get("code") == "" {
+		t.Fatalf("unexpected redirectUrl: %s", approveResp.RedirectURL)
+	}
+
+	// Exchange code at /oauth/token
+	form := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {parsed.Query().Get("code")},
+		"redirect_uri":  {"https://claude.ai/api/mcp/auth_callback"},
+		"client_id":     {dcrResp.ClientID},
+		"code_verifier": {verifier},
+		"resource":      {"https://mcp.askloyal.com/mcp"},
+	}
+	tokReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(form.Encode()))
+	tokReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	tokRec := httptest.NewRecorder()
+	mcpHandler.ServeHTTP(tokRec, tokReq)
+	if tokRec.Code != http.StatusOK {
+		t.Fatalf("token exchange want 200, got %d (%s)", tokRec.Code, tokRec.Body.String())
+	}
+
+	// 2) Autonomous Device Pairing: start -> lookup -> approve -> poll
+	startReq := httptest.NewRequest(http.MethodPost, "/api/v1/agent/pair/start", bytes.NewBufferString(`{"agent_name":"OpenClaw","scopes":["read"]}`))
+	startReq.Header.Set("Content-Type", "application/json")
+	startRec := httptest.NewRecorder()
+	mcpHandler.ServeHTTP(startRec, startReq)
+	if startRec.Code != http.StatusOK {
+		t.Fatalf("pair start want 200, got %d", startRec.Code)
+	}
+	var started struct {
+		DeviceCode string `json:"device_code"`
+		UserCode   string `json:"user_code"`
+	}
+	_ = json.Unmarshal(startRec.Body.Bytes(), &started)
+
+	// Lookup via loyal-web
+	lookupReq := httptest.NewRequest(http.MethodGet, "/api/agent/pair/"+started.UserCode, nil)
+	lookupReq.Header.Set("Cookie", cookie)
+	lookupRec := httptest.NewRecorder()
+	handler.ServeHTTP(lookupRec, lookupReq)
+	if lookupRec.Code != http.StatusOK {
+		t.Fatalf("pair lookup want 200, got %d (%s)", lookupRec.Code, lookupRec.Body.String())
+	}
+	if !strings.Contains(lookupRec.Body.String(), `"agentName":"OpenClaw"`) {
+		t.Fatalf("unexpected lookup body: %s", lookupRec.Body.String())
+	}
+
+	// Approve via loyal-web
+	pairApproveBody, _ := json.Marshal(map[string]any{
+		"userCode": started.UserCode,
+		"scopes":   []string{"read"},
+	})
+	pairApproveReq := httptest.NewRequest(http.MethodPost, "/api/agent/pair/approve", bytes.NewReader(pairApproveBody))
+	pairApproveReq.Header.Set("Cookie", cookie)
+	pairApproveReq.Header.Set("Content-Type", "application/json")
+	pairApproveRec := httptest.NewRecorder()
+	handler.ServeHTTP(pairApproveRec, pairApproveReq)
+	if pairApproveRec.Code != http.StatusOK {
+		t.Fatalf("pair approve want 200, got %d (%s)", pairApproveRec.Code, pairApproveRec.Body.String())
+	}
+
+	// Poll succeeds and issues tokens
+	pollReq := httptest.NewRequest(http.MethodPost, "/api/v1/agent/pair/poll", bytes.NewBufferString(`{"device_code":"`+started.DeviceCode+`"}`))
+	pollReq.Header.Set("Content-Type", "application/json")
+	pollRec := httptest.NewRecorder()
+	mcpHandler.ServeHTTP(pollRec, pollReq)
+	if pollRec.Code != http.StatusOK {
+		t.Fatalf("pair poll want 200, got %d (%s)", pollRec.Code, pollRec.Body.String())
+	}
+	if !strings.Contains(pollRec.Body.String(), `"access_token"`) {
+		t.Fatalf("missing access_token in pair poll response: %s", pollRec.Body.String())
+	}
+
+	// Verify deny route on a second session
+	startReq2 := httptest.NewRequest(http.MethodPost, "/api/v1/agent/pair/start", bytes.NewBufferString(`{"agent_name":"Bot2","scopes":["read"]}`))
+	startReq2.Header.Set("Content-Type", "application/json")
+	startRec2 := httptest.NewRecorder()
+	mcpHandler.ServeHTTP(startRec2, startReq2)
+	var started2 struct {
+		UserCode string `json:"user_code"`
+	}
+	_ = json.Unmarshal(startRec2.Body.Bytes(), &started2)
+
+	denyReq := httptest.NewRequest(http.MethodPost, "/api/agent/pair/deny", bytes.NewBufferString(`{"userCode":"`+started2.UserCode+`"}`))
+	denyReq.Header.Set("Cookie", cookie)
+	denyReq.Header.Set("Content-Type", "application/json")
+	denyRec := httptest.NewRecorder()
+	handler.ServeHTTP(denyRec, denyReq)
+	if denyRec.Code != http.StatusOK {
+		t.Fatalf("pair deny want 200, got %d (%s)", denyRec.Code, denyRec.Body.String())
+	}
+
+	_ = time.Now()
+}

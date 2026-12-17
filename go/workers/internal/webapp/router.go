@@ -17,6 +17,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/agentmcp"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/earnstats"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/referral"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/webserve"
@@ -35,6 +36,7 @@ type Config struct {
 	EarnMax     *EarnMax
 	Earn        *Earn
 	AgentBeta   *AgentBeta
+	AgentMCP    *agentmcp.Service
 	PushDB      bool
 	WalletPush  *WalletPush
 	ContentDB   bool
@@ -108,6 +110,9 @@ func registerAPI(api huma.API, cfg Config) {
 		}
 		if cfg.AgentBeta != nil && cfg.AgentBeta.Store != nil {
 			newAgentBetaRoutes(cfg.Auth, *cfg.AgentBeta).register(api)
+		}
+		if cfg.AgentMCP != nil {
+			newAgentRoutes(cfg.Auth, cfg.AgentMCP).register(api)
 		}
 	}
 	if cfg.WalletPush != nil && cfg.WalletPush.Secret != "" {

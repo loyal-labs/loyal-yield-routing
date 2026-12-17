@@ -34,11 +34,17 @@ export function ConnectAiView({
   onPreviewConsent,
   onPreviewPairing,
   onKeyCreated,
+  onCreateKey,
 }: {
   onBack?: () => void;
   onPreviewConsent: (assistant: AssistantId) => void;
   onPreviewPairing: () => void;
   onKeyCreated?: (name: string) => void;
+  onCreateKey?: (input: {
+    name: string;
+    assistant: AssistantId;
+    scopes: string[];
+  }) => Promise<{ ok: true; plainKey: string } | { ok: false; error: string }>;
 }) {
   const [selected, setSelected] = useState<AssistantId>("chatgpt");
   const [copiedPrompt, setCopiedPrompt] = useState(false);
@@ -50,6 +56,8 @@ export function ConnectAiView({
   const [keyName, setKeyName] = useState("Dot");
   const [keyAllowInternal, setKeyAllowInternal] = useState(false);
   const [generatedKey, setGeneratedKey] = useState<string | null>(null);
+  const [keySubmitting, setKeySubmitting] = useState(false);
+  const [keyError, setKeyError] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState(false);
 
   useEscapeOverlay(keySheetOpen, () => setKeySheetOpen(false));
@@ -87,17 +95,38 @@ export function ConnectAiView({
   const openKeySheet = (defaultName: string) => {
     setKeyName(defaultName);
     setGeneratedKey(null);
+    setKeyError(null);
     setCopiedKey(false);
     setKeySheetOpen(true);
   };
 
-  const handleCreateKey = () => {
+  const handleCreateKey = async () => {
+    const trimmedName = keyName.trim() || "Dot";
+    const scopes = keyAllowInternal ? ["read", "internal:write"] : ["read"];
+    if (onCreateKey) {
+      setKeySubmitting(true);
+      setKeyError(null);
+      const res = await onCreateKey({
+        name: trimmedName,
+        assistant: selected,
+        scopes,
+      });
+      setKeySubmitting(false);
+      if (!res.ok) {
+        setKeyError(res.error);
+        return;
+      }
+      setGeneratedKey(res.plainKey);
+      setCopiedKey(false);
+      return;
+    }
+
     const randomPart = Array.from({ length: 24 }, (_, idx) =>
       "abcdefghjkmnpqrstuvwxyz23456789"[(idx * 7 + Date.now()) % 31]
     ).join("");
     setGeneratedKey(`loyal_ak_beta_${randomPart}`);
     setCopiedKey(false);
-    onKeyCreated?.(keyName.trim() || "Dot");
+    onKeyCreated?.(trimmedName);
   };
 
   const handleCopyKey = async () => {
@@ -451,6 +480,15 @@ export function ConnectAiView({
                 Expires automatically in 30 days (or 14 days idle). Only a
                 SHA-256 hash is stored by Loyal.
               </p>
+
+              {keyError ? (
+                <p
+                  className="rounded-2xl bg-destructive/[0.12] px-4 py-3 text-[13px] leading-4 text-destructive"
+                  role="alert"
+                >
+                  {keyError}
+                </p>
+              ) : null}
             </div>
 
             <div className="flex shrink-0 gap-2 px-4 pt-2 pb-4">
@@ -462,11 +500,12 @@ export function ConnectAiView({
                 Cancel
               </button>
               <button
-                className="t-hover flex h-12 flex-1 items-center justify-center rounded-full bg-foreground font-medium text-[16px] text-background hover:bg-foreground/90"
-                onClick={handleCreateKey}
+                className="t-hover flex h-12 flex-1 items-center justify-center rounded-full bg-foreground font-medium text-[16px] text-background hover:bg-foreground/90 disabled:opacity-40"
+                disabled={keySubmitting}
+                onClick={() => void handleCreateKey()}
                 type="button"
               >
-                Generate key
+                {keySubmitting ? "Creating…" : "Generate key"}
               </button>
             </div>
           </>
