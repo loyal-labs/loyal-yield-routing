@@ -14,7 +14,6 @@ import {
   fetchAgentBetaStatus,
   joinAgentBetaWaitlist,
   lookupAgentPairing,
-  PREVIEW_INVITE_CODE,
   redeemAgentBetaCode,
   type AssistantId,
   type BetaRedeemResult,
@@ -40,6 +39,7 @@ function OAuthAuthorizeContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { isDark, toggleTheme } = useTheme();
+
   const mode = searchParams.get("mode") === "pairing" ? "pairing" : "oauth";
   const clientId = searchParams.get("client_id") ?? "";
   const redirectUri = searchParams.get("redirect_uri") ?? "";
@@ -52,28 +52,31 @@ function OAuthAuthorizeContent() {
   const assistant = parseAssistant(
     searchParams.get("assistant") ?? searchParams.get("client_id")
   );
-  const pairingCode = searchParams.get("user_code") ?? "XY77-KP29";
-  const gatedPreview = searchParams.get("gated") === "1";
+  const pairingCode = (searchParams.get("user_code") ?? "").trim();
 
-  const [isPreview, setIsPreview] = useState(true);
-  const [admitted, setAdmitted] = useState(!gatedPreview);
+  const [loadingStatus, setLoadingStatus] = useState(true);
+  const [authenticated, setAuthenticated] = useState(false);
+  const [admitted, setAdmitted] = useState(false);
   const [waitlisted, setWaitlisted] = useState(false);
   const [resolvedAgentName, setResolvedAgentName] = useState<string | undefined>(
     queryAgentName || undefined
   );
 
-  const hasLiveOAuthParams =
-    mode === "oauth" && Boolean(clientId && redirectUri && codeChallenge);
+  const hasValidRequest =
+    mode === "pairing"
+      ? Boolean(pairingCode)
+      : Boolean(clientId && redirectUri && codeChallenge);
 
   useEffect(() => {
     let cancelled = false;
+    setLoadingStatus(true);
     void fetchAgentBetaStatus().then((status) => {
       if (cancelled) return;
       if (status) {
-        setIsPreview(false);
+        setAuthenticated(true);
         setAdmitted(status.admitted || status.gateMode === "open");
         setWaitlisted(status.waitlisted);
-        if (mode === "pairing" && searchParams.get("user_code")) {
+        if (mode === "pairing" && pairingCode) {
           void lookupAgentPairing(pairingCode).then((session) => {
             if (!cancelled && session?.agentName) {
               setResolvedAgentName(session.agentName);
@@ -81,23 +84,18 @@ function OAuthAuthorizeContent() {
           });
         }
       } else {
-        setIsPreview(true);
+        setAuthenticated(false);
+        setAdmitted(false);
+        setWaitlisted(false);
       }
+      setLoadingStatus(false);
     });
     return () => {
       cancelled = true;
     };
-  }, [mode, pairingCode, searchParams]);
+  }, [mode, pairingCode]);
 
   const handleRedeem = async (code: string): Promise<BetaRedeemResult> => {
-    if (isPreview) {
-      await new Promise((resolve) => window.setTimeout(resolve, 300));
-      if (code.toUpperCase() === PREVIEW_INVITE_CODE) {
-        setAdmitted(true);
-        return "admitted";
-      }
-      return "invalid";
-    }
     const result = await redeemAgentBetaCode(code);
     if (result === "admitted") setAdmitted(true);
     return result;
@@ -106,10 +104,6 @@ function OAuthAuthorizeContent() {
   const handleJoinWaitlist = async (
     preferredAssistant: AssistantId
   ): Promise<boolean> => {
-    if (isPreview) {
-      setWaitlisted(true);
-      return true;
-    }
     const ok = await joinAgentBetaWaitlist(preferredAssistant);
     if (ok) setWaitlisted(true);
     return ok;
@@ -129,80 +123,85 @@ function OAuthAuthorizeContent() {
             src={`${ASSET_BASE}/logotype.svg`}
           />
         </Link>
-        <div className="flex items-center gap-1">
-          {isPreview ? (
-            <button
-              className="t-hover rounded-full bg-accent px-3 py-1.5 font-medium text-[12px] text-muted-foreground hover:bg-accent-selected hover:text-foreground"
-              onClick={() => setAdmitted((prev) => !prev)}
-              type="button"
-            >
-              {admitted ? "Test beta gate" : "Skip gate"}
-            </button>
-          ) : null}
-          <button
-            aria-label={isDark ? "Switch to light theme" : "Switch to dark theme"}
-            className="t-hover flex size-10 items-center justify-center rounded-full text-tertiary hover:bg-accent"
-            onClick={(event) => {
-              const rect = event.currentTarget.getBoundingClientRect();
-              toggleTheme({
-                x: rect.left + rect.width / 2,
-                y: rect.top + rect.height / 2,
-              });
-            }}
-            type="button"
-          >
-            <ThemedIcon
-              className="size-5"
-              src={`${ASSET_BASE}/settings/${isDark ? "sun" : "moon"}.svg`}
-            />
-          </button>
-        </div>
+        <button
+          aria-label={isDark ? "Switch to light theme" : "Switch to dark theme"}
+          className="t-hover flex size-10 items-center justify-center rounded-full text-tertiary hover:bg-accent"
+          onClick={(event) => {
+            const rect = event.currentTarget.getBoundingClientRect();
+            toggleTheme({
+              x: rect.left + rect.width / 2,
+              y: rect.top + rect.height / 2,
+            });
+          }}
+          type="button"
+        >
+          <ThemedIcon
+            className="size-5"
+            src={`${ASSET_BASE}/settings/${isDark ? "sun" : "moon"}.svg`}
+          />
+        </button>
       </div>
 
       <main className="flex w-full max-w-[420px] flex-col overflow-clip rounded-3xl bg-card">
-        {!admitted ? (
+        {loadingStatus ? (
+          <div className="flex min-h-[280px] items-center justify-center px-6 py-10 text-[15px] text-muted-foreground">
+            Checking beta access…
+          </div>
+        ) : !admitted ? (
           <AgentBetaInviteGate
             initialAssistant={assistant}
-            isPreview={isPreview}
             onJoinWaitlist={handleJoinWaitlist}
             onRedeem={handleRedeem}
+            onSignIn={() => router.push("/app/agents")}
+            requiresSignIn={!authenticated}
             standalone
             waitlisted={waitlisted}
           />
+        ) : !hasValidRequest ? (
+          <div className="flex flex-col items-center gap-3 px-6 py-12 text-center">
+            <h1 className="font-bold text-[22px] uppercase leading-7 tracking-[-0.22px] text-foreground">
+              Invalid authorization link
+            </h1>
+            <p className="max-w-[300px] text-[15px] leading-5 text-muted-foreground">
+              Start connecting from your AI assistant or open AI Agents in Loyal
+              for setup instructions.
+            </p>
+            <Link
+              className="t-hover mt-2 flex h-11 items-center justify-center rounded-full bg-foreground px-6 font-medium text-[15px] text-background leading-5 hover:bg-foreground/90"
+              href="/app/agents"
+            >
+              Open AI Agents
+            </Link>
+          </div>
         ) : (
           <ConsentPairingView
             agentName={resolvedAgentName}
-            allowModeSwitch={isPreview}
             assistant={assistant}
-            initialMode={mode}
-            onApprove={
-              !isPreview && (hasLiveOAuthParams || mode === "pairing")
-                ? async ({ scopes, guardrails }) => {
-                    if (mode === "pairing") {
-                      return approveAgentPairing({
-                        userCode: pairingCode,
-                        scopes,
-                        guardrails,
-                      });
-                    }
-                    const res = await approveOAuthConsent({
-                      clientId,
-                      redirectUri,
-                      codeChallenge,
-                      codeChallengeMethod,
-                      state: oauthState,
-                      resource: oauthResource,
-                      scopes,
-                      guardrails,
-                    });
-                    if (!res.ok) return res;
-                    return { ok: true, redirectUrl: res.redirectUrl };
-                  }
-                : undefined
-            }
-            onComplete={() => router.push("/app/agents?view=hub")}
+            mode={mode}
+            onApprove={async ({ scopes, guardrails }) => {
+              if (mode === "pairing") {
+                return approveAgentPairing({
+                  userCode: pairingCode,
+                  scopes,
+                  guardrails,
+                });
+              }
+              const res = await approveOAuthConsent({
+                clientId,
+                redirectUri,
+                codeChallenge,
+                codeChallengeMethod,
+                state: oauthState,
+                resource: oauthResource,
+                scopes,
+                guardrails,
+              });
+              if (!res.ok) return res;
+              return { ok: true, redirectUrl: res.redirectUrl };
+            }}
+            onComplete={() => router.push("/app/agents")}
             onDeny={
-              !isPreview && mode === "pairing"
+              mode === "pairing"
                 ? async () => {
                     await denyAgentPairing(pairingCode);
                   }

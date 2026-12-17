@@ -2,15 +2,7 @@
 
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { Transaction, VersionedTransaction } from "@solana/web3.js";
-import {
-  ArrowLeftRight,
-  ChevronRight,
-  Eye,
-  Lock,
-  ShieldCheck,
-  X,
-} from "lucide-react";
-import { useSearchParams } from "next/navigation";
+import { ArrowLeftRight, Eye, ShieldCheck, X } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { useEscapeOverlay } from "@/components/wallet-workspace/facelift/escape-owner";
@@ -21,7 +13,6 @@ import {
 } from "@/components/wallet-workspace/facelift/pane-transitions";
 import { SheetReveal } from "@/components/wallet-workspace/facelift/sheet-reveal";
 import type { WorkspacePage } from "@/components/wallet-workspace/facelift/shell";
-import { SlidingTabs } from "@/components/wallet-workspace/facelift/sliding-tabs";
 import { useSignInModal } from "@/contexts/sign-in-modal-context";
 import { useAuthCapability } from "@/lib/auth/capability";
 
@@ -47,13 +38,6 @@ import {
   type LiveApprovalIntent,
 } from "../data/agent-api";
 import {
-  APPROVAL_SCENARIOS,
-  INITIAL_AGENT_ACTIVITY,
-  INITIAL_CONNECTED_GRANTS,
-  INITIAL_TRUSTED_DESTINATIONS,
-  PREVIEW_INVITE_CODE,
-} from "../data/assistants";
-import {
   fetchAgentBetaStatus,
   joinAgentBetaWaitlist,
   redeemAgentBetaCode,
@@ -61,7 +45,6 @@ import {
 import type {
   AgentActivityEvent,
   AgentBetaStatus,
-  ApprovalScenario,
   AssistantId,
   BetaRedeemResult,
   ConnectedAgentGrant,
@@ -71,12 +54,9 @@ import { AgentApprovalSheet } from "./approval-screen-view";
 import { AgentBetaInviteGate } from "./beta-invite-gate";
 import { ConnectAiView } from "./connect-ai-view";
 import { AgentDetailSheet, ConnectedAgentsHub } from "./connected-agents-hub";
-import { AgentConsentSheet } from "./consent-pairing-view";
 import { SpendingLimitsView } from "./spending-limits-view";
 
 const ASSET_BASE = "/wallet-workspace/facelift";
-const RIGHT_TABS = ["How it works", "Preview flows"] as const;
-type RightTab = (typeof RIGHT_TABS)[number];
 type MiddleSubView = "hub" | "connect" | "limits";
 
 const SAFETY_STEPS = [
@@ -97,157 +77,49 @@ const SAFETY_STEPS = [
   },
 ] as const;
 
-function AgentExplainerCard({
-  isPreview,
-  isUnlocked,
-  onToggleGate,
-  onOpenConnect,
-  onOpenLimits,
-  onOpenConsent,
-  onOpenApproval,
-}: {
-  isPreview: boolean;
-  isUnlocked: boolean;
-  onToggleGate: () => void;
-  onOpenConnect: () => void;
-  onOpenLimits: () => void;
-  onOpenConsent: (mode: "oauth" | "pairing", assistant: AssistantId) => void;
-  onOpenApproval: (scenarioId: string) => void;
-}) {
-  const [tab, setTab] = useState<RightTab>("How it works");
-
+function AgentExplainerCard() {
   return (
     <div className="flex max-h-full w-full flex-col overflow-hidden rounded-3xl bg-card">
-      {isPreview ? (
-        <header className="flex w-full shrink-0 items-center p-2">
-          <SlidingTabs activeTab={tab} onSelect={setTab} tabs={RIGHT_TABS} />
-        </header>
-      ) : null}
-
       <div className="min-h-0 flex-1 overflow-y-auto pb-4">
-        {tab === "How it works" || !isPreview ? (
-          <div className="flex flex-col items-center">
-            <div
-              className={`flex w-full flex-col items-center gap-3 px-6 pb-3 text-center ${
-                isPreview ? "pt-5" : "pt-8"
-              }`}
-            >
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                alt=""
-                aria-hidden="true"
-                className="size-16 rounded-2xl"
-                src={`${ASSET_BASE}/sidebar/agents.svg`}
-              />
-              <h2 className="font-bold text-[28px] text-foreground uppercase leading-8 tracking-[-0.28px]">
-                Your AI, your rules
-              </h2>
-              <p className="text-balance text-[15px] text-muted-foreground leading-5">
-                Plug ChatGPT, Claude, Grok, or Dot into Loyal without ever
-                handing over custody.
-              </p>
-            </div>
-
-            <ol className="flex w-full flex-col p-2">
-              {SAFETY_STEPS.map(({ Icon, title, body }) => (
-                <li
-                  className="flex w-full items-start rounded-2xl px-4"
-                  key={title}
-                >
-                  <span className="flex shrink-0 items-start py-[11px] pr-3">
-                    <Icon className="text-positive" size={20} />
-                  </span>
-                  <div className="flex min-w-0 flex-1 flex-col gap-0.5 py-[11px]">
-                    <p className="font-medium text-[16px] text-foreground leading-5">
-                      {title}
-                    </p>
-                    <p className="text-balance text-[13px] text-muted-foreground leading-4">
-                      {body}
-                    </p>
-                  </div>
-                </li>
-              ))}
-            </ol>
-          </div>
-        ) : (
-          <div className="flex flex-col px-2 pt-1">
-            <p className="px-4 pb-2 text-[13px] text-muted-foreground leading-4">
-              Jump directly to any screen or sheet for design review.
+        <div className="flex flex-col items-center">
+          <div className="flex w-full flex-col items-center gap-3 px-6 pt-8 pb-3 text-center">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              alt=""
+              aria-hidden="true"
+              className="size-16 rounded-2xl"
+              src={`${ASSET_BASE}/sidebar/agents.svg`}
+            />
+            <h2 className="font-bold text-[28px] text-foreground uppercase leading-8 tracking-[-0.28px]">
+              Your AI, your rules
+            </h2>
+            <p className="text-balance text-[15px] text-muted-foreground leading-5">
+              Plug ChatGPT, Claude, Grok, or Dot into Loyal without ever handing
+              over custody.
             </p>
-            {[
-              {
-                title: isUnlocked
-                  ? "Show Private Beta Gate"
-                  : "Unlock workspace (LOYAL1)",
-                subtitle: "6-character invite code & waitlist",
-                onClick: onToggleGate,
-                icon: Lock,
-              },
-              {
-                title: "Connect AI prompt flow",
-                subtitle: "ChatGPT, Claude, Grok, Dot, Other AI",
-                onClick: onOpenConnect,
-                icon: ArrowLeftRight,
-              },
-              {
-                title: "Spending limits & trusted addresses",
-                subtitle: "Open daily cap, allowlist & guardrails",
-                onClick: onOpenLimits,
-                icon: ShieldCheck,
-              },
-              {
-                title: "OAuth 2.1 consent sheet",
-                subtitle: "Read-only or move inside Loyal step-up",
-                onClick: () => onOpenConsent("oauth", "chatgpt"),
-                icon: ShieldCheck,
-              },
-              {
-                title: "Device pairing sheet",
-                subtitle: "OpenClaw / autonomous agent code check",
-                onClick: () => onOpenConsent("pairing", "other"),
-                icon: ShieldCheck,
-              },
-              {
-                title: "Approval: Tron bridge ($300)",
-                subtitle: "New address warning + RPC balance diff",
-                onClick: () => onOpenApproval("approve-tron-bridge"),
-                icon: ArrowLeftRight,
-              },
-              {
-                title: "Approval: Buy NVDAx (Jupiter)",
-                subtitle: "Verified stock token + drift simulation",
-                onClick: () => onOpenApproval("approve-jupiter-nvda"),
-                icon: ArrowLeftRight,
-              },
-              {
-                title: "Approval: Custom Web3 tx",
-                subtitle: "Unverified Solana program warning",
-                onClick: () => onOpenApproval("approve-custom-web3"),
-                icon: ShieldCheck,
-              },
-            ].map((row) => (
-              <button
-                className="t-hover flex min-h-[56px] w-full items-center rounded-2xl px-4 text-left hover:bg-accent"
-                key={row.title}
-                onClick={row.onClick}
-                type="button"
-              >
-                <span className="min-w-0 flex-1 py-2">
-                  <span className="block font-medium text-[15px] text-foreground leading-5 tracking-[-0.15px]">
-                    {row.title}
-                  </span>
-                  <span className="mt-0.5 block text-[12.5px] text-muted-foreground leading-4">
-                    {row.subtitle}
-                  </span>
-                </span>
-                <ChevronRight
-                  className="ml-2 shrink-0 text-tertiary"
-                  size={18}
-                />
-              </button>
-            ))}
           </div>
-        )}
+
+          <ol className="flex w-full flex-col p-2">
+            {SAFETY_STEPS.map(({ Icon, title, body }) => (
+              <li
+                className="flex w-full items-start rounded-2xl px-4"
+                key={title}
+              >
+                <span className="flex shrink-0 items-start py-[11px] pr-3">
+                  <Icon className="text-positive" size={20} />
+                </span>
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5 py-[11px]">
+                  <p className="font-medium text-[16px] text-foreground leading-5">
+                    {title}
+                  </p>
+                  <p className="text-balance text-[13px] text-muted-foreground leading-4">
+                    {body}
+                  </p>
+                </div>
+              </li>
+            ))}
+          </ol>
+        </div>
       </div>
     </div>
   );
@@ -270,71 +142,31 @@ export function AgentAccessWorkspace({
   showReferrals?: boolean;
   showSettingsBadge?: boolean;
 }) {
-  const searchParams = useSearchParams();
   const { connection } = useConnection();
   const { publicKey, sendTransaction } = useWallet();
   const { isHydrated, isSignedIn } = useAuthCapability();
   const { open: openSignIn } = useSignInModal();
-  const requestedView = searchParams.get("view");
-  const requestedScenario = searchParams.get("scenario");
-  const forcePreview = searchParams.get("preview") === "1";
-  const isProdHost =
-    typeof window !== "undefined" &&
-    window.location.hostname === "app.askloyal.com";
-  const isPreview = forcePreview && !isProdHost;
 
-  const initialUnlocked =
-    isPreview && requestedView !== null && requestedView !== "gate";
-
-  const [loadingStatus, setLoadingStatus] = useState(!isPreview);
+  const [loadingStatus, setLoadingStatus] = useState(true);
   const [betaStatus, setBetaStatus] = useState<AgentBetaStatus>({
-    admitted: initialUnlocked,
+    admitted: false,
     gateMode: "invite_only",
     waitlisted: false,
     preferredAssistant: null,
   });
 
-  const [subView, setSubView] = useState<MiddleSubView>(
-    isPreview && requestedView === "connect"
-      ? "connect"
-      : isPreview && requestedView === "limits"
-      ? "limits"
-      : "hub"
-  );
-
-  // Native 400px Loyal SheetReveal overlays
-  const [approvalScenarioId, setApprovalScenarioId] = useState<string | null>(
-    isPreview && requestedView === "approve"
-      ? requestedScenario ?? APPROVAL_SCENARIOS[0].id
-      : null
-  );
+  const [subView, setSubView] = useState<MiddleSubView>("hub");
   const [liveIntents, setLiveIntents] = useState<LiveApprovalIntent[]>([]);
   const [livePolicies, setLivePolicies] = useState<AgentSquadsPolicy[]>([]);
   const [activeLiveIntent, setActiveLiveIntent] =
     useState<LiveApprovalIntent | null>(null);
-  const [consentSheet, setConsentSheet] = useState<{
-    open: boolean;
-    mode: "oauth" | "pairing";
-    assistant: AssistantId;
-  }>({
-    open: isPreview && requestedView === "consent",
-    mode: searchParams.get("mode") === "pairing" ? "pairing" : "oauth",
-    assistant: "chatgpt",
-  });
   const [selectedGrantId, setSelectedGrantId] = useState<string | null>(null);
   const [infoSheetOpen, setInfoSheetOpen] = useState(false);
 
-  // Workspace data
-  const [grants, setGrants] = useState<ConnectedAgentGrant[]>(
-    isPreview ? INITIAL_CONNECTED_GRANTS : []
-  );
-  const [activity, setActivity] = useState<AgentActivityEvent[]>(
-    isPreview ? INITIAL_AGENT_ACTIVITY : []
-  );
+  const [grants, setGrants] = useState<ConnectedAgentGrant[]>([]);
+  const [activity, setActivity] = useState<AgentActivityEvent[]>([]);
   const [allPaused, setAllPaused] = useState(false);
-  const [destinations, setDestinations] = useState<TrustedDestination[]>(
-    isPreview ? INITIAL_TRUSTED_DESTINATIONS : []
-  );
+  const [destinations, setDestinations] = useState<TrustedDestination[]>([]);
   const [openCapEnabled, setOpenCapEnabled] = useState(false);
   const [openPerTxUsd, setOpenPerTxUsd] = useState(50);
   const [openDailyUsd, setOpenDailyUsd] = useState(100);
@@ -357,9 +189,13 @@ export function AgentAccessWorkspace({
     );
   };
 
-  const signAndSendBase64Tx = async (unsignedTxBase64: string): Promise<string> => {
+  const signAndSendBase64Tx = async (
+    unsignedTxBase64: string
+  ): Promise<string> => {
     if (!publicKey || !sendTransaction) {
-      throw new Error("Connect your Loyal root wallet to sign this Smart Account policy.");
+      throw new Error(
+        "Connect your Loyal root wallet to sign this Smart Account policy."
+      );
     }
     const bin = window.atob(unsignedTxBase64);
     const bytes = new Uint8Array(bin.length);
@@ -376,10 +212,6 @@ export function AgentAccessWorkspace({
   useEscapeOverlay(infoSheetOpen, () => setInfoSheetOpen(false));
 
   useEffect(() => {
-    if (isPreview) {
-      setLoadingStatus(false);
-      return;
-    }
     if (!isHydrated) {
       setLoadingStatus(true);
       return;
@@ -395,6 +227,8 @@ export function AgentAccessWorkspace({
       setActivity([]);
       setLiveIntents([]);
       setLivePolicies([]);
+      setDestinations([]);
+      setActiveLiveIntent(null);
       setLoadingStatus(false);
       return;
     }
@@ -438,7 +272,7 @@ export function AgentAccessWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [isPreview, isHydrated, isSignedIn]);
+  }, [isHydrated, isSignedIn]);
 
   const refreshLiveGrants = async () => {
     const [snapshot, intents, pols, summary] = await Promise.all([
@@ -468,7 +302,6 @@ export function AgentAccessWorkspace({
     reversalCooldownSec: number;
     dailyInternalCapUsd: number;
   }) => {
-    if (isPreview) return;
     await Promise.all(
       grants.map((g) => updateAgentGrantGuardrails(g.id, next))
     );
@@ -488,28 +321,14 @@ export function AgentAccessWorkspace({
   };
 
   const handleOpenApproval = (id: string) => {
-    setApprovalScenarioId(id);
-    if (!isPreview) {
-      const existing = liveIntents.find((item) => item.id === id) ?? null;
-      setActiveLiveIntent(existing);
-      void inspectAgentIntent(id).then((fresh) => {
-        if (fresh) setActiveLiveIntent(fresh);
-      });
-    } else {
-      setActiveLiveIntent(null);
-    }
+    const existing = liveIntents.find((item) => item.id === id) ?? null;
+    setActiveLiveIntent(existing);
+    void inspectAgentIntent(id).then((fresh) => {
+      if (fresh) setActiveLiveIntent(fresh);
+    });
   };
 
   const handleRedeem = async (code: string): Promise<BetaRedeemResult> => {
-    if (isPreview) {
-      await new Promise((resolve) => window.setTimeout(resolve, 300));
-      if (code.toUpperCase() === PREVIEW_INVITE_CODE) {
-        setBetaStatus((prev) => ({ ...prev, admitted: true }));
-        setSubView("connect");
-        return "admitted";
-      }
-      return "invalid";
-    }
     const result = await redeemAgentBetaCode(code);
     if (result === "admitted") {
       setBetaStatus((prev) => ({ ...prev, admitted: true }));
@@ -522,15 +341,6 @@ export function AgentAccessWorkspace({
   const handleJoinWaitlist = async (
     assistant: AssistantId
   ): Promise<boolean> => {
-    if (isPreview) {
-      await new Promise((resolve) => window.setTimeout(resolve, 250));
-      setBetaStatus((prev) => ({
-        ...prev,
-        waitlisted: true,
-        preferredAssistant: assistant,
-      }));
-      return true;
-    }
     const ok = await joinAgentBetaWaitlist(assistant);
     if (ok) {
       setBetaStatus((prev) => ({
@@ -542,41 +352,13 @@ export function AgentAccessWorkspace({
     return ok;
   };
 
-  const handleKeyCreated = (name: string) => {
-    const newGrant: ConnectedAgentGrant = {
-      id: `grant-${Date.now()}`,
-      assistant: "dot",
-      name,
-      authKind: "api_key",
-      status: "active",
-      scopes: ["read", "approve"],
-      dailySpentUsd: 0,
-      dailyCapUsd: openCapEnabled ? openDailyUsd : null,
-      expiresInDays: 30,
-      lastActiveLabel: "Just now",
-    };
-    setGrants((prev) => [newGrant, ...prev]);
-    setActivity((prev) => [
-      {
-        id: `act-${Date.now()}`,
-        agentName: name,
-        assistant: "dot",
-        kind: "internal",
-        title: "Scoped Agent API key created",
-        detail: "30d max · 14d idle · SHA-256 stored",
-        amountLabel: "Active",
-        status: "completed",
-        timeLabel: "Just now",
-      },
-      ...prev,
-    ]);
-  };
-
   const handleCreateLiveKey = async (input: {
     name: string;
     assistant: AssistantId;
     scopes: string[];
-  }): Promise<{ ok: true; plainKey: string } | { ok: false; error: string }> => {
+  }): Promise<
+    { ok: true; plainKey: string } | { ok: false; error: string }
+  > => {
     const res = await createAgentApiKey(input);
     if (!res.ok) return res;
     void refreshLiveGrants();
@@ -596,42 +378,29 @@ export function AgentAccessWorkspace({
           : item
       )
     );
-    if (!isPreview) {
-      void setAgentGrantPaused(id, shouldPause).then(() => {
-        void refreshLiveGrants();
-      });
-    }
+    void setAgentGrantPaused(id, shouldPause).then(() => {
+      void refreshLiveGrants();
+    });
   };
 
   const handleDisconnectGrant = (id: string) => {
     setGrants((prev) => prev.filter((item) => item.id !== id));
-    if (!isPreview) {
-      void revokeAgentGrant(id).then(() => {
-        void refreshLiveGrants();
-      });
-    }
+    void revokeAgentGrant(id).then(() => {
+      void refreshLiveGrants();
+    });
   };
 
   const handleTogglePauseAll = () => {
     const nextPaused = !allPaused;
     setAllPaused(nextPaused);
-    if (!isPreview) {
-      void setAllAgentGrantsPaused(nextPaused).then(() => {
-        void refreshLiveGrants();
-      });
-    }
+    void setAllAgentGrantsPaused(nextPaused).then(() => {
+      void refreshLiveGrants();
+    });
   };
 
   const handleAddDestination = async (
     dest: Omit<TrustedDestination, "id">
   ): Promise<string | null> => {
-    if (isPreview) {
-      setDestinations((prev) => [
-        { ...dest, id: `dest-${Date.now()}` },
-        ...prev,
-      ]);
-      return null;
-    }
     const created = await createAgentTrustedDestination({
       label: dest.label,
       address: dest.address,
@@ -642,13 +411,17 @@ export function AgentAccessWorkspace({
     if (!created.ok) return created.error;
     if (created.policyTx.unsignedTxBase64) {
       try {
-        const sig = await signAndSendBase64Tx(created.policyTx.unsignedTxBase64);
+        const sig = await signAndSendBase64Tx(
+          created.policyTx.unsignedTxBase64
+        );
         const pdas = created.policyTx.policies.map((p) => p.policyPda);
         if (pdas.length > 0) {
           await confirmAgentPoliciesActivated(pdas, sig);
         }
       } catch (err) {
-        return err instanceof Error ? err.message : "Wallet signature cancelled";
+        return err instanceof Error
+          ? err.message
+          : "Wallet signature cancelled";
       }
     }
     void refreshLiveGrants();
@@ -657,7 +430,6 @@ export function AgentAccessWorkspace({
 
   const handleRemoveDestination = async (id: string) => {
     setDestinations((prev) => prev.filter((item) => item.id !== id));
-    if (isPreview) return;
     const res = await deleteAgentTrustedDestination(id);
     if (res.ok && res.policyTx.unsignedTxBase64 && publicKey) {
       try {
@@ -678,18 +450,6 @@ export function AgentAccessWorkspace({
     perTxUsd: number;
     dailyUsd: number;
   }): Promise<string | null> => {
-    if (isPreview) {
-      setOpenCapEnabled(next.enabled);
-      setOpenPerTxUsd(next.perTxUsd);
-      setOpenDailyUsd(next.dailyUsd);
-      setGrants((prev) =>
-        prev.map((grant) => ({
-          ...grant,
-          dailyCapUsd: next.enabled ? next.dailyUsd : null,
-        }))
-      );
-      return null;
-    }
     const prep = await prepareOpenCapPolicySetup({
       enabled: next.enabled,
       perTxCapUsd: next.perTxUsd,
@@ -704,7 +464,9 @@ export function AgentAccessWorkspace({
           await confirmAgentPoliciesActivated(pdas, sig);
         }
       } catch (err) {
-        return err instanceof Error ? err.message : "Wallet signature cancelled";
+        return err instanceof Error
+          ? err.message
+          : "Wallet signature cancelled";
       }
     }
     setOpenCapEnabled(next.enabled);
@@ -714,57 +476,10 @@ export function AgentAccessWorkspace({
     return null;
   };
 
-  const handleApprovalDone = (scenario: ApprovalScenario) => {
-    const primary = scenario.balanceDeltas[0];
-    setActivity((prev) => [
-      {
-        id: `act-${Date.now()}`,
-        agentName: scenario.agentName,
-        assistant: scenario.assistant,
-        kind: scenario.kind === "bridge" ? "bridge" : "swap",
-        title: scenario.actionTitle,
-        detail: `${scenario.programName} · Signed by you`,
-        amountLabel: primary ? `${primary.amount} ${primary.symbol}` : "Signed",
-        status: scenario.kind === "bridge" ? "bridging" : "completed",
-        timeLabel: "Just now",
-      },
-      ...prev,
-    ]);
-  };
-
-  const isUnlocked = betaStatus.admitted || betaStatus.gateMode === "open";
+  const isUnlocked =
+    isSignedIn && (betaStatus.admitted || betaStatus.gateMode === "open");
   const selectedGrant =
     grants.find((item) => item.id === selectedGrantId) ?? null;
-
-  const explainerProps = {
-    isPreview,
-    isUnlocked,
-    onToggleGate: () => {
-      setBetaStatus((prev) => ({ ...prev, admitted: !prev.admitted }));
-      setSubView("hub");
-      setInfoSheetOpen(false);
-    },
-    onOpenConnect: () => {
-      setBetaStatus((prev) => ({ ...prev, admitted: true }));
-      setSubView("connect");
-      setInfoSheetOpen(false);
-    },
-    onOpenLimits: () => {
-      setBetaStatus((prev) => ({ ...prev, admitted: true }));
-      setSubView("limits");
-      setInfoSheetOpen(false);
-    },
-    onOpenConsent: (mode: "oauth" | "pairing", assistant: AssistantId) => {
-      setBetaStatus((prev) => ({ ...prev, admitted: true }));
-      setConsentSheet({ open: true, mode, assistant });
-      setInfoSheetOpen(false);
-    },
-    onOpenApproval: (scenarioId: string) => {
-      setBetaStatus((prev) => ({ ...prev, admitted: true }));
-      setApprovalScenarioId(scenarioId);
-      setInfoSheetOpen(false);
-    },
-  };
 
   return (
     <>
@@ -779,13 +494,12 @@ export function AgentAccessWorkspace({
           <PaneReveal>
             <AgentBetaInviteGate
               initialAssistant={betaStatus.preferredAssistant ?? "chatgpt"}
-              isPreview={isPreview}
               onBack={onBack}
               onJoinWaitlist={handleJoinWaitlist}
               onOpenInfo={() => setInfoSheetOpen(true)}
               onRedeem={handleRedeem}
               onSignIn={openSignIn}
-              requiresSignIn={!isPreview && isHydrated && !isSignedIn}
+              requiresSignIn={isHydrated && !isSignedIn}
               waitlisted={betaStatus.waitlisted}
             />
           </PaneReveal>
@@ -795,24 +509,7 @@ export function AgentAccessWorkspace({
               subView === "connect" ? (
                 <ConnectAiView
                   onBack={() => setSubView("hub")}
-                  onCreateKey={isPreview ? undefined : handleCreateLiveKey}
-                  onKeyCreated={handleKeyCreated}
-                  onPreviewConsent={
-                    isPreview
-                      ? (assistant) =>
-                          setConsentSheet({ open: true, mode: "oauth", assistant })
-                      : undefined
-                  }
-                  onPreviewPairing={
-                    isPreview
-                      ? () =>
-                          setConsentSheet({
-                            open: true,
-                            mode: "pairing",
-                            assistant: "other",
-                          })
-                      : undefined
-                  }
+                  onCreateKey={handleCreateLiveKey}
                 />
               ) : subView === "limits" ? (
                 <SpendingLimitsView
@@ -842,11 +539,7 @@ export function AgentAccessWorkspace({
                 onSelectApproval={handleOpenApproval}
                 onSelectGrant={(grant) => setSelectedGrantId(grant.id)}
                 onTogglePauseAll={handleTogglePauseAll}
-                pendingApprovals={
-                  isPreview
-                    ? APPROVAL_SCENARIOS
-                    : liveIntents.map((item) => item.scenario)
-                }
+                pendingApprovals={liveIntents.map((item) => item.scenario)}
               />
             </PaneReveal>
           </MiddlePaneSlide>
@@ -854,7 +547,7 @@ export function AgentAccessWorkspace({
 
         {/* Native 400px Loyal Right Rail — exact InvitePage / EarnChartPane geometry */}
         <aside className="hidden h-full w-[400px] shrink-0 flex-col gap-2 min-[1204px]:flex">
-          <AgentExplainerCard {...explainerProps} />
+          <AgentExplainerCard />
         </aside>
       </div>
 
@@ -873,45 +566,29 @@ export function AgentAccessWorkspace({
 
       {/* Native 400px Right-Hand Overlays (bottom sheets on mobile) */}
       <AgentApprovalSheet
-        liveIntent={isPreview ? undefined : activeLiveIntent}
-        onApproved={(scenario) => {
-          handleApprovalDone(scenario);
-          if (!isPreview) void refreshLiveGrants();
+        liveIntent={activeLiveIntent}
+        onApproved={() => {
+          void refreshLiveGrants();
         }}
         onClose={() => {
-          setApprovalScenarioId(null);
           setActiveLiveIntent(null);
         }}
         onRejected={() => {
-          if (!isPreview) void refreshLiveGrants();
-        }}
-        scenarioId={approvalScenarioId}
-      />
-
-      <AgentConsentSheet
-        assistant={consentSheet.assistant}
-        isOpen={consentSheet.open}
-        mode={consentSheet.mode}
-        onClose={() => setConsentSheet((prev) => ({ ...prev, open: false }))}
-        onComplete={() => {
-          setConsentSheet((prev) => ({ ...prev, open: false }));
-          setSubView("hub");
+          void refreshLiveGrants();
         }}
       />
 
       <AgentDetailSheet
         allPaused={allPaused}
         grant={selectedGrant}
-        hasOnChainPolicies={
-          !isPreview && livePolicies.some((p) => p.status === "active")
-        }
+        hasOnChainPolicies={livePolicies.some((p) => p.status === "active")}
         onClose={() => setSelectedGrantId(null)}
         onDisconnect={handleDisconnectGrant}
         onRevokeOnChain={handleRevokeOnChainPolicies}
         onTogglePause={handleTogglePauseGrant}
       />
 
-      {/* Narrow-viewport Info / Flow Launcher Drawer (matching InvitePage) */}
+      {/* Narrow-viewport Info Drawer (matching InvitePage) */}
       <SheetReveal
         isOpen={infoSheetOpen}
         label="About AI Agents"
@@ -929,7 +606,7 @@ export function AgentAccessWorkspace({
             <X className="text-muted-foreground" size={24} />
           </button>
           <div className="min-h-0 flex-1 overflow-y-auto pt-2">
-            <AgentExplainerCard {...explainerProps} />
+            <AgentExplainerCard />
           </div>
         </div>
       </SheetReveal>

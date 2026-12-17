@@ -29,7 +29,6 @@ export {
   type PairingLookupResult,
   type PreparedPolicyTx,
 } from "./data/agent-api";
-export { PREVIEW_INVITE_CODE } from "./data/assistants";
 export {
   fetchAgentBetaStatus,
   joinAgentBetaWaitlist,
@@ -46,10 +45,7 @@ export {
   AgentDetailSheet,
   ConnectedAgentsHub,
 } from "./ui/connected-agents-hub";
-export {
-  AgentConsentSheet,
-  ConsentPairingView,
-} from "./ui/consent-pairing-view";
+export { ConsentPairingView } from "./ui/consent-pairing-view";
 export { SpendingLimitsView } from "./ui/spending-limits-view";
 export type {
   AgentActivityEvent,
