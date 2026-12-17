@@ -37,8 +37,8 @@ export function ConnectAiView({
   onCreateKey,
 }: {
   onBack?: () => void;
-  onPreviewConsent: (assistant: AssistantId) => void;
-  onPreviewPairing: () => void;
+  onPreviewConsent?: (assistant: AssistantId) => void;
+  onPreviewPairing?: () => void;
   onKeyCreated?: (name: string) => void;
   onCreateKey?: (input: {
     name: string;
@@ -288,13 +288,15 @@ export function ConnectAiView({
 
           {/* Action rows matching SettingsRow rhythm */}
           <div className="flex flex-col px-2 pt-1">
-            {selected !== "dot" ? (
+            {selected !== "dot" &&
+            ((selected === "other" && onPreviewPairing) ||
+              (selected !== "other" && onPreviewConsent)) ? (
               <button
                 className="t-hover flex min-h-[60px] w-full items-center rounded-2xl px-4 text-left hover:bg-accent"
                 onClick={() =>
                   selected === "other"
-                    ? onPreviewPairing()
-                    : onPreviewConsent(selected)
+                    ? onPreviewPairing?.()
+                    : onPreviewConsent?.(selected)
                 }
                 type="button"
               >
