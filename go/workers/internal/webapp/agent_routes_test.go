@@ -18,24 +18,34 @@ import (
 	"github.com/solana-foundation/solana-go/v2"
 
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/agentmcp"
+	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/jwt"
 )
+
+type testAgentTokenSealer struct{ s *jwt.HS256 }
+
+func (t testAgentTokenSealer) Seal(payload []byte) string { return t.s.SealHS256(payload) }
+func (t testAgentTokenSealer) Verify(raw, aud string, now time.Time) ([]byte, error) {
+	return t.s.Keys().Verify(raw, jwt.Audience(aud), now)
+}
 
 func newTestAgentStack(t *testing.T, admitted bool) (http.Handler, *agentmcp.Service, string, func(bool)) {
 	t.Helper()
 	betaAllowed := admitted
 	wallet := solana.NewWallet().PublicKey()
 	settings := solana.NewWallet().PublicKey()
+	key := sha256.Sum256([]byte("test-signing-key-for-agent-routes-32bytes"))
 
 	svc, err := agentmcp.NewService(agentmcp.Config{
-		IssuerURL:       "https://mcp.askloyal.com",
-		ResourceURL:     "https://mcp.askloyal.com/mcp",
-		AppOrigin:       "https://app.askloyal.com",
-		TokenSigningKey: []byte("test-signing-key-for-agent-routes-32bytes"),
-		GateMode:        agentmcp.GateModeInviteOnly,
+		IssuerURL:   "https://mcp.askloyal.com",
+		ResourceURL: "https://mcp.askloyal.com/mcp",
+		AppOrigin:   "https://app.askloyal.com",
+		TokenSealer: testAgentTokenSealer{s: jwt.NewHS256(key[:])},
+		GateMode:    agentmcp.GateModeInviteOnly,
 		BetaChecker: agentmcp.BetaCheckerFunc(func(_ context.Context, w string) (bool, error) {
 			return betaAllowed && w == wallet.String(), nil
 		}),
-		Store: agentmcp.NewMemoryStore(),
+		Store:    agentmcp.NewMemoryStore(),
+		CoSigner: agentmcp.NewReadOnlyCoSigner(solana.NewWallet().PublicKey(), "alias/agent-cosigner-active"),
 	})
 	if err != nil {
 		t.Fatalf("new agentmcp service: %v", err)
@@ -401,5 +411,64 @@ func TestAgentRoutesApprovalIntentsAndMultiChannelAlerts(t *testing.T) {
 	}
 	if capturedEmail == nil || capturedEmail["subject"] != "ChatGPT requested approval" {
 		t.Fatalf("unexpected captured email payload: %+v", capturedEmail)
+	}
+}
+
+func TestAgentRoutesPolicySetupConfirmGuardrailsAndRevoke(t *testing.T) {
+	handler, _, cookie, _ := newTestAgentStack(t, true)
+
+	// Prepare single-signature Policy A + Policy B setup
+	prepReq := httptest.NewRequest(http.MethodPost, "/api/agent/policies/internal/prepare", nil)
+	prepReq.Header.Set("Cookie", cookie)
+	prepRec := httptest.NewRecorder()
+	handler.ServeHTTP(prepRec, prepReq)
+	if prepRec.Code != http.StatusOK {
+		t.Fatalf("prepare internal policy want 200, got %d (%s)", prepRec.Code, prepRec.Body.String())
+	}
+	var prep agentmcp.PreparePolicyTxResponse
+	_ = json.Unmarshal(prepRec.Body.Bytes(), &prep)
+	if prep.UnsignedTxBase64 == "" || len(prep.Policies) != 2 {
+		t.Fatalf("unexpected prepare policy response: %+v", prep)
+	}
+
+	// Confirm activation
+	pdas := []string{prep.Policies[0].PolicyPDA, prep.Policies[1].PolicyPDA}
+	confirmBody, _ := json.Marshal(map[string]any{"policyPdas": pdas, "txSignature": "5xPolicyCreateSig"})
+	confReq := httptest.NewRequest(http.MethodPost, "/api/agent/policies/confirm", bytes.NewReader(confirmBody))
+	confReq.Header.Set("Cookie", cookie)
+	confReq.Header.Set("Content-Type", "application/json")
+	confRec := httptest.NewRecorder()
+	handler.ServeHTTP(confRec, confReq)
+	if confRec.Code != http.StatusOK || !strings.Contains(confRec.Body.String(), `"status":"active"`) {
+		t.Fatalf("confirm policy want 200 active, got %d (%s)", confRec.Code, confRec.Body.String())
+	}
+
+	// List policies returns both active
+	listReq := httptest.NewRequest(http.MethodGet, "/api/agent/policies", nil)
+	listReq.Header.Set("Cookie", cookie)
+	listRec := httptest.NewRecorder()
+	handler.ServeHTTP(listRec, listReq)
+	if listRec.Code != http.StatusOK || !strings.Contains(listRec.Body.String(), pdas[0]) {
+		t.Fatalf("list policies want 200, got %d (%s)", listRec.Code, listRec.Body.String())
+	}
+
+	// Prepare + confirm trustless revoke
+	revPrepReq := httptest.NewRequest(http.MethodPost, "/api/agent/policies/revoke/prepare", bytes.NewBufferString(`{}`))
+	revPrepReq.Header.Set("Cookie", cookie)
+	revPrepReq.Header.Set("Content-Type", "application/json")
+	revPrepRec := httptest.NewRecorder()
+	handler.ServeHTTP(revPrepRec, revPrepReq)
+	if revPrepRec.Code != http.StatusOK || !strings.Contains(revPrepRec.Body.String(), `"unsignedTxBase64"`) {
+		t.Fatalf("prepare revoke want 200, got %d (%s)", revPrepRec.Code, revPrepRec.Body.String())
+	}
+
+	revConfBody, _ := json.Marshal(map[string]any{"policyPdas": pdas, "txSignature": "5xPolicyRevokeSig"})
+	revConfReq := httptest.NewRequest(http.MethodPost, "/api/agent/policies/revoke/confirm", bytes.NewReader(revConfBody))
+	revConfReq.Header.Set("Cookie", cookie)
+	revConfReq.Header.Set("Content-Type", "application/json")
+	revConfRec := httptest.NewRecorder()
+	handler.ServeHTTP(revConfRec, revConfReq)
+	if revConfRec.Code != http.StatusOK {
+		t.Fatalf("confirm revoke want 200, got %d (%s)", revConfRec.Code, revConfRec.Body.String())
 	}
 }

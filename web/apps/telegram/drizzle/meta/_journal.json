@@ -260,6 +260,13 @@
       "when": 1797507000000,
       "tag": "0036_agent_quotes_and_intents",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1797508500000,
+      "tag": "0037_agent_policies_and_internal_moves",
+      "breakpoints": true
     }
   ]
 }

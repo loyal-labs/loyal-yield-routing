@@ -90,7 +90,10 @@ func (s *Service) mintAccessToken(grant Grant, resource string, now time.Time) (
 	if err != nil {
 		return "", 0, err
 	}
-	return s.signer.SealHS256(payload), int(AccessTokenTTL.Seconds()), nil
+	if s.cfg.TokenSealer == nil {
+		return "", 0, errors.New("access token minting is not enabled on this service")
+	}
+	return s.cfg.TokenSealer.Seal(payload), int(AccessTokenTTL.Seconds()), nil
 }
 
 func (s *Service) mintRefreshToken(ctx context.Context, grant Grant, familyID, resource string, now time.Time) (string, error) {
@@ -124,8 +127,10 @@ func (s *Service) mintRefreshToken(ctx context.Context, grant Grant, familyID, r
 }
 
 func (s *Service) verifyAccessToken(raw string, now time.Time) (accessTokenClaims, error) {
-	keys := jwt.NewRawHMACKeys(s.signingKey)
-	payload, err := keys.Verify(raw, jwt.Audience(s.resourceURL()), now)
+	if s.cfg.TokenSealer == nil {
+		return accessTokenClaims{}, errors.New("access token verification is not enabled on this service")
+	}
+	payload, err := s.cfg.TokenSealer.Verify(raw, s.resourceURL(), now)
 	if err != nil {
 		return accessTokenClaims{}, err
 	}

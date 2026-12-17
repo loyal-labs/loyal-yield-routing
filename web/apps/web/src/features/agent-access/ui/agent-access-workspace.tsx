@@ -1,5 +1,7 @@
 "use client";
 
+import { useConnection, useWallet } from "@solana/wallet-adapter-react";
+import { Transaction, VersionedTransaction } from "@solana/web3.js";
 import {
   ArrowLeftRight,
   ChevronRight,
@@ -23,13 +25,18 @@ import { SlidingTabs } from "@/components/wallet-workspace/facelift/sliding-tabs
 import { ThemedIcon } from "@/components/wallet-workspace/facelift/themed-icon";
 
 import {
+  confirmAgentPoliciesRevoked,
   createAgentApiKey,
   fetchAgentGrants,
+  fetchAgentPolicies,
   fetchPendingAgentIntents,
   inspectAgentIntent,
+  prepareAgentPoliciesRevoke,
   revokeAgentGrant,
   setAgentGrantPaused,
   setAllAgentGrantsPaused,
+  updateAgentGrantGuardrails,
+  type AgentSquadsPolicy,
   type LiveApprovalIntent,
 } from "../data/agent-api";
 import {
@@ -252,6 +259,8 @@ export function AgentAccessWorkspace({
   showSettingsBadge?: boolean;
 }) {
   const searchParams = useSearchParams();
+  const { connection } = useConnection();
+  const { publicKey, sendTransaction } = useWallet();
   const requestedView = searchParams.get("view");
   const requestedScenario = searchParams.get("scenario");
   const forcePreview = searchParams.get("preview") === "1";
@@ -283,6 +292,7 @@ export function AgentAccessWorkspace({
       : null
   );
   const [liveIntents, setLiveIntents] = useState<LiveApprovalIntent[]>([]);
+  const [livePolicies, setLivePolicies] = useState<AgentSquadsPolicy[]>([]);
   const [activeLiveIntent, setActiveLiveIntent] =
     useState<LiveApprovalIntent | null>(null);
   const [consentSheet, setConsentSheet] = useState<{
@@ -338,6 +348,10 @@ export function AgentAccessWorkspace({
             if (cancelled || !intents) return;
             setLiveIntents(intents);
           });
+          void fetchAgentPolicies().then((pols) => {
+            if (cancelled || !pols) return;
+            setLivePolicies(pols);
+          });
         }
       } else {
         setIsPreview(true);
@@ -350,9 +364,10 @@ export function AgentAccessWorkspace({
   }, [forcePreview]);
 
   const refreshLiveGrants = async () => {
-    const [snapshot, intents] = await Promise.all([
+    const [snapshot, intents, pols] = await Promise.all([
       fetchAgentGrants(),
       fetchPendingAgentIntents(),
+      fetchAgentPolicies(),
     ]);
     if (snapshot) {
       setGrants(snapshot.grants);
@@ -362,6 +377,42 @@ export function AgentAccessWorkspace({
     if (intents) {
       setLiveIntents(intents);
     }
+    if (pols) {
+      setLivePolicies(pols);
+    }
+  };
+
+  const handleSaveGuardrails = async (next: {
+    maxEntryFeeBps: number;
+    reversalCooldownSec: number;
+    dailyInternalCapUsd: number;
+  }) => {
+    if (isPreview) return;
+    await Promise.all(
+      grants.map((g) => updateAgentGrantGuardrails(g.id, next))
+    );
+    void refreshLiveGrants();
+  };
+
+  const handleRevokeOnChainPolicies = async () => {
+    const activePdas = livePolicies
+      .filter((p) => p.status === "active")
+      .map((p) => p.policyPda);
+    if (activePdas.length === 0 || !publicKey || !sendTransaction) return;
+    const prep = await prepareAgentPoliciesRevoke(activePdas);
+    if (!prep.ok || !prep.unsignedTxBase64) return;
+    const bin = window.atob(prep.unsignedTxBase64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    let tx: Transaction | VersionedTransaction;
+    try {
+      tx = Transaction.from(bytes);
+    } catch {
+      tx = VersionedTransaction.deserialize(bytes);
+    }
+    const sig = await sendTransaction(tx, connection);
+    await confirmAgentPoliciesRevoked(activePdas, sig);
+    void refreshLiveGrants();
   };
 
   const handleOpenApproval = (id: string) => {
@@ -624,6 +675,7 @@ export function AgentAccessWorkspace({
                   onAddDestination={handleAddDestination}
                   onBack={() => setSubView("hub")}
                   onRemoveDestination={handleRemoveDestination}
+                  onSaveGuardrails={handleSaveGuardrails}
                   onSaveOpenCap={handleSaveOpenCap}
                   openCapEnabled={openCapEnabled}
                   openDailyUsd={openDailyUsd}
@@ -704,8 +756,12 @@ export function AgentAccessWorkspace({
       <AgentDetailSheet
         allPaused={allPaused}
         grant={selectedGrant}
+        hasOnChainPolicies={
+          !isPreview && livePolicies.some((p) => p.status === "active")
+        }
         onClose={() => setSelectedGrantId(null)}
         onDisconnect={handleDisconnectGrant}
+        onRevokeOnChain={handleRevokeOnChainPolicies}
         onTogglePause={handleTogglePauseGrant}
       />
 

@@ -1138,5 +1138,29 @@ func (s *Service) lookupRequestStatus(ctx context.Context, wallet, settingsPDA, 
 			CheckedAt: now.UTC().Format("2006-01-02T15:04:05Z"),
 		}, nil
 	}
+	if mv, mErr := s.store.GetInternalMove(ctx, requestID); mErr == nil && mv.WalletAddress == wallet {
+		detail := map[string]any{
+			"action":          mv.Action,
+			"from_vault":      mv.FromVault,
+			"to_vault":        mv.ToVault,
+			"amount_usdc":     txguard.FormatRawAmount(mv.AmountRaw, 6),
+			"entry_fee_bps":   mv.EntryFeeBps,
+			"break_even_days": mv.BreakEvenDays,
+		}
+		if mv.TxSignature != nil {
+			detail["tx_signature"] = *mv.TxSignature
+		}
+		if mv.HandoffTxSignature != nil {
+			detail["handoff_tx_signature"] = *mv.HandoffTxSignature
+		}
+		return RequestStatusView{
+			RequestID: mv.ID,
+			Kind:      "internal_move",
+			Status:    mv.Status,
+			Found:     true,
+			Detail:    detail,
+			CheckedAt: s.nowUTC().Format("2006-01-02T15:04:05Z"),
+		}, nil
+	}
 	return s.portfolio.RequestStatus(ctx, wallet, settingsPDA, requestID)
 }

@@ -181,6 +181,23 @@ var readToolsCatalog = []mcpToolDef{
 			"additionalProperties": false,
 		},
 	},
+	{
+		Name:        "move_internal",
+		Description: "Preview or autonomously execute internal USDC moves inside the user's own Loyal Smart Account (Cash <-> Earn <-> Earn MAX) or claim matured Earn MAX withdrawals. Preview mode surfaces certified Earn MAX entry fee and break-even days so you can evaluate whether moving is worthwhile. Protected on-chain by Squads Policy A/B and off-chain by fee_guard (max fee bps, 24h reversal cooldown, daily cap).",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"mode":            map[string]any{"type": "string", "enum": []string{"preview", "execute"}},
+				"action":          map[string]any{"type": "string", "enum": []string{"move", "claim_earn_max"}, "description": "Action type (default: move)."},
+				"from_account":    map[string]any{"type": "string", "enum": []string{"cash", "earn", "earn_max"}, "description": "Source account for action=move."},
+				"to_account":      map[string]any{"type": "string", "enum": []string{"cash", "earn", "earn_max"}, "description": "Destination account for action=move."},
+				"amount":          map[string]any{"type": "string", "description": "USDC decimal amount to move, e.g. '500'."},
+				"idempotency_key": map[string]any{"type": "string", "description": "Unique client idempotency key (required for execute)."},
+			},
+			"required":             []string{"mode"},
+			"additionalProperties": false,
+		},
+	},
 }
 
 func (s *Service) handleMCPGet(w http.ResponseWriter, _ *http.Request) {
@@ -412,6 +429,9 @@ func (s *Service) callTool(ctx context.Context, ac AuthContext, name string, raw
 
 	case "request_transaction_signature":
 		payload, summary, err = s.handleToolRequestTransactionSignature(ctx, ac, rawArgs)
+
+	case "move_internal":
+		payload, summary, err = s.handleToolMoveInternal(ctx, ac, rawArgs)
 
 	default:
 		return nil, &jsonRPCError{Code: -32602, Message: fmt.Sprintf("Unknown tool: %s", name)}

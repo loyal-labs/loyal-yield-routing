@@ -54,6 +54,19 @@ type Store interface {
 	UpdateApprovalIntentSimulation(ctx context.Context, id string, latest []txguard.BalanceDelta, drifted bool, wrappedTxBase64 string, now time.Time) (ApprovalIntent, error)
 	UpdateApprovalIntentStatus(ctx context.Context, wallet, id, status string, txSig, failureReason *string, now time.Time) (ApprovalIntent, error)
 	UpdateApprovalIntentChannels(ctx context.Context, id string, channels []string) error
+
+	UpsertSquadsPolicy(ctx context.Context, rec SquadsPolicyRecord) (SquadsPolicyRecord, error)
+	ListSquadsPoliciesByWallet(ctx context.Context, wallet string) ([]SquadsPolicyRecord, error)
+	UpdateSquadsPolicyStatus(ctx context.Context, wallet, policyPDA, status string, txSig *string, now time.Time) (SquadsPolicyRecord, error)
+
+	CreateOrGetInternalMove(ctx context.Context, move InternalMoveRecord) (InternalMoveRecord, bool, error)
+	GetInternalMove(ctx context.Context, id string) (InternalMoveRecord, error)
+	ListRecentInternalMovesByWallet(ctx context.Context, wallet string, since time.Time) ([]InternalMoveRecord, error)
+	UpdateInternalMoveStatus(ctx context.Context, id, status string, txSig, handoffSig, refusalCode *string, now time.Time) (InternalMoveRecord, error)
+
+	CreateVaultExitReservation(ctx context.Context, res VaultExitReservation) (VaultExitReservation, error)
+	HasActiveVaultExitReservation(ctx context.Context, vault1Address string, now time.Time) (bool, error)
+	UpdateVaultExitReservationStatus(ctx context.Context, id, status string, now time.Time) error
 }
 
 // MemoryStore is an in-memory Store implementation used by unit and
@@ -69,6 +82,9 @@ type MemoryStore struct {
 	audits   []AuditEvent
 	quotes   map[string]AgentQuote
 	intents  map[string]ApprovalIntent
+	policies map[string]SquadsPolicyRecord
+	moves    map[string]InternalMoveRecord
+	exitRes  map[string]VaultExitReservation
 }
 
 func NewMemoryStore() *MemoryStore {
@@ -81,6 +97,9 @@ func NewMemoryStore() *MemoryStore {
 		pairings: map[string]PairingSession{},
 		quotes:   map[string]AgentQuote{},
 		intents:  map[string]ApprovalIntent{},
+		policies: map[string]SquadsPolicyRecord{},
+		moves:    map[string]InternalMoveRecord{},
+		exitRes:  map[string]VaultExitReservation{},
 	}
 }
 

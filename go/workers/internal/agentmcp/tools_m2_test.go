@@ -216,7 +216,7 @@ func TestMilestone2SendOrBridgeSwapTokensAndCustomSign(t *testing.T) {
 		IssuerURL:       "https://mcp.askloyal.com",
 		ResourceURL:     "https://mcp.askloyal.com/mcp",
 		AppOrigin:       "https://app.askloyal.com",
-		TokenSigningKey: []byte("milestone2-test-signing-key-32bytes"),
+		TokenSealer: newTestTokenSealer([]byte("milestone2-test-signing-key-32bytes")),
 		GateMode:        GateModeOpen,
 		Store:           NewMemoryStore(),
 		RPC:             rpcStub,

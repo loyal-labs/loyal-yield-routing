@@ -74,6 +74,9 @@ Once approved, polling returns `+"`access_token`"+` (15m JWT) and `+"`refresh_to
 - `+"`get_permissions`"+` — Active grant scopes, spending caps, Earn MAX guardrails, and grant expiry.
 - `+"`get_request_status`"+` — Polls approval intents, outbound bridges, Earn MAX withdrawal claims, and Vault 1 handoffs.
 
+### Autonomous Internal Moves (Opt-In Squads Policy)
+- `+"`move_internal`"+` — Preview (`+"`mode: \"preview\"`"+`) then execute (`+"`mode: \"execute\"`"+`) USDC moves inside the user's own Smart Account (`+"`cash`"+` ↔ `+"`earn`"+` ↔ `+"`earn_max`"+`) or claim matured Earn MAX withdrawals (`+"`action: \"claim_earn_max\"`"+`). Preview surfaces Earn MAX entry fee + break-even days; execution enforces `+"`fee_guard`"+` (max fee bps, 24h reversal cooldown, daily cap) and Squads on-chain Policy A/B boundaries.
+
 ### Human-Approved Vault 0 Web3 Actions
 - `+"`send_or_bridge`"+` — Preview (`+"`mode: \"preview\"`"+`) then prepare (`+"`mode: \"execute\"`"+`) Solana sends or cross-chain bridges (Tron TRC20, Ethereum, Base, Arbitrum, Optimism, Polygon, BNB, Avalanche, etc.) from Cash (Vault 0).
 - `+"`swap_tokens`"+` — Preview then prepare Jupiter swaps into verified tokens and Backed Finance xStocks (`+"`NVDAx`"+`, `+"`AAPLx`"+`, `+"`TSLAx`"+`, `+"`SPYx`"+`, `+"`QQQx`"+`, `+"`MSTRx`"+`, `+"`CRCLx`"+`).

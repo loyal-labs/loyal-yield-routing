@@ -441,15 +441,19 @@ export function ConnectedAgentsHub({
 export function AgentDetailSheet({
   grant,
   allPaused,
+  hasOnChainPolicies = false,
   onClose,
   onTogglePause,
   onDisconnect,
+  onRevokeOnChain,
 }: {
   grant: ConnectedAgentGrant | null;
   allPaused: boolean;
+  hasOnChainPolicies?: boolean;
   onClose: () => void;
   onTogglePause: (id: string) => void;
   onDisconnect: (id: string) => void;
+  onRevokeOnChain?: () => Promise<void> | void;
 }) {
   const activeGrant = useLastValue(grant);
   useEscapeOverlay(grant !== null, onClose);
@@ -548,35 +552,46 @@ export function AgentDetailSheet({
             ) : null}
           </div>
 
-          <div className="flex shrink-0 gap-2 px-4 pt-2 pb-4">
-            <button
-              className="t-hover flex h-12 flex-1 items-center justify-center gap-2 rounded-full bg-accent font-medium text-[16px] text-foreground hover:bg-accent-active disabled:opacity-40"
-              disabled={allPaused}
-              onClick={() => onTogglePause(activeGrant.id)}
-              type="button"
-            >
-              {activeGrant.status === "paused" ? (
-                <>
-                  <Play size={16} />
-                  <span>Resume</span>
-                </>
-              ) : (
-                <>
-                  <Pause size={16} />
-                  <span>Pause</span>
-                </>
-              )}
-            </button>
-            <button
-              className="t-hover flex h-12 flex-1 items-center justify-center rounded-full bg-destructive/[0.14] font-medium text-[16px] text-destructive hover:bg-destructive/20"
-              onClick={() => {
-                onDisconnect(activeGrant.id);
-                onClose();
-              }}
-              type="button"
-            >
-              Disconnect
-            </button>
+          <div className="flex shrink-0 flex-col gap-2 px-4 pt-2 pb-4">
+            {hasOnChainPolicies && onRevokeOnChain ? (
+              <button
+                className="t-hover flex h-11 w-full items-center justify-center rounded-full bg-accent font-medium text-[14px] text-foreground hover:bg-accent-active"
+                onClick={() => void onRevokeOnChain()}
+                type="button"
+              >
+                Revoke Smart Account policy on-chain
+              </button>
+            ) : null}
+            <div className="flex gap-2">
+              <button
+                className="t-hover flex h-12 flex-1 items-center justify-center gap-2 rounded-full bg-accent font-medium text-[16px] text-foreground hover:bg-accent-active disabled:opacity-40"
+                disabled={allPaused}
+                onClick={() => onTogglePause(activeGrant.id)}
+                type="button"
+              >
+                {activeGrant.status === "paused" ? (
+                  <>
+                    <Play size={16} />
+                    <span>Resume</span>
+                  </>
+                ) : (
+                  <>
+                    <Pause size={16} />
+                    <span>Pause</span>
+                  </>
+                )}
+              </button>
+              <button
+                className="t-hover flex h-12 flex-1 items-center justify-center rounded-full bg-destructive/[0.14] font-medium text-[16px] text-destructive hover:bg-destructive/20"
+                onClick={() => {
+                  onDisconnect(activeGrant.id);
+                  onClose();
+                }}
+                type="button"
+              >
+                Disconnect
+              </button>
+            </div>
           </div>
         </>
       ) : null}

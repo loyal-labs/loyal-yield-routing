@@ -636,3 +636,151 @@ export async function submitSignedAgentIntent(
     return false;
   }
 }
+
+export type AgentSquadsPolicy = {
+  id: string;
+  policyKind:
+    | "internal_transfer"
+    | "earn_max_voltr"
+    | "open_spending_cap"
+    | "trusted_destinations";
+  policyPda: string;
+  cosignerPubkey: string;
+  kmsKeyAlias: string;
+  status: "pending_signature" | "active" | "revoked";
+  expiresAt?: string | null;
+};
+
+export type PreparedPolicyTx = {
+  unsignedTxBase64: string;
+  policies: AgentSquadsPolicy[];
+  cosignerPubkey: string;
+};
+
+export async function fetchAgentPolicies(): Promise<AgentSquadsPolicy[] | null> {
+  try {
+    const res = await fetch("/api/agent/policies", {
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { policies?: AgentSquadsPolicy[] };
+    return Array.isArray(data.policies) ? data.policies : [];
+  } catch {
+    return null;
+  }
+}
+
+export async function prepareInternalMovesPolicySetup(): Promise<
+  { ok: true; data: PreparedPolicyTx } | { ok: false; error: string }
+> {
+  try {
+    const res = await fetch("/api/agent/policies/internal/prepare", {
+      method: "POST",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: await readErrorMessage(
+          res,
+          "Could not prepare Smart Account policy transaction"
+        ),
+      };
+    }
+    const data = (await res.json()) as PreparedPolicyTx;
+    return { ok: true, data };
+  } catch {
+    return { ok: false, error: "Network error while preparing policy setup" };
+  }
+}
+
+export async function confirmAgentPoliciesActivated(
+  policyPdas: string[],
+  txSignature: string
+): Promise<boolean> {
+  try {
+    const res = await fetch("/api/agent/policies/confirm", {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({ policyPdas, txSignature }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function prepareAgentPoliciesRevoke(
+  policyPdas?: string[]
+): Promise<{ ok: true; unsignedTxBase64: string } | { ok: false; error: string }> {
+  try {
+    const res = await fetch("/api/agent/policies/revoke/prepare", {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({ policyPdas }),
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: await readErrorMessage(res, "Could not prepare policy revoke"),
+      };
+    }
+    const data = (await res.json()) as { unsignedTxBase64: string };
+    return { ok: true, unsignedTxBase64: data.unsignedTxBase64 };
+  } catch {
+    return { ok: false, error: "Network error while preparing policy revoke" };
+  }
+}
+
+export async function confirmAgentPoliciesRevoked(
+  policyPdas: string[],
+  txSignature: string
+): Promise<boolean> {
+  try {
+    const res = await fetch("/api/agent/policies/revoke/confirm", {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({ policyPdas, txSignature }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function updateAgentGrantGuardrails(
+  grantId: string,
+  guardrails: ApiGuardrails
+): Promise<boolean> {
+  try {
+    const res = await fetch(
+      `/api/agent/grants/${encodeURIComponent(grantId)}/guardrails`,
+      {
+        method: "PATCH",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify(guardrails),
+      }
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
+}

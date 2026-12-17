@@ -1,20 +1,28 @@
 export {
   approveAgentPairing,
   approveOAuthConsent,
+  confirmAgentPoliciesActivated,
+  confirmAgentPoliciesRevoked,
   createAgentApiKey,
   denyAgentPairing,
   fetchAgentGrants,
+  fetchAgentPolicies,
   fetchPendingAgentIntents,
   inspectAgentIntent,
   lookupAgentPairing,
+  prepareAgentPoliciesRevoke,
+  prepareInternalMovesPolicySetup,
   rejectAgentIntent,
   revokeAgentGrant,
   setAgentGrantPaused,
   setAllAgentGrantsPaused,
   submitSignedAgentIntent,
+  updateAgentGrantGuardrails,
+  type AgentSquadsPolicy,
   type ApiGuardrails,
   type LiveApprovalIntent,
   type PairingLookupResult,
+  type PreparedPolicyTx,
 } from "./data/agent-api";
 export { PREVIEW_INVITE_CODE } from "./data/assistants";
 export {

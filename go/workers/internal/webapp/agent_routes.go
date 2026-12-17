@@ -165,6 +165,37 @@ type agentIntentOutput struct {
 	}
 }
 
+type agentPoliciesListOutput struct {
+	Body struct {
+		Policies []agentmcp.SquadsPolicyRecord `json:"policies"`
+	}
+}
+
+type agentPreparePolicyOutput struct {
+	Body agentmcp.PreparePolicyTxResponse
+}
+
+type agentPoliciesConfirmInput struct {
+	SessionInput
+	Body struct {
+		PolicyPDAs  []string `json:"policyPdas"`
+		TxSignature string   `json:"txSignature"`
+	}
+}
+
+type agentPoliciesRevokePrepareInput struct {
+	SessionInput
+	Body struct {
+		PolicyPDAs []string `json:"policyPdas,omitempty"`
+	}
+}
+
+type agentUpdateGuardrailsInput struct {
+	SessionInput
+	GrantID string              `path:"grantId"`
+	Body    agentmcp.Guardrails
+}
+
 func (r agentRoutes) register(api huma.API) {
 	huma.Register(api, huma.Operation{
 		OperationID: "agent-grants-list",
@@ -502,6 +533,118 @@ func (r agentRoutes) register(api huma.API) {
 		}
 		out := &agentIntentOutput{}
 		out.Body.Intent = intent
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "agent-policies-list",
+		Method:      http.MethodGet,
+		Path:        "/api/agent/policies",
+		Summary:     "List on-chain Squads AI agent policies for the signed-in user",
+	}, func(ctx context.Context, in *SessionInput) (*agentPoliciesListOutput, error) {
+		p, err := r.resolvePrincipal(ctx, *in)
+		if err != nil {
+			return nil, err
+		}
+		list, err := r.service.Store().ListSquadsPoliciesByWallet(ctx, p.Wallet.String())
+		if err != nil {
+			return nil, mapAgentError(err)
+		}
+		if list == nil {
+			list = []agentmcp.SquadsPolicyRecord{}
+		}
+		out := &agentPoliciesListOutput{}
+		out.Body.Policies = list
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "agent-policies-internal-prepare",
+		Method:      http.MethodPost,
+		Path:        "/api/agent/policies/internal/prepare",
+		Summary:     "Build single-signature Squads Policy A + Policy B setup transaction for Move Inside Loyal",
+	}, func(ctx context.Context, in *SessionInput) (*agentPreparePolicyOutput, error) {
+		p, err := r.resolvePrincipal(ctx, *in)
+		if err != nil {
+			return nil, err
+		}
+		res, err := r.service.PrepareInternalMovesPolicySetup(ctx, p.Wallet.String(), p.Settings.String())
+		if err != nil {
+			return nil, mapAgentError(err)
+		}
+		return &agentPreparePolicyOutput{Body: res}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "agent-policies-confirm",
+		Method:      http.MethodPost,
+		Path:        "/api/agent/policies/confirm",
+		Summary:     "Mark user-signed Squads agent policies active after on-chain confirmation",
+	}, func(ctx context.Context, in *agentPoliciesConfirmInput) (*agentPoliciesListOutput, error) {
+		p, err := r.resolvePrincipal(ctx, in.SessionInput)
+		if err != nil {
+			return nil, err
+		}
+		updated, err := r.service.ConfirmPoliciesActivated(ctx, p.Wallet.String(), in.Body.PolicyPDAs, in.Body.TxSignature)
+		if err != nil {
+			return nil, mapAgentError(err)
+		}
+		out := &agentPoliciesListOutput{}
+		out.Body.Policies = updated
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "agent-policies-revoke-prepare",
+		Method:      http.MethodPost,
+		Path:        "/api/agent/policies/revoke/prepare",
+		Summary:     "Build trustless Squads PolicyRemove transaction reclaiming rent",
+	}, func(ctx context.Context, in *agentPoliciesRevokePrepareInput) (*agentPreparePolicyOutput, error) {
+		p, err := r.resolvePrincipal(ctx, in.SessionInput)
+		if err != nil {
+			return nil, err
+		}
+		res, err := r.service.PreparePolicyRevoke(ctx, p.Wallet.String(), p.Settings.String(), in.Body.PolicyPDAs)
+		if err != nil {
+			return nil, mapAgentError(err)
+		}
+		return &agentPreparePolicyOutput{Body: res}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "agent-policies-revoke-confirm",
+		Method:      http.MethodPost,
+		Path:        "/api/agent/policies/revoke/confirm",
+		Summary:     "Record confirmed on-chain Squads policy revocation",
+	}, func(ctx context.Context, in *agentPoliciesConfirmInput) (*agentOKOutput, error) {
+		p, err := r.resolvePrincipal(ctx, in.SessionInput)
+		if err != nil {
+			return nil, err
+		}
+		if err := r.service.ConfirmPoliciesRevoked(ctx, p.Wallet.String(), in.Body.PolicyPDAs, in.Body.TxSignature); err != nil {
+			return nil, mapAgentError(err)
+		}
+		out := &agentOKOutput{}
+		out.Body.OK = true
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "agent-grant-guardrails-update",
+		Method:      http.MethodPatch,
+		Path:        "/api/agent/grants/{grantId}/guardrails",
+		Summary:     "Update Earn MAX fee-bps, cooldown, and daily move guardrails for an agent grant",
+	}, func(ctx context.Context, in *agentUpdateGuardrailsInput) (*agentGrantOutput, error) {
+		p, err := r.resolvePrincipal(ctx, in.SessionInput)
+		if err != nil {
+			return nil, err
+		}
+		g, err := r.service.Store().UpdateGrantGuardrails(ctx, p.Wallet.String(), strings.TrimSpace(in.GrantID), in.Body, time.Now().UTC())
+		if err != nil {
+			return nil, mapAgentError(err)
+		}
+		out := &agentGrantOutput{}
+		out.Body.Grant = g
 		return out, nil
 	})
 }

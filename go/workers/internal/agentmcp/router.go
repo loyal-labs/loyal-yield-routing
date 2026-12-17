@@ -1,7 +1,8 @@
 package agentmcp
 
 import (
-	"crypto/sha256"
+	"context"
+	"errors"
 	"net"
 	"net/http"
 	"strings"
@@ -13,35 +14,85 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/agentmcp/txguard"
-	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/jwt"
 )
 
+// CoSigner is the narrow consumer-side signing interface satisfied by
+// internal/agentkms (used exclusively in cmd/loyal-agent-mcp). loyal-web uses
+// NewReadOnlyCoSigner so it can build user-signed PolicyCreate transactions
+// without ever linking AWS KMS credentials or signing code.
+type CoSigner interface {
+	KeyAlias() string
+	PublicKey(ctx context.Context) (solana.PublicKey, error)
+	SignMessage(ctx context.Context, message []byte) (solana.Signature, error)
+	SignTransaction(ctx context.Context, tx *solana.Transaction) error
+}
+
+type readOnlyCoSigner struct {
+	pub   solana.PublicKey
+	alias string
+}
+
+// NewReadOnlyCoSigner wraps a co-signer public key for policy preparation
+// surfaces (like loyal-web) that must never hold signing capability.
+func NewReadOnlyCoSigner(pub solana.PublicKey, alias string) CoSigner {
+	if strings.TrimSpace(alias) == "" {
+		alias = "alias/agent-cosigner-active"
+	}
+	return readOnlyCoSigner{pub: pub, alias: strings.TrimSpace(alias)}
+}
+
+func (r readOnlyCoSigner) KeyAlias() string { return r.alias }
+
+func (r readOnlyCoSigner) PublicKey(context.Context) (solana.PublicKey, error) {
+	if r.pub.IsZero() {
+		return solana.PublicKey{}, errors.New("agent co-signer public key is not configured")
+	}
+	return r.pub, nil
+}
+
+func (r readOnlyCoSigner) SignMessage(context.Context, []byte) (solana.Signature, error) {
+	return solana.Signature{}, errors.New("signing is disabled on this read-only surface")
+}
+
+func (r readOnlyCoSigner) SignTransaction(context.Context, *solana.Transaction) error {
+	return errors.New("signing is disabled on this read-only surface")
+}
+
+// AccessTokenSealer seals and verifies MCP OAuth access tokens. Keeping HS256
+// construction in cmd/loyal-agent-mcp preserves loyal-web's signer isolation.
+type AccessTokenSealer interface {
+	Seal(payload []byte) string
+	Verify(raw, audience string, now time.Time) ([]byte, error)
+}
+
 type Config struct {
-	IssuerURL       string // e.g. https://mcp.askloyal.com
-	ResourceURL     string // e.g. https://mcp.askloyal.com/mcp
-	AppOrigin       string // e.g. https://app.askloyal.com
-	TokenSigningKey []byte // secret bytes; hashed to 32-byte HS256 key
-	GateMode        GateMode
-	BetaChecker     BetaChecker
-	Store           Store
-	Portfolio       PortfolioReader
-	RPC             txguard.RPCClient
-	Bridge          BridgeQuoter
-	Jupiter         JupiterRouter
-	Alerts          AlertDispatcher
-	FeePayer        solana.PublicKey
-	CIMD            *CIMDFetcher
-	Now             func() time.Time
-	Ready           func() bool
+	IssuerURL     string // e.g. https://mcp.askloyal.com
+	ResourceURL   string // e.g. https://mcp.askloyal.com/mcp
+	AppOrigin     string // e.g. https://app.askloyal.com
+	TokenSealer   AccessTokenSealer
+	GateMode      GateMode
+	BetaChecker   BetaChecker
+	Store         Store
+	Portfolio     PortfolioReader
+	RPC           txguard.RPCClient
+	Bridge        BridgeQuoter
+	Jupiter       JupiterRouter
+	Alerts        AlertDispatcher
+	CoSigner      CoSigner
+	Broadcaster   TxBroadcaster
+	EarnMaxQuoter EarnMaxMoveQuoter
+	Vault1Handoff Vault1HandoffCoordinator
+	FeePayer      solana.PublicKey
+	CIMD          *CIMDFetcher
+	Now           func() time.Time
+	Ready         func() bool
 }
 
 type Service struct {
-	cfg        Config
-	store      Store
-	portfolio  PortfolioReader
-	cimd       *CIMDFetcher
-	signer     *jwt.HS256
-	signingKey []byte
+	cfg       Config
+	store     Store
+	portfolio PortfolioReader
+	cimd      *CIMDFetcher
 
 	rateMu   sync.Mutex
 	limiters map[string]*rate.Limiter
@@ -69,20 +120,13 @@ func NewService(cfg Config) (*Service, error) {
 	if cfg.CIMD == nil {
 		cfg.CIMD = NewCIMDFetcher(nil, cfg.Now)
 	}
-	if len(cfg.TokenSigningKey) == 0 {
-		return nil, ErrInvalidClient
-	}
-	sum := sha256.Sum256(cfg.TokenSigningKey)
-	key := sum[:]
 
 	return &Service{
-		cfg:        cfg,
-		store:      cfg.Store,
-		portfolio:  cfg.Portfolio,
-		cimd:       cfg.CIMD,
-		signer:     jwt.NewHS256(key),
-		signingKey: key,
-		limiters:   map[string]*rate.Limiter{},
+		cfg:       cfg,
+		store:     cfg.Store,
+		portfolio: cfg.Portfolio,
+		cimd:      cfg.CIMD,
+		limiters:  map[string]*rate.Limiter{},
 	}, nil
 }
 

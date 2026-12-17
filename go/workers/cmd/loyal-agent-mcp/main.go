@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -15,13 +16,32 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/agentkms"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/agentmcp"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/bridge"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/chain"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/earnmax"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/engine"
+	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/jwt"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/webapp"
 )
+
+type hs256TokenSealer struct {
+	signer *jwt.HS256
+}
+
+func newHS256TokenSealer(secret []byte) agentmcp.AccessTokenSealer {
+	sum := sha256.Sum256(secret)
+	return hs256TokenSealer{signer: jwt.NewHS256(sum[:])}
+}
+
+func (h hs256TokenSealer) Seal(payload []byte) string {
+	return h.signer.SealHS256(payload)
+}
+
+func (h hs256TokenSealer) Verify(raw, audience string, now time.Time) ([]byte, error) {
+	return h.signer.Keys().Verify(raw, jwt.Audience(audience), now)
+}
 
 func envOr(name, fallback string) string {
 	if v := strings.TrimSpace(os.Getenv(name)); v != "" {
@@ -167,12 +187,25 @@ func main() {
 		From:         os.Getenv("AGENT_ALERTS_EMAIL_FROM"),
 	})
 
+	var cosigner agentkms.CoSigner
+	if kmsKeyID := strings.TrimSpace(os.Getenv("AGENT_KMS_KEY_ID")); kmsKeyID != "" {
+		signer, kErr := agentkms.NewKMSEd25519Signer(agentkms.KMSConfig{
+			Region: envOr("AGENT_KMS_REGION", agentkms.DefaultRegion),
+			KeyID:  kmsKeyID,
+		})
+		if kErr != nil {
+			slog.Warn("invalid AGENT_KMS_KEY_ID", "error", kErr)
+		} else {
+			cosigner = signer
+		}
+	}
+
 	svc, err := agentmcp.NewService(agentmcp.Config{
-		IssuerURL:       issuerURL,
-		ResourceURL:     resourceURL,
-		AppOrigin:       appOrigin,
-		TokenSigningKey: []byte(tokenSecret),
-		GateMode:        gateMode,
+		IssuerURL:   issuerURL,
+		ResourceURL: resourceURL,
+		AppOrigin:   appOrigin,
+		TokenSealer: newHS256TokenSealer([]byte(tokenSecret)),
+		GateMode:    gateMode,
 		BetaChecker:     betaChecker,
 		Store:           store,
 		Portfolio:       portfolio,
@@ -180,6 +213,7 @@ func main() {
 		Bridge:          relay,
 		Jupiter:         agentmcp.NewJupiterClient(os.Getenv("JUPITER_API_BASE_URL"), jupKey),
 		Alerts:          alerts,
+		CoSigner:        cosigner,
 		Ready: func() bool {
 			if appDB == nil {
 				return true

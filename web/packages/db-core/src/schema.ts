@@ -1334,6 +1334,150 @@ export type AgentApprovalIntent = typeof agentApprovalIntents.$inferSelect;
 export type InsertAgentApprovalIntent =
   typeof agentApprovalIntents.$inferInsert;
 
+export const agentSquadsPolicies = pgTable(
+  "agent_squads_policies",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    walletAddress: text("wallet_address").notNull(),
+    settingsPda: text("settings_pda").notNull(),
+    policyKind: text("policy_kind").notNull(),
+    policyPda: text("policy_pda").notNull(),
+    policySeed: bigint("policy_seed", { mode: "bigint" }).notNull(),
+    cosignerPubkey: text("cosigner_pubkey").notNull(),
+    kmsKeyAlias: text("kms_key_alias")
+      .default("agent-cosigner-active")
+      .notNull(),
+    status: text("status").default("pending_signature").notNull(),
+    configJson: jsonb("config_json")
+      .$type<Record<string, unknown>>()
+      .default(sql`'{}'::jsonb`)
+      .notNull(),
+    createTxSignature: text("create_tx_signature"),
+    revokeTxSignature: text("revoke_tx_signature"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  },
+  (table) => [
+    index("agent_squads_policies_wallet_kind_idx").on(
+      table.walletAddress,
+      table.policyKind,
+      table.status
+    ),
+    uniqueIndex("agent_squads_policies_pda_uidx").on(table.policyPda),
+    check(
+      "agent_squads_policies_kind_check",
+      sql`${table.policyKind} IN ('internal_transfer', 'earn_max_voltr', 'open_spending_cap', 'trusted_destinations')`
+    ),
+    check(
+      "agent_squads_policies_status_check",
+      sql`${table.status} IN ('pending_signature', 'active', 'revoked')`
+    ),
+  ]
+);
+
+export type AgentSquadsPolicy = typeof agentSquadsPolicies.$inferSelect;
+export type InsertAgentSquadsPolicy = typeof agentSquadsPolicies.$inferInsert;
+
+export const agentInternalMoves = pgTable(
+  "agent_internal_moves",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    grantId: uuid("grant_id")
+      .notNull()
+      .references(() => agentGrants.id, { onDelete: "cascade" }),
+    walletAddress: text("wallet_address").notNull(),
+    settingsPda: text("settings_pda").notNull(),
+    idempotencyKey: text("idempotency_key").notNull(),
+    action: text("action").notNull(),
+    fromVault: integer("from_vault").notNull(),
+    toVault: integer("to_vault").notNull(),
+    amountRaw: bigint("amount_raw", { mode: "bigint" }).notNull(),
+    entryFeeBps: integer("entry_fee_bps").default(0).notNull(),
+    entryFeeUsd: text("entry_fee_usd").default("0.00").notNull(),
+    breakEvenDays: integer("break_even_days").default(0).notNull(),
+    status: text("status").default("reserved").notNull(),
+    txSignature: text("tx_signature"),
+    handoffTxSignature: text("handoff_tx_signature"),
+    refusalCode: text("refusal_code"),
+    detailJson: jsonb("detail_json")
+      .$type<Record<string, unknown>>()
+      .default(sql`'{}'::jsonb`)
+      .notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("agent_internal_moves_grant_idemp_idx").on(
+      table.grantId,
+      table.idempotencyKey
+    ),
+    index("agent_internal_moves_wallet_created_idx").on(
+      table.walletAddress,
+      table.createdAt
+    ),
+    check(
+      "agent_internal_moves_action_check",
+      sql`${table.action} IN ('move', 'claim_earn_max')`
+    ),
+    check(
+      "agent_internal_moves_status_check",
+      sql`${table.status} IN ('reserved', 'awaiting_earn_handoff', 'submitted', 'completed', 'failed', 'refused')`
+    ),
+  ]
+);
+
+export type AgentInternalMove = typeof agentInternalMoves.$inferSelect;
+export type InsertAgentInternalMove = typeof agentInternalMoves.$inferInsert;
+
+export const agentVaultExitReservations = pgTable(
+  "agent_vault_exit_reservations",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    walletAddress: text("wallet_address").notNull(),
+    settingsPda: text("settings_pda").notNull(),
+    vault1Address: text("vault1_address").notNull(),
+    moveId: uuid("move_id")
+      .notNull()
+      .references(() => agentInternalMoves.id, { onDelete: "cascade" }),
+    amountRaw: bigint("amount_raw", { mode: "bigint" }).notNull(),
+    targetVault: integer("target_vault").notNull(),
+    status: text("status").default("active").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("agent_vault_exit_res_vault1_status_idx").on(
+      table.vault1Address,
+      table.status,
+      table.expiresAt
+    ),
+    check(
+      "agent_vault_exit_reservations_status_check",
+      sql`${table.status} IN ('active', 'unwound', 'completed', 'released', 'expired')`
+    ),
+  ]
+);
+
+export type AgentVaultExitReservation =
+  typeof agentVaultExitReservations.$inferSelect;
+export type InsertAgentVaultExitReservation =
+  typeof agentVaultExitReservations.$inferInsert;
+
 export const appUserSmartAccounts = pgTable(
   "app_user_smart_accounts",
   {

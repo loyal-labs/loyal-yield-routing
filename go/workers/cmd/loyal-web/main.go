@@ -20,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/solana-foundation/solana-go/v2"
 
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/agentmcp"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/bridge"
@@ -450,46 +451,46 @@ func assembleWebHandler(
 					GateMode: mode,
 				}
 				if grants.AgentAuth {
-					secret, _ := engine.OptionalCredential("AGENT_MCP_TOKEN_SECRET")
-					if secret == "" {
-						secret, _ = engine.OptionalCredential("AUTH_JWT_SECRET")
+					mcpGate, _ := agentmcp.ParseGateMode(string(mode))
+					var relay *bridge.Relay
+					if earnBase != nil && earnBase.Relay != nil {
+						relay = earnBase.Relay
+					} else {
+						relay = bridge.NewRelay()
 					}
-					if secret != "" {
-						mcpGate, _ := agentmcp.ParseGateMode(string(mode))
-						var relay *bridge.Relay
-						if earnBase != nil && earnBase.Relay != nil {
-							relay = earnBase.Relay
-						} else {
-							relay = bridge.NewRelay()
+					jupKey, _ := engine.OptionalCredential("JUPITER_API_KEY")
+					resendKey, _ := engine.OptionalCredential("RESEND_API_KEY")
+					var cosigner agentmcp.CoSigner
+					if pubStr := strings.TrimSpace(os.Getenv("AGENT_COSIGNER_PUBKEY")); pubStr != "" {
+						if pk, pkErr := solana.PublicKeyFromBase58(pubStr); pkErr == nil {
+							cosigner = agentmcp.NewReadOnlyCoSigner(pk, os.Getenv("AGENT_KMS_KEY_ID"))
 						}
-						jupKey, _ := engine.OptionalCredential("JUPITER_API_KEY")
-						resendKey, _ := engine.OptionalCredential("RESEND_API_KEY")
-						if svc, svcErr := agentmcp.NewService(agentmcp.Config{
-							IssuerURL:       envOr("AGENT_MCP_ISSUER_URL", "https://mcp.askloyal.com"),
-							ResourceURL:     envOr("AGENT_MCP_RESOURCE_URL", "https://mcp.askloyal.com/mcp"),
-							AppOrigin:       envOr("AGENT_MCP_APP_ORIGIN", "https://app.askloyal.com"),
-							TokenSigningKey: []byte(secret),
-							GateMode:        mcpGate,
-							BetaChecker: agentmcp.BetaCheckerFunc(func(ctx context.Context, wallet string) (bool, error) {
-								rec, err := betaStore.Status(ctx, wallet)
-								if err != nil {
-									return false, err
-								}
-								return rec.Admitted, nil
-							}),
-							Store:   agentmcp.NewPGStore(appDB),
-							RPC:     rpcClient,
-							Bridge:  relay,
-							Jupiter: agentmcp.NewJupiterClient(os.Getenv("JUPITER_API_BASE_URL"), jupKey),
-							Alerts: webapp.NewAgentAlertDispatcher(appDB, cfg.WalletPush, webapp.AgentEmailConfig{
-								ResendAPIKey: resendKey,
-								From:         os.Getenv("AGENT_ALERTS_EMAIL_FROM"),
-							}),
-						}); svcErr != nil {
-							degraded("Agent auth and grant routes", svcErr)
-						} else {
-							cfg.AgentMCP = svc
-						}
+					}
+					if svc, svcErr := agentmcp.NewService(agentmcp.Config{
+						IssuerURL:   envOr("AGENT_MCP_ISSUER_URL", "https://mcp.askloyal.com"),
+						ResourceURL: envOr("AGENT_MCP_RESOURCE_URL", "https://mcp.askloyal.com/mcp"),
+						AppOrigin:   envOr("AGENT_MCP_APP_ORIGIN", "https://app.askloyal.com"),
+						GateMode:    mcpGate,
+						BetaChecker: agentmcp.BetaCheckerFunc(func(ctx context.Context, wallet string) (bool, error) {
+							rec, err := betaStore.Status(ctx, wallet)
+							if err != nil {
+								return false, err
+							}
+							return rec.Admitted, nil
+						}),
+						Store:   agentmcp.NewPGStore(appDB),
+						RPC:     rpcClient,
+						Bridge:  relay,
+						Jupiter: agentmcp.NewJupiterClient(os.Getenv("JUPITER_API_BASE_URL"), jupKey),
+						Alerts: webapp.NewAgentAlertDispatcher(appDB, cfg.WalletPush, webapp.AgentEmailConfig{
+							ResendAPIKey: resendKey,
+							From:         os.Getenv("AGENT_ALERTS_EMAIL_FROM"),
+						}),
+						CoSigner: cosigner,
+					}); svcErr != nil {
+						degraded("Agent auth and grant routes", svcErr)
+					} else {
+						cfg.AgentMCP = svc
 					}
 				}
 			}

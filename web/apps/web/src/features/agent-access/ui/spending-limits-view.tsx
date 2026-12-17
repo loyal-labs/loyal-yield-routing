@@ -28,6 +28,7 @@ export function SpendingLimitsView({
   openPerTxUsd,
   openDailyUsd,
   onSaveOpenCap,
+  onSaveGuardrails,
 }: {
   onBack?: () => void;
   destinations: TrustedDestination[];
@@ -41,6 +42,11 @@ export function SpendingLimitsView({
     perTxUsd: number;
     dailyUsd: number;
   }) => void;
+  onSaveGuardrails?: (next: {
+    maxEntryFeeBps: number;
+    reversalCooldownSec: number;
+    dailyInternalCapUsd: number;
+  }) => Promise<void> | void;
 }) {
   const [capEnabled, setCapEnabled] = useState(openCapEnabled);
   const [perTxUsd, setPerTxUsd] = useState(openPerTxUsd);
@@ -117,7 +123,13 @@ export function SpendingLimitsView({
     }, 550);
   };
 
-  const handleSaveGuardrails = () => {
+  const handleSaveGuardrails = async () => {
+    await onSaveGuardrails?.({
+      maxEntryFeeBps: Math.max(5, Math.min(100, Math.round(maxFeeBps || 25))),
+      reversalCooldownSec:
+        Math.max(1, Math.min(168, Math.round(cooldownHours || 24))) * 3600,
+      dailyInternalCapUsd: Math.max(100, Math.round(dailyInternalCap || 10000)),
+    });
     setGuardrailSaved(true);
     window.setTimeout(() => setGuardrailSaved(false), 2000);
   };
@@ -503,7 +515,7 @@ export function SpendingLimitsView({
             <div className="mt-3 flex justify-end">
               <button
                 className="t-hover h-10 rounded-full bg-foreground px-5 font-medium text-[14px] text-background leading-5 hover:bg-foreground/90"
-                onClick={handleSaveGuardrails}
+                onClick={() => void handleSaveGuardrails()}
                 type="button"
               >
                 <TextSwap
