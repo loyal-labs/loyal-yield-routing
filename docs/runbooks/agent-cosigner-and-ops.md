@@ -41,10 +41,20 @@ aws kms create-alias \
   "Version": "2012-10-17",
   "Statement": [
     {
+      "Sid": "LoyalAgentCoSignerGetPublicKey",
+      "Effect": "Allow",
+      "Action": [
+        "kms:GetPublicKey"
+      ],
+      "Resource": [
+        "arn:aws:kms:us-east-1:026852303320:key/<ACTIVE_KEY_ID>",
+        "arn:aws:kms:us-east-1:026852303320:key/<NEXT_KEY_ID>"
+      ]
+    },
+    {
       "Sid": "LoyalAgentCoSignerSignOnly",
       "Effect": "Allow",
       "Action": [
-        "kms:GetPublicKey",
         "kms:Sign"
       ],
       "Resource": [

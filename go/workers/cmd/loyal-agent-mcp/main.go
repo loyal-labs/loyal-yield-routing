@@ -170,7 +170,11 @@ func main() {
 
 	var walletPush *webapp.WalletPush
 	if appDB != nil {
-		osAppID := strings.TrimSpace(os.Getenv("ONESIGNAL_APP_ID"))
+		osAppID, _ := engine.OptionalCredential("ONESIGNAL_APP_ID")
+		if strings.TrimSpace(osAppID) == "" {
+			osAppID = os.Getenv("ONESIGNAL_APP_ID")
+		}
+		osAppID = strings.TrimSpace(osAppID)
 		osKey, _ := engine.OptionalCredential("ONESIGNAL_REST_API_KEY")
 		if osAppID != "" && strings.TrimSpace(osKey) != "" {
 			walletPush = webapp.NewWalletPush(appDB, webapp.OneSignalConfig{
