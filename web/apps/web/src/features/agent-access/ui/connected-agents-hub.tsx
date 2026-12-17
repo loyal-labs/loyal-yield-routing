@@ -281,7 +281,7 @@ export function ConnectedAgentsHub({
                             ? `${primaryDelta.amount.replace(/\.00$/, "")} ${primaryDelta.symbol}`
                             : "Review"}
                         </span>
-                        <span className="mt-0.5 block font-medium text-[12px] text-primary leading-4">
+                        <span className="mt-0.5 block font-medium text-[12px] text-positive leading-4">
                           Sign
                         </span>
                       </span>

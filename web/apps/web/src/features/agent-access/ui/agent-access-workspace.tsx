@@ -22,7 +22,6 @@ import {
 import { SheetReveal } from "@/components/wallet-workspace/facelift/sheet-reveal";
 import type { WorkspacePage } from "@/components/wallet-workspace/facelift/shell";
 import { SlidingTabs } from "@/components/wallet-workspace/facelift/sliding-tabs";
-import { ThemedIcon } from "@/components/wallet-workspace/facelift/themed-icon";
 
 import {
   confirmAgentPoliciesActivated,
@@ -127,12 +126,13 @@ function AgentExplainerCard({
         {tab === "How it works" || !isPreview ? (
           <div className="flex flex-col items-center">
             <div className="flex w-full flex-col items-center gap-3 px-6 pt-5 pb-3 text-center">
-              <div className="flex size-16 items-center justify-center rounded-2xl bg-foreground text-background">
-                <ThemedIcon
-                  className="size-8 text-background"
-                  src={`${ASSET_BASE}/settings/key.svg`}
-                />
-              </div>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                alt=""
+                aria-hidden="true"
+                className="size-16 rounded-2xl"
+                src={`${ASSET_BASE}/sidebar/agents.svg`}
+              />
               <h2 className="font-bold text-[28px] text-foreground uppercase leading-8 tracking-[-0.28px]">
                 Your AI, your rules
               </h2>
@@ -149,7 +149,7 @@ function AgentExplainerCard({
                   key={title}
                 >
                   <span className="flex shrink-0 items-start py-[11px] pr-3">
-                    <Icon className="text-primary" size={20} />
+                    <Icon className="text-positive" size={20} />
                   </span>
                   <div className="flex min-w-0 flex-1 flex-col gap-0.5 py-[11px]">
                     <p className="font-medium text-[16px] text-foreground leading-5">

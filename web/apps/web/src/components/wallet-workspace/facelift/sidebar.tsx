@@ -614,12 +614,13 @@ export function FaceliftSidebar({
           onClick={() => onSelectPage("agents")}
           type="button"
         >
-          <span className="mr-3 flex size-11 shrink-0 items-center justify-center rounded-[11px] bg-foreground">
-            <ThemedIcon
-              className="size-6 text-background"
-              src={`${ASSET_BASE}/settings/key.svg`}
-            />
-          </span>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            alt=""
+            aria-hidden="true"
+            className="mr-3 size-11 shrink-0"
+            src={`${ASSET_BASE}/sidebar/agents.svg`}
+          />
           <span className="flex min-w-0 flex-1 items-center gap-2 py-2">
             <span className="font-medium text-[16px] leading-5 text-foreground">
               AI Agents

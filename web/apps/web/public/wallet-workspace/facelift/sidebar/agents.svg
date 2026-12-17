@@ -1,0 +1,13 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="44" height="44" viewBox="0 0 44 44" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="Icon">
+<rect width="44" height="44" rx="11" fill="#34C759"/>
+<circle cx="22" cy="10.5" r="2.2" fill="white"/>
+<rect x="20.75" y="12" width="2.5" height="4.2" rx="1.25" fill="white"/>
+<rect x="7" y="21.5" width="3" height="6.5" rx="1.5" fill="white"/>
+<rect x="34" y="21.5" width="3" height="6.5" rx="1.5" fill="white"/>
+<rect x="11" y="15.5" width="22" height="18.5" rx="6.5" fill="white"/>
+<circle cx="17.5" cy="24" r="2.2" fill="#34C759"/>
+<circle cx="26.5" cy="24" r="2.2" fill="#34C759"/>
+<rect x="18" y="28.8" width="8" height="2" rx="1" fill="#34C759"/>
+</g>
+</svg>
