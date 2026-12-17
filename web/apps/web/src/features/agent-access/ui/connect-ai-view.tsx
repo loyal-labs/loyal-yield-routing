@@ -2,7 +2,6 @@
 
 import {
   ChevronDown,
-  ChevronRight,
   ChevronUp,
   ExternalLink,
   KeyRound,
@@ -31,16 +30,10 @@ const MONO_FONT = "ui-monospace, SFMono-Regular, 'SF Mono', Menlo, monospace";
 
 export function ConnectAiView({
   onBack,
-  onPreviewConsent,
-  onPreviewPairing,
-  onKeyCreated,
   onCreateKey,
 }: {
   onBack?: () => void;
-  onPreviewConsent?: (assistant: AssistantId) => void;
-  onPreviewPairing?: () => void;
-  onKeyCreated?: (name: string) => void;
-  onCreateKey?: (input: {
+  onCreateKey: (input: {
     name: string;
     assistant: AssistantId;
     scopes: string[];
@@ -105,30 +98,20 @@ export function ConnectAiView({
     const scopes = keyAllowInternal
       ? ["read", "withdraw:approve", "web3:swap", "web3:sign", "internal:write"]
       : ["read", "withdraw:approve", "web3:swap", "web3:sign"];
-    if (onCreateKey) {
-      setKeySubmitting(true);
-      setKeyError(null);
-      const res = await onCreateKey({
-        name: trimmedName,
-        assistant: selected,
-        scopes,
-      });
-      setKeySubmitting(false);
-      if (!res.ok) {
-        setKeyError(res.error);
-        return;
-      }
-      setGeneratedKey(res.plainKey);
-      setCopiedKey(false);
+    setKeySubmitting(true);
+    setKeyError(null);
+    const res = await onCreateKey({
+      name: trimmedName,
+      assistant: selected,
+      scopes,
+    });
+    setKeySubmitting(false);
+    if (!res.ok) {
+      setKeyError(res.error);
       return;
     }
-
-    const randomPart = Array.from({ length: 24 }, (_, idx) =>
-      "abcdefghjkmnpqrstuvwxyz23456789"[(idx * 7 + Date.now()) % 31]
-    ).join("");
-    setGeneratedKey(`loyal_ak_beta_${randomPart}`);
+    setGeneratedKey(res.plainKey);
     setCopiedKey(false);
-    onKeyCreated?.(trimmedName);
   };
 
   const handleCopyKey = async () => {
@@ -288,41 +271,6 @@ export function ConnectAiView({
 
           {/* Action rows matching SettingsRow rhythm */}
           <div className="flex flex-col px-2 pt-1">
-            {selected !== "dot" &&
-            ((selected === "other" && onPreviewPairing) ||
-              (selected !== "other" && onPreviewConsent)) ? (
-              <button
-                className="t-hover flex min-h-[60px] w-full items-center rounded-2xl px-4 text-left hover:bg-accent"
-                onClick={() =>
-                  selected === "other"
-                    ? onPreviewPairing?.()
-                    : onPreviewConsent?.(selected)
-                }
-                type="button"
-              >
-                <span className="mr-3 flex size-10 shrink-0 items-center justify-center rounded-[11px] bg-accent">
-                  <ThemedIcon
-                    className="size-5 text-foreground"
-                    src={`${ASSET_BASE}/settings/shield.svg`}
-                  />
-                </span>
-                <span className="min-w-0 flex-1 py-2">
-                  <span className="block font-medium text-[16px] text-foreground leading-5 tracking-[-0.176px]">
-                    {selected === "other"
-                      ? "Preview device pairing"
-                      : `Preview ${preset.shortLabel} consent`}
-                  </span>
-                  <span className="mt-0.5 block text-[13px] text-muted-foreground leading-4">
-                    See the exact permission sheet you&apos;ll approve in Loyal
-                  </span>
-                </span>
-                <ChevronRight
-                  className="ml-2 shrink-0 text-tertiary"
-                  size={20}
-                />
-              </button>
-            ) : null}
-
             <button
               aria-expanded={manualOpen}
               className="t-hover flex min-h-[60px] w-full items-center rounded-2xl px-4 text-left hover:bg-accent"

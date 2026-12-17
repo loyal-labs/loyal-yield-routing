@@ -6,7 +6,7 @@ import { InfoTooltip } from "@/components/wallet-workspace/facelift/info-tooltip
 import { ThemedIcon } from "@/components/wallet-workspace/facelift/themed-icon";
 import styles from "@/components/wallet-workspace/facelift/earn-max-invite-pane.module.css";
 
-import { ASSISTANT_PRESETS, PREVIEW_INVITE_CODE } from "../data/assistants";
+import { ASSISTANT_PRESETS } from "../data/assistants";
 import type { AssistantId, BetaRedeemResult } from "../types";
 
 const ASSET_BASE = "/wallet-workspace/facelift";
@@ -27,7 +27,6 @@ const ERROR_COPY: Record<Exclude<BetaRedeemResult, "admitted">, string> = {
 export function AgentBetaInviteGate({
   onBack,
   onOpenInfo,
-  isPreview,
   requiresSignIn = false,
   onSignIn,
   waitlisted,
@@ -38,7 +37,6 @@ export function AgentBetaInviteGate({
 }: {
   onBack?: () => void;
   onOpenInfo?: () => void;
-  isPreview: boolean;
   requiresSignIn?: boolean;
   onSignIn?: () => void;
   waitlisted: boolean;
@@ -324,24 +322,6 @@ export function AgentBetaInviteGate({
           )}
         </div>
 
-            {isPreview ? (
-              <div className="mt-6 flex items-center gap-2 text-[13px] text-muted-foreground">
-                <button
-                  className="t-hover rounded-full bg-accent px-3.5 py-1.5 font-medium text-foreground hover:bg-accent-selected"
-                  onClick={() => handleChange(PREVIEW_INVITE_CODE)}
-                  type="button"
-                >
-                  Use demo code {PREVIEW_INVITE_CODE}
-                </button>
-                <button
-                  className="t-hover rounded-full bg-accent px-3 py-1.5 text-muted-foreground hover:bg-accent-selected hover:text-foreground"
-                  onClick={() => handleChange("BAD000")}
-                  type="button"
-                >
-                  Test invalid
-                </button>
-              </div>
-            ) : null}
           </>
         )}
       </div>

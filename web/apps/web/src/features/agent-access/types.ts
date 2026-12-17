@@ -88,6 +88,5 @@ export type ApprovalScenario = {
   programIdShort: string;
   programVerified: boolean;
   aiSummaryNote: string;
-  canSimulateDrift?: boolean;
   driftedDeltaLabel?: string;
 };

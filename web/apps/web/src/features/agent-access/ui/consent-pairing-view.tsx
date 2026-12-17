@@ -3,14 +3,8 @@
 import { Check, X } from "lucide-react";
 import { useState } from "react";
 
-import { SheetReveal } from "@/components/wallet-workspace/facelift/sheet-reveal";
-import { SlidingTabs } from "@/components/wallet-workspace/facelift/sliding-tabs";
-import { useEscapeOverlay } from "@/components/wallet-workspace/facelift/escape-owner";
-
 import type { ApiGuardrails } from "../data/agent-api";
 import type { AssistantId } from "../types";
-
-const MODE_TABS = ["OAuth", "Device pairing"] as const;
 
 export type ConsentSubmission = {
   mode: "oauth" | "pairing";
@@ -19,29 +13,26 @@ export type ConsentSubmission = {
 };
 
 export function ConsentPairingView({
-  initialMode = "oauth",
+  mode,
   assistant = "chatgpt",
   agentName,
-  pairingCode = "ABCD-1234",
-  allowModeSwitch = true,
+  pairingCode = "",
   onApprove,
   onDeny,
   onClose,
   onComplete,
 }: {
-  initialMode?: "oauth" | "pairing";
+  mode: "oauth" | "pairing";
   assistant?: AssistantId;
   agentName?: string;
   pairingCode?: string;
-  allowModeSwitch?: boolean;
-  onApprove?: (
+  onApprove: (
     submission: ConsentSubmission
   ) => Promise<{ ok: true; redirectUrl?: string } | { ok: false; error: string }>;
   onDeny?: () => Promise<void> | void;
   onClose?: () => void;
   onComplete?: () => void;
 }) {
-  const [mode, setMode] = useState<"oauth" | "pairing">(initialMode);
   const [allowInternal, setAllowInternal] = useState(false);
   const [maxFeeBps, setMaxFeeBps] = useState(25);
   const [cooldownHours, setCooldownHours] = useState(24);
@@ -70,30 +61,18 @@ export function ConsentPairingView({
       reversalCooldownSec: cooldownHours * 3600,
     };
 
-    if (onApprove) {
-      setStep("signing");
-      const res = await onApprove({ mode, scopes, guardrails });
-      if (!res.ok) {
-        setStep("review");
-        setErrorMsg(res.error);
-        return;
-      }
-      if (res.redirectUrl) {
-        window.location.assign(res.redirectUrl);
-        return;
-      }
-      setStep("connected");
-      return;
-    }
-
-    if (!allowInternal) {
-      setStep("connected");
-      return;
-    }
     setStep("signing");
-    window.setTimeout(() => {
-      setStep("connected");
-    }, 750);
+    const res = await onApprove({ mode, scopes, guardrails });
+    if (!res.ok) {
+      setStep("review");
+      setErrorMsg(res.error);
+      return;
+    }
+    if (res.redirectUrl) {
+      window.location.assign(res.redirectUrl);
+      return;
+    }
+    setStep("connected");
   };
 
   const handleCancel = async () => {
@@ -107,21 +86,9 @@ export function ConsentPairingView({
     <div className="flex min-h-0 w-full flex-1 flex-col">
       <header className="flex w-full shrink-0 items-center justify-between gap-2 p-2">
         <div className="pl-2">
-          {allowModeSwitch ? (
-            <SlidingTabs
-              activeTab={mode === "pairing" ? "Device pairing" : "OAuth"}
-              onSelect={(tab) => {
-                setMode(tab === "Device pairing" ? "pairing" : "oauth");
-                setStep("review");
-                setErrorMsg(null);
-              }}
-              tabs={MODE_TABS}
-            />
-          ) : (
-            <span className="inline-flex rounded-full bg-accent px-3 py-1.5 font-medium text-[13px] text-foreground">
-              {mode === "pairing" ? "Device pairing" : "OAuth 2.1"}
-            </span>
-          )}
+          <span className="inline-flex rounded-full bg-accent px-3 py-1.5 font-medium text-[13px] text-foreground">
+            {mode === "pairing" ? "Device pairing" : "OAuth 2.1"}
+          </span>
         </div>
         {onClose ? (
           <button
@@ -333,42 +300,5 @@ export function ConsentPairingView({
         </div>
       ) : null}
     </div>
-  );
-}
-
-export function AgentConsentSheet({
-  isOpen,
-  mode,
-  assistant,
-  pairingCode = "XY77-KP29",
-  onClose,
-  onComplete,
-}: {
-  isOpen: boolean;
-  mode: "oauth" | "pairing";
-  assistant: AssistantId;
-  pairingCode?: string;
-  onClose: () => void;
-  onComplete?: () => void;
-}) {
-  useEscapeOverlay(isOpen, onClose);
-
-  return (
-    <SheetReveal
-      isOpen={isOpen}
-      label="Authorize AI assistant"
-      onClose={onClose}
-      scrimClassName="fixed inset-0 z-50 flex bg-black/20 p-2 backdrop-blur-[4px] max-[795px]:items-end max-[795px]:p-0"
-      sheetClassName="ml-auto flex h-full w-[400px] min-w-0 flex-col overflow-clip rounded-3xl bg-card max-[795px]:max-h-[92dvh] max-[795px]:w-full max-[795px]:rounded-b-none max-[795px]:shadow-[0px_-10px_40px_-10px_rgba(0,0,0,0.2)]"
-    >
-      <ConsentPairingView
-        assistant={assistant}
-        initialMode={mode}
-        key={`${mode}-${assistant}`}
-        onClose={onClose}
-        onComplete={onComplete ?? onClose}
-        pairingCode={pairingCode}
-      />
-    </SheetReveal>
   );
 }

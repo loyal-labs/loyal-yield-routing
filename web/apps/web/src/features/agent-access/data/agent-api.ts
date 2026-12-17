@@ -577,7 +577,6 @@ function mapApiIntent(raw: ApiApprovalIntent): LiveApprovalIntent {
     programIdShort: shortProgramId(primaryProgram.programId),
     programVerified: raw.allProgramsVerified,
     aiSummaryNote: raw.aiSummaryNote || raw.actionTitle,
-    canSimulateDrift: false,
     driftedDeltaLabel: driftedSummary,
   };
 
