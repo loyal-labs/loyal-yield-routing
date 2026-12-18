@@ -272,7 +272,50 @@ func (s *Service) handleToolMoveInternal(ctx context.Context, ac AuthContext, ra
 	}
 	needsPolicySetup := policyA == nil || (toIdx == 2 && policyB == nil) || (fromIdx == 2 && policyB == nil)
 	if needsPolicySetup {
-		warnings = append(warnings, fmt.Sprintf("Internal Moves Smart Account policy is not enabled yet. Enable it with 1 signature at %s/app/agents?view=hub.", s.appOrigin()))
+		warnings = append(warnings, fmt.Sprintf("Internal Moves Smart Account policy is not enabled yet. Enable it with 1 signature at %s/app/agents.", s.appOrigin()))
+	}
+
+	// Check source vault live balance & Earn deployed-vs-idle availability
+	var (
+		balanceKnown            bool
+		sourceAvailableUSDC     float64
+		sourceIdleUSDC          float64
+		sourceDeployedUSDC      float64
+		sufficientBalance       = true
+		requiresEarnUnwindInApp bool
+	)
+	if s.portfolio != nil {
+		liveReader, isLive := s.portfolio.(*LivePortfolioReader)
+		hasLiveSources := !isLive || liveReader.Chain != nil || liveReader.YieldDB != nil || liveReader.EarnMax != nil
+		if hasLiveSources {
+			if overview, ovErr := s.portfolio.AccountOverview(ctx, ac.WalletAddress, ac.SettingsPDA); ovErr == nil {
+				for _, v := range overview.Vaults {
+					if v.VaultIndex != fromIdx {
+						continue
+					}
+					if v.Status == "unavailable" {
+						break
+					}
+					balanceKnown = true
+					sourceAvailableUSDC = v.UsdcBalance
+					if v.IdleUsdc != nil {
+						sourceIdleUSDC = *v.IdleUsdc
+					}
+					if v.DeployedUsdc != nil {
+						sourceDeployedUSDC = *v.DeployedUsdc
+					}
+					requestedUSDC := float64(amountRaw) / 1e6
+					if requestedUSDC > sourceAvailableUSDC+0.005 {
+						sufficientBalance = false
+						warnings = append(warnings, fmt.Sprintf("Insufficient balance in %s: requested $%.2f but available balance is $%.2f.", fromLabel, requestedUSDC, sourceAvailableUSDC))
+					} else if fromIdx == 1 && s.cfg.Vault1Handoff == nil && v.IdleUsdc != nil && requestedUSDC > sourceIdleUSDC+0.005 {
+						requiresEarnUnwindInApp = true
+						warnings = append(warnings, fmt.Sprintf("Only $%.2f is idle in Earn ($%.2f is currently deployed in Kamino lending). Autonomous Kamino unwind from Earn is not yet enabled — withdraw from Earn to Cash in the Loyal app at %s/app/earn, or move from Earn MAX / Cash instead.", sourceIdleUSDC, sourceDeployedUSDC, s.appOrigin()))
+					}
+					break
+				}
+			}
+		}
 	}
 
 	now := s.nowUTC()
@@ -284,28 +327,43 @@ func (s *Service) handleToolMoveInternal(ctx context.Context, ac AuthContext, ra
 	formattedAmt := txguard.FormatRawAmount(amountRaw, 6)
 	if mode == "preview" {
 		resp := map[string]any{
-			"mode":                      "preview",
-			"action":                    "move",
-			"from_account":              fromLabel,
-			"to_account":                toLabel,
-			"amount_usdc":               formattedAmt,
-			"entry_fee_bps":             emPrev.EntryFeeBps,
-			"entry_fee_usd":             fmt.Sprintf("%.2f", emPrev.EntryFeeUSD),
-			"source_apy_pct":            emPrev.SourceAPYPct,
-			"target_apy_pct":            emPrev.TargetAPYPct,
-			"estimated_break_even_days": emPrev.BreakEvenDays,
-			"liquidity_note":            emPrev.LiquidityNote,
-			"waiting_nav_publication":   emPrev.WaitingNAVPublication,
-			"allowed_by_guardrails":     guard.Allowed,
-			"guardrail_refusal_code":    guard.Code,
-			"requires_policy_setup":     needsPolicySetup,
-			"requires_earn_onboarding":  needsEarnOnboarding,
-			"daily_used_usd":            fmt.Sprintf("%.2f", guard.DailyUsedUSD),
-			"daily_cap_usd":             fmt.Sprintf("%.2f", guard.DailyCapUSD),
-			"warnings":                  warnings,
+			"mode":                        "preview",
+			"action":                      "move",
+			"from_account":                fromLabel,
+			"to_account":                  toLabel,
+			"amount_usdc":                 formattedAmt,
+			"entry_fee_bps":               emPrev.EntryFeeBps,
+			"entry_fee_usd":               fmt.Sprintf("%.2f", emPrev.EntryFeeUSD),
+			"source_apy_pct":              emPrev.SourceAPYPct,
+			"target_apy_pct":              emPrev.TargetAPYPct,
+			"estimated_break_even_days":   emPrev.BreakEvenDays,
+			"liquidity_note":              emPrev.LiquidityNote,
+			"waiting_nav_publication":     emPrev.WaitingNAVPublication,
+			"allowed_by_guardrails":       guard.Allowed,
+			"guardrail_refusal_code":      guard.Code,
+			"requires_policy_setup":       needsPolicySetup,
+			"requires_earn_onboarding":    needsEarnOnboarding,
+			"requires_earn_unwind_in_app": requiresEarnUnwindInApp,
+			"sufficient_balance":          sufficientBalance,
+			"daily_used_usd":              fmt.Sprintf("%.2f", guard.DailyUsedUSD),
+			"daily_cap_usd":               fmt.Sprintf("%.2f", guard.DailyCapUSD),
+			"warnings":                    warnings,
 		}
-		summary := fmt.Sprintf("Previewed moving %s USDC from %s to %s (entry fee: %d bps / $%.2f, break-even: ~%d days, guardrails ok: %v).",
-			formattedAmt, fromLabel, toLabel, emPrev.EntryFeeBps, emPrev.EntryFeeUSD, emPrev.BreakEvenDays, guard.Allowed)
+		if balanceKnown {
+			resp["source_available_usdc"] = fmt.Sprintf("%.2f", sourceAvailableUSDC)
+			if fromIdx == 1 {
+				resp["source_idle_usdc"] = fmt.Sprintf("%.2f", sourceIdleUSDC)
+				resp["source_deployed_usdc"] = fmt.Sprintf("%.2f", sourceDeployedUSDC)
+			}
+		}
+		var summary string
+		if toIdx == 2 {
+			summary = fmt.Sprintf("Previewed moving %s USDC from %s to %s (entry fee: %d bps / $%.2f, break-even: ~%d days, guardrails ok: %v, sufficient balance: %v).",
+				formattedAmt, fromLabel, toLabel, emPrev.EntryFeeBps, emPrev.EntryFeeUSD, emPrev.BreakEvenDays, guard.Allowed, sufficientBalance)
+		} else {
+			summary = fmt.Sprintf("Previewed moving %s USDC from %s to %s (guardrails ok: %v, sufficient balance: %v, policy ready: %v).",
+				formattedAmt, fromLabel, toLabel, guard.Allowed, sufficientBalance, !needsPolicySetup)
+		}
 		return resp, summary, nil
 	}
 
@@ -318,6 +376,12 @@ func (s *Service) handleToolMoveInternal(ctx context.Context, ac AuthContext, ra
 	idemp := strings.TrimSpace(args.IdempotencyKey)
 	if idemp == "" {
 		return nil, "", fmt.Errorf("idempotency_key is required in execute mode")
+	}
+	if !sufficientBalance {
+		return nil, "", fmt.Errorf("insufficient_balance: requested %s USDC from %s but available balance is $%.2f", formattedAmt, fromLabel, sourceAvailableUSDC)
+	}
+	if requiresEarnUnwindInApp {
+		return nil, "", fmt.Errorf("earn_deployed_unwind_required: only $%.2f is idle in Earn ($%.2f is deployed in Kamino lending); withdraw from Earn at %s/app/earn first", sourceIdleUSDC, sourceDeployedUSDC, s.appOrigin())
 	}
 	if needsEarnOnboarding {
 		return nil, "", fmt.Errorf("earn_onboarding_required: enable Earn at %s/app/earn first", s.appOrigin())

@@ -154,6 +154,7 @@ func main() {
 
 	portfolio := &agentmcp.LivePortfolioReader{
 		Chain:   rpcClient,
+		YieldDB: yieldDB,
 		EarnMax: emReader,
 		Store:   store,
 	}

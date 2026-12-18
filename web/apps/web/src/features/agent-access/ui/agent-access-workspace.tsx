@@ -28,6 +28,7 @@ import {
   fetchPendingAgentIntents,
   inspectAgentIntent,
   prepareAgentPoliciesRevoke,
+  prepareInternalMovesPolicySetup,
   prepareOpenCapPolicySetup,
   revokeAgentGrant,
   setAgentGrantPaused,
@@ -311,6 +312,28 @@ export function AgentAccessWorkspace({
     void refreshLiveGrants();
   };
 
+  const handleActivateInternalMovesPolicy = async (): Promise<
+    string | null
+  > => {
+    const prep = await prepareInternalMovesPolicySetup();
+    if (!prep.ok) return prep.error;
+    if (prep.data.unsignedTxBase64) {
+      try {
+        const sig = await signAndSendBase64Tx(prep.data.unsignedTxBase64);
+        const pdas = prep.data.policies.map((p) => p.policyPda);
+        if (pdas.length > 0) {
+          await confirmAgentPoliciesActivated(pdas, sig);
+        }
+      } catch (err) {
+        return err instanceof Error
+          ? err.message
+          : "Wallet signature cancelled";
+      }
+    }
+    await refreshLiveGrants();
+    return null;
+  };
+
   const handleRevokeOnChainPolicies = async () => {
     const activePdas = livePolicies
       .filter((p) => p.status === "active")
@@ -485,6 +508,18 @@ export function AgentAccessWorkspace({
     isSignedIn && (betaStatus.admitted || betaStatus.gateMode === "open");
   const selectedGrant =
     grants.find((item) => item.id === selectedGrantId) ?? null;
+  const hasInternalScopeGrant = grants.some((g) =>
+    g.scopes.includes("internal")
+  );
+  const hasActiveInternalTransferPolicy = livePolicies.some(
+    (p) => p.status === "active" && p.policyKind === "internal_transfer"
+  );
+  const hasActiveEarnMaxPolicy = livePolicies.some(
+    (p) => p.status === "active" && p.policyKind === "earn_max_voltr"
+  );
+  const needsInternalMovesPolicySetup =
+    hasInternalScopeGrant &&
+    (!hasActiveInternalTransferPolicy || !hasActiveEarnMaxPolicy);
 
   return (
     <>
@@ -538,6 +573,8 @@ export function AgentAccessWorkspace({
                 activity={activity}
                 allPaused={allPaused}
                 grants={grants}
+                needsInternalPolicySetup={needsInternalMovesPolicySetup}
+                onActivateInternalPolicy={handleActivateInternalMovesPolicy}
                 onBack={onBack}
                 onOpenConnect={() => setSubView("connect")}
                 onOpenInfo={() => setInfoSheetOpen(true)}
