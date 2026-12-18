@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.2" baseProfile="tiny-ps" viewBox="0 0 512 512" width="512" height="512">
+  <title>Loyal</title>
+  <rect width="512" height="512" fill="#F9363C"/>
+  <path d="M86 306C86 225.37 162.11 160 256 160C349.89 160 426 225.37 426 306Z" fill="#FFFFFF"/>
+  <circle cx="256" cy="233" r="73" fill="#000000"/>
+</svg>
