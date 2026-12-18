@@ -148,7 +148,11 @@ func (r *Revalidator) prepareSameMint(ctx context.Context, cluster string, lease
 			return out, "lease_check", err
 		}
 	}
-	route, err := BuildSameMintRoute(input)
+	extraReserves, err := r.loadExtraDepositReserves(ctx, input)
+	if err != nil {
+		return out, "klend_build", err
+	}
+	route, err := buildSameMintRoute(input, extraReserves)
 	if err != nil {
 		return out, "klend_build", err
 	}
@@ -172,7 +176,7 @@ func (r *Revalidator) prepareSameMint(ctx context.Context, cluster string, lease
 	blockhash := hash.String()
 	out.LastValidBlockHeight = int64(lastValidBlockHeight)
 	out.FeePayer = r.feePayer(ctx, cluster, lease, !input.setup())
-	manifest, err := sameMintRouteALTManifest(input, policies.settings, lease.PolicyAccount, lease.SetupPolicyAccount, out.FeePayer, body)
+	manifest, err := sameMintRouteALTManifest(input, extraReserves, policies.settings, lease.PolicyAccount, lease.SetupPolicyAccount, out.FeePayer, body)
 	if err != nil {
 		return out, "alt_manifest", err
 	}
@@ -329,12 +333,65 @@ func wrapSameMintRoute(route []RouteInstruction, signer string, vaultIndex uint8
 	return body, used, nil
 }
 
-func sameMintRouteALTManifest(input KaminoSameMintRouteRequest, settings, routePolicy, setupPolicy, feePayer string, body []RouteInstruction) (ALTManifest, error) {
+func sameMintRouteALTManifest(input KaminoSameMintRouteRequest, extraReserves map[string]KaminoPositionAccounts, settings, routePolicy, setupPolicy, feePayer string, body []RouteInstruction) (ALTManifest, error) {
 	policies := []string{routePolicy}
 	if setupPolicy != "" && setupPolicy != routePolicy {
 		policies = append(policies, setupPolicy)
 	}
-	return buildRouteALTManifest(input, settings, policies, feePayer, body, nil, true)
+	return buildRouteALTManifest(input, settings, policies, feePayer, body, nil, true, extraReserves)
+}
+
+func (r *Revalidator) loadExtraDepositReserves(ctx context.Context, input KaminoSameMintRouteRequest) (map[string]KaminoPositionAccounts, error) {
+	if len(input.Source.ObligationBorrowReserves) > 0 || len(input.Target.ObligationBorrowReserves) > 0 {
+		return nil, nil
+	}
+	expectedMarket := map[string]string{}
+	extraAddrs := make([]string, 0)
+	collect := func(reserves []string, market string) error {
+		for _, addr := range reserves {
+			if addr == input.Source.Reserve || addr == input.Target.Reserve {
+				continue
+			}
+			if prev, seen := expectedMarket[addr]; seen {
+				if prev != market {
+					return fmt.Errorf("extra obligation reserve %s spans multiple markets", addr)
+				}
+				continue
+			}
+			expectedMarket[addr] = market
+			extraAddrs = append(extraAddrs, addr)
+		}
+		return nil
+	}
+	if err := collect(input.Source.ObligationDepositReserves, input.Source.Market); err != nil {
+		return nil, err
+	}
+	if err := collect(input.Target.ObligationDepositReserves, input.Target.Market); err != nil {
+		return nil, err
+	}
+	if len(extraAddrs) == 0 {
+		return nil, nil
+	}
+	slices.Sort(extraAddrs)
+	_, accounts, err := ReadAccounts(ctx, r.rpc, extraAddrs, rpc.CommitmentConfirmed, 0)
+	if err != nil {
+		return nil, fmt.Errorf("read extra obligation reserves: %w", err)
+	}
+	out := make(map[string]KaminoPositionAccounts, len(extraAddrs))
+	for i, addr := range extraAddrs {
+		if accounts[i] == nil {
+			return nil, fmt.Errorf("extra obligation reserve %s is absent", addr)
+		}
+		id, err := DecodeReserveIdentity(accounts[i])
+		if err != nil {
+			return nil, fmt.Errorf("decode extra obligation reserve %s: %w", addr, err)
+		}
+		if id.Reserve != addr || id.Market != expectedMarket[addr] {
+			return nil, fmt.Errorf("extra obligation reserve %s identity or market mismatch", addr)
+		}
+		out[addr] = id
+	}
+	return out, nil
 }
 
 func preserveCanonicalPlan(original json.RawMessage, preparation *RoutePreparation, evidenceField string) error {

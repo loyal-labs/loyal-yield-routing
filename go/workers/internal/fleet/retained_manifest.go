@@ -165,7 +165,7 @@ func leadingAdvanceNonceAccount(instructions []RouteInstruction) (string, bool) 
 	return "", false
 }
 
-func buildRouteALTManifest(input KaminoSameMintRouteRequest, settings string, policies []string, payer string, instructions []RouteInstruction, validatedSwap *RouteInstruction, includeKLend bool) (ALTManifest, error) {
+func buildRouteALTManifest(input KaminoSameMintRouteRequest, settings string, policies []string, payer string, instructions []RouteInstruction, validatedSwap *RouteInstruction, includeKLend bool, extraReserves ...map[string]KaminoPositionAccounts) (ALTManifest, error) {
 	type requirement struct {
 		key      [32]byte
 		class    byte
@@ -239,6 +239,34 @@ func buildRouteALTManifest(input KaminoSameMintRouteRequest, settings string, po
 			for _, key := range append(append([]string{}, p.ObligationDepositReserves...), p.ObligationBorrowReserves...) {
 				if err := add(key, 1, 2); err != nil {
 					return ALTManifest{}, err
+				}
+			}
+		}
+		for _, extraMap := range extraReserves {
+			keys := make([]string, 0, len(extraMap))
+			for addr := range extraMap {
+				keys = append(keys, addr)
+			}
+			sort.Strings(keys)
+			for _, addr := range keys {
+				extra := extraMap[addr]
+				for _, x := range []struct {
+					key        string
+					class, tag byte
+				}{
+					{extra.Market, 1, 0},
+					{extra.Reserve, 1, 2},
+					{extra.PythOracle, 1, 7},
+					{extra.SwitchboardPriceOracle, 1, 7},
+					{extra.SwitchboardTWAPOracle, 1, 7},
+					{extra.ScopePrices, 1, 8},
+				} {
+					if x.key == "" || x.key == "11111111111111111111111111111111" {
+						continue
+					}
+					if err := add(x.key, x.class, x.tag); err != nil {
+						return ALTManifest{}, err
+					}
 				}
 			}
 		}
