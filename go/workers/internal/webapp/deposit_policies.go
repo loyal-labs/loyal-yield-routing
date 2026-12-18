@@ -137,6 +137,10 @@ func (h earnRoutes) registerPoliciesPrepare(api huma.API) {
 func (h earnRoutes) earnPoliciesPrepare(ctx context.Context, in *earnPoliciesPrepareInput) (*earnPoliciesPrepareOutput, error) {
 	account, err := h.account(ctx, in.SessionInput)
 	if err != nil {
+		var refused *routeError
+		if errors.As(err, &refused) {
+			return nil, refused
+		}
 		if refused, ok := authRefusal(err); ok {
 			return nil, refused
 		}

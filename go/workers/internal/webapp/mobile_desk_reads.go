@@ -179,7 +179,7 @@ func (h earnRoutes) deskHoldings(ctx context.Context, in *deskHoldingsRequest) (
 	}
 	body, err := h.deskHoldingsRead(ctx, wallet)
 	if err != nil {
-		slog.Error("[mobile-earn-holdings] read failed", "error", err, "walletAddress", wallet.String())
+		slog.Warn("[mobile-earn-holdings] read failed", "error", err, "walletAddress", wallet.String())
 		return nil, earnError(http.StatusBadGateway, "earn_holdings_failed", "Failed to load Earn holdings.")
 	}
 	return &deskHoldingsOutput{CacheControl: perWalletCacheControl(), Body: body}, nil
