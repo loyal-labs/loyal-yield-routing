@@ -26,6 +26,8 @@ type CreateInvitesResult = {
 type ActionResult = {
   error?: string;
   success?: boolean;
+  emailSent?: boolean;
+  emailWarning?: string;
 };
 
 function generateCode(): { code: string; hash: string; prefix: string } {

@@ -6,8 +6,13 @@ export type AgentBetaStatus = {
   admitted: boolean;
   gateMode: AgentBetaGateMode;
   waitlisted: boolean;
+  hasEmail: boolean;
   preferredAssistant?: AssistantId | null;
 };
+
+export type BetaWaitlistJoinResult =
+  | { ok: true; hasEmail: boolean }
+  | { ok: false; error: string };
 
 export type BetaRedeemResult =
   | "admitted"

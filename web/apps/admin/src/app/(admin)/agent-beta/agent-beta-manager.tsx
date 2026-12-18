@@ -120,7 +120,13 @@ export function AgentBetaManager({
         setError(result.error);
         return;
       }
-      setMessage("Account added to Private Beta access.");
+      if (result.emailWarning) {
+        setMessage(`Account added to Private Beta access. ${result.emailWarning}`);
+      } else if (result.emailSent) {
+        setMessage("Account added to Private Beta access and invite email sent.");
+      } else {
+        setMessage("Account added to Private Beta access.");
+      }
       form.reset();
     });
   }
@@ -499,9 +505,21 @@ export function AgentBetaManager({
                                   setError(res.error);
                                   return;
                                 }
-                                setMessage(
-                                  `Approved ${row.email ?? shortAddr(row.walletAddress)} for Private Beta.`
-                                );
+                                const label =
+                                  row.email ?? shortAddr(row.walletAddress);
+                                if (res.emailWarning) {
+                                  setMessage(
+                                    `Approved ${label} for Private Beta. ${res.emailWarning}`
+                                  );
+                                } else if (res.emailSent) {
+                                  setMessage(
+                                    `Approved ${label} for Private Beta and sent invite email.`
+                                  );
+                                } else {
+                                  setMessage(
+                                    `Approved ${label} for Private Beta.`
+                                  );
+                                }
                               });
                             }}
                             size="sm"

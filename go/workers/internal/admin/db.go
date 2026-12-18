@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/db"
+	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/email"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/r2"
 )
 
@@ -20,6 +21,8 @@ type Deps struct {
 
 	R2                *r2.Config
 	ClickStackReadKey string
+	Email             email.Sender
+	AppURL            string
 }
 
 const readTimeout = 30 * time.Second

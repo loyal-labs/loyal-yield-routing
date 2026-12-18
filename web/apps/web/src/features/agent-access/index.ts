@@ -56,6 +56,7 @@ export type {
   ApprovalScenarioKind,
   AssistantId,
   BetaRedeemResult,
+  BetaWaitlistJoinResult,
   ConnectedAgentGrant,
   TrustedDestination,
 } from "./types";
