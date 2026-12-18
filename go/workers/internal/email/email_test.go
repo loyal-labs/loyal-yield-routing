@@ -89,6 +89,12 @@ func TestResendClientSend(t *testing.T) {
 	if !strings.Contains(gotBody["html"].(string), "https://app.askloyal.com/app/agents") {
 		t.Fatalf("expected agents url in html body")
 	}
+	if !strings.Contains(gotBody["html"].(string), "#F9363C") {
+		t.Fatalf("expected Loyal signature red button in html body")
+	}
+	if !strings.Contains(gotBody["html"].(string), "https://app.askloyal.com/email/agent-beta-mascot.png") {
+		t.Fatalf("expected mascot PNG url in html body")
+	}
 }
 
 func TestWaitlistApprovedMessageEscapesAndFormats(t *testing.T) {
