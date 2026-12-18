@@ -3,6 +3,7 @@ package backyard
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -189,5 +190,137 @@ func TestWithdrawalCostDatabaseDisclosedFailureAndManualLandingSatisfyProduction
 	}
 	if status != "manual_recovery" || intent != nil || len(simulation) != 0 || reason != "signed_wire_landed_after_simulation_disclosure" {
 		t.Fatal("unexpected landing fabricated prior simulation/broadcast intent")
+	}
+}
+
+func sizedV1SignedTransaction(t *testing.T, key ed25519.PrivateKey, targetWireBytes int) SignedTransaction {
+	t.Helper()
+	delegate := publicKeyFromBytes(key.Public().(ed25519.PublicKey))
+	var blockhash, program publicKey
+	blockhash[0], program[0] = 7, 9
+	base, err := compileV1Message(delegate, blockhash, []compiledInstruction{{program: program}}, executionBudget("", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pad := targetWireBytes - len(base) - ed25519.SignatureSize
+	if pad < 0 {
+		t.Fatalf("target wire size %d smaller than minimal v1 tx %d", targetWireBytes, len(base)+ed25519.SignatureSize)
+	}
+	message, err := compileV1Message(delegate, blockhash, []compiledInstruction{{program: program, data: bytes.Repeat([]byte{0xab}, pad)}}, executionBudget("", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := signMessage(key, delegate, message, encodeBase58(blockhash[:]), 99)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(signed.signedWire) != targetWireBytes {
+		t.Fatalf("signed wire len = %d, want %d", len(signed.signedWire), targetWireBytes)
+	}
+	return signed
+}
+
+func TestWithdrawalCostDatabasePersistsV1SignedWireAboveLegacyPacketLimit(t *testing.T) {
+	d := withdrawalCostTestDB(t)
+	ctx := context.Background()
+	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{41}, ed25519.SeedSize))
+	delegate := publicKeyFromBytes(key.Public().(ed25519.PublicKey))
+	effects, err := json.Marshal(ExpectedEffects{Schema: "loyal-backyard-rwa-expected-effects/v1", Conserved: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reserveOp := func(id string, signed SignedTransaction) PersistedOperation {
+		t.Helper()
+		participant := withdrawalCostParticipant{
+			Class: withdrawalOwnerDirect, User: "direct-user",
+			Receipt: "receipt-1", EscrowLP: 100, Payable: 1000, MaxCost: 6,
+		}
+		var err error
+		if participant.ID, err = participant.identity(); err != nil {
+			t.Fatal(err)
+		}
+		p := &withdrawalCostPreparation{
+			EffectiveLP: 100, MaxCost: 6, IncrementalCost: 0,
+			NetworkUSDC: withdrawalTestUSDC(1), NetworkLamports: 5000,
+			MessageSHA256: signed.messageSHA256,
+			Participants:  []withdrawalCostParticipant{participant},
+		}
+		if _, err := d.pool.Exec(ctx, `INSERT INTO loyal_yield.multiply_operations(operation_id,route_key,status,expected_effects) VALUES($1,$2,'decided','{}')`, id, rwa.RouteKey); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.reserveWithdrawalCostRecord(ctx, id, p); err != nil {
+			t.Fatal(err)
+		}
+		return PersistedOperation{Operation: Operation{ID: id, RouteKey: rwa.RouteKey}, Status: Decided, ExpectedEffects: []byte(`{}`)}
+	}
+
+	// Typical Backyard v1 DELEVER_ROUTE_STEP wire (> 1232 legacy packet cap).
+	deleverSigned := sizedV1SignedTransaction(t, key, 1722)
+	op := reserveOp("delever-v1-1722", deleverSigned)
+	if err := d.bindWithdrawalCostWire(ctx, op.ID, deleverSigned, effects); err != nil {
+		t.Fatalf("bindWithdrawalCostWire rejected 1722-byte v1 wire: %v", err)
+	}
+	var stored []byte
+	if err := d.pool.QueryRow(ctx, `SELECT signed_wire FROM loyal_yield.backyard_withdrawal_cost_operations WHERE operation_id=$1`, op.ID).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(stored, deleverSigned.signedWire) {
+		t.Fatal("stored 1722-byte v1 wire mismatch")
+	}
+	client := newFakeChain(t, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		body, _ := io.ReadAll(request.Body)
+		var q struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		if err := json.Unmarshal(body, &q); err != nil {
+			return nil, err
+		}
+		var result any
+		switch q.Method {
+		case "getEpochInfo":
+			result = map[string]any{"absoluteSlot": 77, "blockHeight": 1, "epoch": 1, "slotIndex": 1, "slotsInEpoch": 100}
+		case "getSignatureStatuses":
+			result = map[string]any{"context": map[string]any{"slot": 77}, "value": []any{nil}}
+		case "simulateTransaction":
+			result = map[string]any{"context": map[string]any{"slot": 77}, "value": map[string]any{"err": nil, "unitsConsumed": 1, "logs": []string{}}}
+		default:
+			return nil, fmt.Errorf("unexpected RPC %s", q.Method)
+		}
+		raw, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": q.ID, "result": result})
+		if err != nil {
+			return nil, err
+		}
+		return response(string(raw)), nil
+	}))
+	if handled, err := d.recoverDisclosedWithdrawalCostForDelegate(ctx, rwa.manifest, client, op, delegate); !handled || err != nil {
+		t.Fatalf("recovery of 1722-byte v1 wire failed: handled=%v err=%v", handled, err)
+	}
+	var status string
+	var promotedWire []byte
+	if err := d.pool.QueryRow(ctx, `SELECT status, signed_wire FROM loyal_yield.multiply_operations WHERE operation_id=$1`, op.ID).Scan(&status, &promotedWire); err != nil {
+		t.Fatal(err)
+	}
+	if status != "signed" || !bytes.Equal(promotedWire, deleverSigned.signedWire) {
+		t.Fatalf("recovered operation mismatch: status=%s wireLen=%d", status, len(promotedWire))
+	}
+
+	// Exact Solana v1 ceiling (4096 bytes) must persist.
+	maxSigned := sizedV1SignedTransaction(t, key, maxTransactionBytes)
+	maxOp := reserveOp("delever-v1-4096", maxSigned)
+	if err := d.bindWithdrawalCostWire(ctx, maxOp.ID, maxSigned, effects); err != nil {
+		t.Fatalf("bindWithdrawalCostWire rejected %d-byte v1 wire: %v", maxTransactionBytes, err)
+	}
+
+	// Oversized wire (4097 bytes) must be rejected by both Go and Postgres.
+	oversized := maxSigned
+	oversized.signedWire = append(append([]byte(nil), maxSigned.signedWire...), 0)
+	oversized.signedWireSHA256 = sha256Bytes(oversized.signedWire)
+	overOp := reserveOp("delever-v1-4097", oversized)
+	if err := d.bindWithdrawalCostWire(ctx, overOp.ID, oversized, effects); err == nil {
+		t.Fatalf("bindWithdrawalCostWire accepted %d-byte wire above v1 max", len(oversized.signedWire))
+	}
+	if _, err := d.pool.Exec(ctx, `UPDATE loyal_yield.backyard_withdrawal_cost_operations SET signed_wire_sha256=$2,signed_wire=$3,transaction_signature=$4,recent_blockhash=$5,last_valid_block_height=$6,expected_effects=$7 WHERE operation_id=$1`, overOp.ID, oversized.signedWireSHA256, oversized.signedWire, oversized.transactionSignature, oversized.recentBlockhash, oversized.lastValidBlockHeight, effects); err == nil || !strings.Contains(err.Error(), "backyard_withdrawal_cost_operations_signed_wire_check") {
+		t.Fatalf("postgres accepted or misclassified %d-byte wire: %v", len(oversized.signedWire), err)
 	}
 }
