@@ -213,6 +213,50 @@ def vault_snapshot(family, since):
     return json.loads(raw)
 
 
+MIGRATION_QUERIES = {
+    'yield': (
+        'loyal_yield_prod',
+        "BEGIN READ ONLY;\n"
+        "SET LOCAL statement_timeout = 10000;\n"
+        "SELECT COALESCE(json_object_agg(version::text, json_build_object('name', name, 'checksum', checksum)), '{}'::json)\n"
+        "FROM loyal_yield.schema_migrations;\n"
+        "COMMIT;\n",
+    ),
+    'timescale': (
+        'kamino_timescale',
+        "BEGIN READ ONLY;\n"
+        "SET LOCAL statement_timeout = 10000;\n"
+        "SELECT COALESCE(json_object_agg(version::text, json_build_object('name', name, 'checksum', checksum)), '{}'::json)\n"
+        "FROM loyal.timescale_schema_migrations;\n"
+        "COMMIT;\n",
+    ),
+    'app': (
+        'loyal_app',
+        "BEGIN READ ONLY;\n"
+        "SET LOCAL statement_timeout = 10000;\n"
+        "SELECT COALESCE(json_agg(hash ORDER BY id), '[]'::json)\n"
+        "FROM drizzle.__drizzle_migrations;\n"
+        "COMMIT;\n",
+    ),
+}
+
+
+def migrations_snapshot():
+    env = {key: value for key, value in os.environ.items() if not key.startswith('PG')}
+    env['PGAPPNAME'] = 'loyal-rollout-check'
+    result = {}
+    for name, (database, query) in MIGRATION_QUERIES.items():
+        raw = command('runuser', '-u', 'postgres', '--',
+                      'psql', '-X', '-qAt', '-w', '-v', 'ON_ERROR_STOP=1', '-d', database,
+                      input=query, env=env)
+        require(bool(raw.strip()), f'{name}: migration ledger unavailable')
+        parsed = json.loads(raw)
+        expected_type = list if name == 'app' else dict
+        require(isinstance(parsed, expected_type), f'{name}: unexpected migration ledger shape')
+        result[name] = parsed
+    return result
+
+
 def metrics(family):
     with urllib.request.urlopen(f'http://127.0.0.1:{METRICS_PORTS[family]}/metrics', timeout=10) as response:
         text = response.read().decode()
@@ -395,12 +439,17 @@ def watch(family, sha, baseline, seconds=120):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=('snapshot', 'database', 'watch'))
-    parser.add_argument('family', choices=FAMILIES)
+    parser.add_argument('mode', choices=('snapshot', 'database', 'watch', 'migrations'))
+    parser.add_argument('family', nargs='?', choices=FAMILIES)
     parser.add_argument('--since', type=float)
     parser.add_argument('--sha')
     parser.add_argument('--baseline')
     args = parser.parse_args()
+    if args.mode == 'migrations':
+        require(args.family is None, 'migrations does not take a family')
+        print(json.dumps(migrations_snapshot(), sort_keys=True))
+        return
+    require(args.family is not None, f'{args.mode} requires a family')
     if args.mode != 'database':
         configuration(args.family)
     if args.mode == 'snapshot' and args.family == 'web':
