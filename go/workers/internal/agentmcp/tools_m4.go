@@ -126,15 +126,19 @@ func (s *Service) PrepareOpenCapPolicySetup(ctx context.Context, wallet, setting
 	}
 
 	// Collect any active open_spending_cap policies to remove atomically.
+	// Squads ExecuteSettingsTransactionSync requires PolicyCreate BEFORE
+	// PolicyRemove so rent refund doesn't precede SystemProgram::CreateAccount
+	// CPI (which fails Solana's balance check with UnbalancedInstruction).
 	existing, _ := s.store.ListSquadsPoliciesByWallet(ctx, wallet)
-	var actions []squads.EncodedSettingsAction
+	var createActions []squads.EncodedSettingsAction
+	var removeActions []squads.EncodedSettingsAction
 	var removedPDAs []string
 	for _, p := range existing {
 		if p.PolicyKind == PolicyKindOpenSpendingCap && p.Status == "active" {
 			pk, pErr := solana.PublicKeyFromBase58(p.PolicyPDA)
 			if pErr == nil {
 				if act, aErr := squads.EncodePolicyRemoveAction(pk); aErr == nil {
-					actions = append(actions, act)
+					removeActions = append(removeActions, act)
 					removedPDAs = append(removedPDAs, p.PolicyPDA)
 				}
 			}
@@ -180,7 +184,7 @@ func (s *Service) PrepareOpenCapPolicySetup(ctx context.Context, wallet, setting
 		if err != nil {
 			return PreparePolicyTxResponse{}, err
 		}
-		actions = append(actions, actC1)
+		createActions = append(createActions, actC1)
 
 		rec, err := s.store.UpsertSquadsPolicy(ctx, SquadsPolicyRecord{
 			WalletAddress:  wallet,
@@ -205,10 +209,12 @@ func (s *Service) PrepareOpenCapPolicySetup(ctx context.Context, wallet, setting
 			return PreparePolicyTxResponse{}, err
 		}
 		createdPolicies = append(createdPolicies, rec)
-	} else if len(actions) == 0 {
+	} else if len(removeActions) == 0 {
 		// Nothing active on-chain to remove; return clean empty response
 		return PreparePolicyTxResponse{}, nil
 	}
+
+	actions := append(createActions, removeActions...)
 
 	rentPayer := s.cfg.FeePayer
 	if rentPayer.IsZero() {
@@ -223,9 +229,10 @@ func (s *Service) PrepareOpenCapPolicySetup(ctx context.Context, wallet, setting
 		return PreparePolicyTxResponse{}, err
 	}
 	return PreparePolicyTxResponse{
-		UnsignedTxBase64: base64.StdEncoding.EncodeToString(wire),
-		Policies:         createdPolicies,
-		CoSignerPubkey:   cosignerPubStr,
+		UnsignedTxBase64:  base64.StdEncoding.EncodeToString(wire),
+		Policies:          createdPolicies,
+		RevokedPolicyPDAs: removedPDAs,
+		CoSignerPubkey:    cosignerPubStr,
 	}, nil
 }
 
@@ -265,15 +272,17 @@ func (s *Service) PrepareTrustedDestinationsPolicySetup(ctx context.Context, wal
 		}
 	}
 
-	// Atomically remove prior active Policy C2 if present.
+	// Atomically remove prior active Policy C2 if present (after PolicyCreate
+	// so Squads ExecuteSettingsTransactionSync never hits UnbalancedInstruction).
 	existing, _ := s.store.ListSquadsPoliciesByWallet(ctx, wallet)
-	var actions []squads.EncodedSettingsAction
+	var createActions []squads.EncodedSettingsAction
+	var removeActions []squads.EncodedSettingsAction
 	var removedPDAs []string
 	for _, p := range existing {
 		if p.PolicyKind == PolicyKindTrustedDestinations && p.Status == "active" {
 			if pk, pErr := solana.PublicKeyFromBase58(p.PolicyPDA); pErr == nil {
 				if act, aErr := squads.EncodePolicyRemoveAction(pk); aErr == nil {
-					actions = append(actions, act)
+					removeActions = append(removeActions, act)
 					removedPDAs = append(removedPDAs, p.PolicyPDA)
 				}
 			}
@@ -319,7 +328,7 @@ func (s *Service) PrepareTrustedDestinationsPolicySetup(ctx context.Context, wal
 		if err != nil {
 			return PreparePolicyTxResponse{}, err
 		}
-		actions = append(actions, actC2)
+		createActions = append(createActions, actC2)
 
 		destStrings := make([]string, 0, len(pubkeys))
 		for _, pk := range pubkeys {
@@ -349,9 +358,11 @@ func (s *Service) PrepareTrustedDestinationsPolicySetup(ctx context.Context, wal
 			return PreparePolicyTxResponse{}, err
 		}
 		createdPolicies = append(createdPolicies, rec)
-	} else if len(actions) == 0 {
+	} else if len(removeActions) == 0 {
 		return PreparePolicyTxResponse{}, nil
 	}
+
+	actions := append(createActions, removeActions...)
 
 	rentPayer := s.cfg.FeePayer
 	if rentPayer.IsZero() {
@@ -366,9 +377,10 @@ func (s *Service) PrepareTrustedDestinationsPolicySetup(ctx context.Context, wal
 		return PreparePolicyTxResponse{}, err
 	}
 	return PreparePolicyTxResponse{
-		UnsignedTxBase64: base64.StdEncoding.EncodeToString(wire),
-		Policies:         createdPolicies,
-		CoSignerPubkey:   cosignerPubStr,
+		UnsignedTxBase64:  base64.StdEncoding.EncodeToString(wire),
+		Policies:          createdPolicies,
+		RevokedPolicyPDAs: removedPDAs,
+		CoSignerPubkey:    cosignerPubStr,
 	}, nil
 }
 

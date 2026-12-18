@@ -10,7 +10,6 @@ import (
 const (
 	policyCreationInternalFundTransfer byte = 0
 	policyCreationSpendingLimit        byte = 1
-	policyCreationProgramInteraction   byte = 4
 
 	policyPayloadInternalFundTransfer byte = 0
 	policyPayloadSpendingLimit        byte = 2
@@ -115,9 +114,13 @@ type EarnMaxVoltrPolicyParams struct {
 	ExpiresUnix    *int64
 }
 
-// EncodeEarnMaxVoltrPolicyAction builds Policy B: a compact ProgramInteraction
-// policy on Vault 2 strictly pinning Voltr deposit_vault, request_withdraw_vault,
-// and withdraw_vault to the user's own Vault 2 accounts (zero Kamino constraints).
+// EncodeEarnMaxVoltrPolicyAction builds Policy B: a mainnet-compatible
+// LegacyProgramInteraction (tag 3) policy on Vault 2 strictly pinning Voltr
+// deposit_vault, request_withdraw_vault, and withdraw_vault to the user's own
+// Vault 2 accounts (zero Kamino constraints). Voltr-derived PDAs (escrow LP
+// and receipt) are enforced on-chain from (voltrVault, Vault2) and omitted to
+// keep the 1-signature Policy A + Policy B bundle safely under 1232 bytes even
+// with wallet-injected ComputeBudget instructions.
 func EncodeEarnMaxVoltrPolicyAction(p EarnMaxVoltrPolicyParams) (EncodedSettingsAction, error) {
 	if p.Settings.IsZero() || p.Delegate.IsZero() || p.PolicySeed == 0 || p.Vault2.IsZero() || p.Vault2USDCATA.IsZero() || p.Vault2LPATA.IsZero() || p.Vault2Receipt.IsZero() {
 		return EncodedSettingsAction{}, errors.New("earn max voltr policy requires settings, delegate, seed, and user Vault 2 accounts")
@@ -145,15 +148,13 @@ func EncodeEarnMaxVoltrPolicyAction(p EarnMaxVoltrPolicyParams) (EncodedSettings
 				{DataOffset: 0, DataValue: DataValueView{Kind: ValueBytes, Bytes: VoltrDepositVaultDisc}, Operator: OpEquals},
 			},
 		},
-		// Constraint 1: Voltr request_withdraw_vault (Vault 2 LP -> Vault 2 Escrow LP + Receipt only)
+		// Constraint 1: Voltr request_withdraw_vault (Vault 2 LP -> Vault 2 PDAs only)
 		{
 			ProgramID: VoltrProgramID,
 			AccountConstraints: []AccountConstraintView{
 				{AccountIndex: 1, Pubkeys: []solana.PublicKey{p.Vault2}},
 				{AccountIndex: 3, Pubkeys: []solana.PublicKey{voltrVault}},
 				{AccountIndex: 5, Pubkeys: []solana.PublicKey{p.Vault2LPATA}},
-				{AccountIndex: 6, Pubkeys: []solana.PublicKey{p.Vault2EscrowLP}},
-				{AccountIndex: 7, Pubkeys: []solana.PublicKey{p.Vault2Receipt}},
 			},
 			DataConstraints: []DataConstraintView{
 				{DataOffset: 0, DataValue: DataValueView{Kind: ValueBytes, Bytes: VoltrRequestWithdrawVaultDisc}, Operator: OpEquals},
@@ -166,7 +167,6 @@ func EncodeEarnMaxVoltrPolicyAction(p EarnMaxVoltrPolicyParams) (EncodedSettings
 				{AccountIndex: 0, Pubkeys: []solana.PublicKey{p.Vault2}},
 				{AccountIndex: 2, Pubkeys: []solana.PublicKey{voltrVault}},
 				{AccountIndex: 8, Pubkeys: []solana.PublicKey{p.Vault2USDCATA}},
-				{AccountIndex: 9, Pubkeys: []solana.PublicKey{p.Vault2Receipt}},
 			},
 			DataConstraints: []DataConstraintView{
 				{DataOffset: 0, DataValue: DataValueView{Kind: ValueBytes, Bytes: VoltrWithdrawVaultDisc}, Operator: OpEquals},
@@ -174,76 +174,47 @@ func EncodeEarnMaxVoltrPolicyAction(p EarnMaxVoltrPolicyParams) (EncodedSettings
 		},
 	}
 
-	compactPayload, err := encodeCompactProgramInteractionCreation(2, constraints)
+	legacyPayload, err := encodeLegacyProgramInteractionCreation(2, constraints)
 	if err != nil {
 		return EncodedSettingsAction{}, err
 	}
 	var out []byte
 	out = append(out, settingsActionPolicyCreate)
 	out = binary.LittleEndian.AppendUint64(out, p.PolicySeed)
-	out = append(out, compactPayload...)
+	out = append(out, legacyPayload...)
 	out = appendSignerAndExpiryTail(out, p.Delegate, p.ExpiresUnix)
 	return EncodedSettingsAction{PolicyPDA: policyPDA, Bytes: out}, nil
 }
 
-func encodeCompactProgramInteractionCreation(accountIndex uint8, constraints []InstructionConstraintView) ([]byte, error) {
+func encodeLegacyProgramInteractionCreation(accountIndex uint8, constraints []InstructionConstraintView) ([]byte, error) {
 	if len(constraints) == 0 || len(constraints) > 20 {
-		return nil, errors.New("compact program interaction policy needs 1..20 constraints")
+		return nil, errors.New("program interaction policy needs 1..20 constraints")
 	}
-	var table []solana.PublicKey
-	index := func(key solana.PublicKey) (uint8, error) {
-		for i, existing := range table {
-			if existing == key {
-				return uint8(i), nil
-			}
-		}
-		if len(table) >= 240 {
-			return 0, errors.New("pubkey table overflow")
-		}
-		table = append(table, key)
-		return uint8(len(table) - 1), nil
-	}
-
-	var body []byte
-	body = append(body, uint8(len(constraints)))
+	var out []byte
+	out = append(out, policyCreationLegacyProgramInteraction, accountIndex)
+	out = binary.LittleEndian.AppendUint32(out, uint32(len(constraints)))
 	for _, constraint := range constraints {
-		progIdx, err := index(constraint.ProgramID)
-		if err != nil {
-			return nil, err
-		}
-		body = append(body, progIdx, uint8(len(constraint.AccountConstraints)))
+		out = append(out, constraint.ProgramID[:]...)
+		out = binary.LittleEndian.AppendUint32(out, uint32(len(constraint.AccountConstraints)))
 		for _, ac := range constraint.AccountConstraints {
-			body = append(body, ac.AccountIndex, 0, uint8(len(ac.Pubkeys)))
+			out = append(out, ac.AccountIndex, 0)
+			out = binary.LittleEndian.AppendUint32(out, uint32(len(ac.Pubkeys)))
 			for _, k := range ac.Pubkeys {
-				ki, err := index(k)
-				if err != nil {
-					return nil, err
-				}
-				body = append(body, ki)
+				out = append(out, k[:]...)
 			}
 			if ac.Owner == nil {
-				body = append(body, 0)
+				out = append(out, 0)
 			} else {
-				oi, err := index(*ac.Owner)
-				if err != nil {
-					return nil, err
-				}
-				body = append(body, 1, oi)
+				out = append(append(out, 1), ac.Owner[:]...)
 			}
 		}
-		body = append(body, uint8(len(constraint.DataConstraints)))
-		if body, err = appendDataConstraintValues(body, constraint.DataConstraints); err != nil {
+		var err error
+		if out, err = appendDataConstraints(out, constraint.DataConstraints); err != nil {
 			return nil, err
 		}
 	}
-	body = append(body, noPreHook, noPostHook, noSpendingLimits)
-
-	var out []byte
-	out = append(out, policyCreationProgramInteraction, accountIndex, uint8(len(table)))
-	for _, k := range table {
-		out = append(out, k[:]...)
-	}
-	out = append(out, body...)
+	out = append(out, noPreHook, noPostHook)
+	out = binary.LittleEndian.AppendUint32(out, 0) // spending_limits len = 0
 	return out, nil
 }
 

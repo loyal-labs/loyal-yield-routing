@@ -1,14 +1,14 @@
 "use client";
 
-import { Plus, Trash2, Wallet } from "lucide-react";
-import { useState } from "react";
+import { ArrowLeftRight, CheckCircle2, Plus, Trash2, Wallet } from "lucide-react";
+import { useEffect, useState } from "react";
 
 import { GroupHeader } from "@/components/wallet-workspace/facelift/earn-activity-card";
 import { InfoTooltip } from "@/components/wallet-workspace/facelift/info-tooltip";
 import { TextSwap } from "@/components/wallet-workspace/facelift/text-swap";
 import { ThemedIcon } from "@/components/wallet-workspace/facelift/themed-icon";
 
-import type { TrustedDestination } from "../types";
+import type { AgentGuardrailsConfig, TrustedDestination } from "../types";
 
 const ASSET_BASE = "/wallet-workspace/facelift";
 const CAP_PRESETS = [50, 100, 250];
@@ -24,6 +24,9 @@ export function SpendingLimitsView({
   destinations,
   onAddDestination,
   onRemoveDestination,
+  internalPolicyActive = false,
+  onActivateInternalPolicy,
+  guardrails,
   openCapEnabled,
   openPerTxUsd,
   openDailyUsd,
@@ -35,6 +38,9 @@ export function SpendingLimitsView({
   destinations: TrustedDestination[];
   onAddDestination: (dest: Omit<TrustedDestination, "id">) => Promise<string | null> | void;
   onRemoveDestination: (id: string) => Promise<void> | void;
+  internalPolicyActive?: boolean;
+  onActivateInternalPolicy?: () => Promise<string | null>;
+  guardrails?: AgentGuardrailsConfig;
   openCapEnabled: boolean;
   openPerTxUsd: number;
   openDailyUsd: number;
@@ -48,14 +54,20 @@ export function SpendingLimitsView({
     maxEntryFeeBps: number;
     reversalCooldownSec: number;
     dailyInternalCapUsd: number;
-  }) => Promise<void> | void;
+  }) => Promise<string | null> | void;
 }) {
+  const [internalSaveState, setInternalSaveState] = useState<
+    "idle" | "signing" | "saved"
+  >("idle");
+  const [internalError, setInternalError] = useState<string | null>(null);
+
   const [capEnabled, setCapEnabled] = useState(openCapEnabled);
   const [perTxUsd, setPerTxUsd] = useState(openPerTxUsd);
   const [dailyUsd, setDailyUsd] = useState(openDailyUsd);
   const [capSaveState, setCapSaveState] = useState<"idle" | "signing" | "saved">(
     "idle"
   );
+  const [capNotice, setCapNotice] = useState<string | null>(null);
   const [capError, setCapError] = useState<string | null>(null);
 
   const [addingDest, setAddingDest] = useState(false);
@@ -66,10 +78,59 @@ export function SpendingLimitsView({
   const [destError, setDestError] = useState<string | null>(null);
   const [destSaving, setDestSaving] = useState(false);
 
-  const [maxFeeBps, setMaxFeeBps] = useState(25);
-  const [cooldownHours, setCooldownHours] = useState(24);
-  const [dailyInternalCap, setDailyInternalCap] = useState(10000);
-  const [guardrailSaved, setGuardrailSaved] = useState(false);
+  const savedFeeBps = guardrails?.maxEntryFeeBps || 25;
+  const savedCooldownHours = Math.max(
+    1,
+    Math.round((guardrails?.reversalCooldownSec || 24 * 3600) / 3600)
+  );
+  const savedDailyInternalCap = guardrails?.dailyInternalCapUsd || 10000;
+
+  const [maxFeeBps, setMaxFeeBps] = useState(savedFeeBps);
+  const [cooldownHours, setCooldownHours] = useState(savedCooldownHours);
+  const [dailyInternalCap, setDailyInternalCap] = useState(
+    savedDailyInternalCap
+  );
+  const [guardrailState, setGuardrailState] = useState<
+    "idle" | "saving" | "saved"
+  >("idle");
+  const [guardrailNotice, setGuardrailNotice] = useState<string | null>(null);
+  const [guardrailError, setGuardrailError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setCapEnabled(openCapEnabled);
+    setPerTxUsd(openPerTxUsd);
+    setDailyUsd(openDailyUsd);
+  }, [openCapEnabled, openPerTxUsd, openDailyUsd]);
+
+  useEffect(() => {
+    setMaxFeeBps(savedFeeBps);
+    setCooldownHours(savedCooldownHours);
+    setDailyInternalCap(savedDailyInternalCap);
+  }, [savedFeeBps, savedCooldownHours, savedDailyInternalCap]);
+
+  const capMatchesOnChain =
+    capEnabled &&
+    openCapEnabled &&
+    perTxUsd === openPerTxUsd &&
+    dailyUsd === openDailyUsd;
+
+  const guardrailsUnchanged =
+    maxFeeBps === savedFeeBps &&
+    cooldownHours === savedCooldownHours &&
+    dailyInternalCap === savedDailyInternalCap;
+
+  const handleActivateInternal = async () => {
+    if (!onActivateInternalPolicy || internalSaveState === "signing") return;
+    setInternalError(null);
+    setInternalSaveState("signing");
+    const err = await onActivateInternalPolicy();
+    if (err) {
+      setInternalError(err);
+      setInternalSaveState("idle");
+      return;
+    }
+    setInternalSaveState("saved");
+  };
 
   const handleSaveOpenCap = async () => {
     const safeDaily = Math.max(10, Math.min(5000, Math.round(dailyUsd || 100)));
@@ -80,6 +141,7 @@ export function SpendingLimitsView({
     setDailyUsd(safeDaily);
     setPerTxUsd(safePerTx);
     setCapError(null);
+    setCapNotice(null);
     setCapSaveState("signing");
     const err = await onSaveOpenCap({
       enabled: capEnabled,
@@ -92,7 +154,11 @@ export function SpendingLimitsView({
       return;
     }
     setCapSaveState("saved");
-    window.setTimeout(() => setCapSaveState("idle"), 2000);
+    setCapNotice(
+      capEnabled
+        ? `Saved on-chain: $${safePerTx}/transfer · $${safeDaily}/24h cap active.`
+        : "Daily spending cap disabled on-chain."
+    );
   };
 
   const handleCreateDestination = async () => {
@@ -133,14 +199,33 @@ export function SpendingLimitsView({
   };
 
   const handleSaveGuardrails = async () => {
-    await onSaveGuardrails?.({
-      maxEntryFeeBps: Math.max(5, Math.min(100, Math.round(maxFeeBps || 25))),
-      reversalCooldownSec:
-        Math.max(1, Math.min(168, Math.round(cooldownHours || 24))) * 3600,
-      dailyInternalCapUsd: Math.max(100, Math.round(dailyInternalCap || 10000)),
+    if (!onSaveGuardrails || guardrailState === "saving") return;
+    const safeFee = Math.max(5, Math.min(100, Math.round(maxFeeBps || 25)));
+    const safeHours = Math.max(
+      1,
+      Math.min(168, Math.round(cooldownHours || 24))
+    );
+    const safeCap = Math.max(100, Math.round(dailyInternalCap || 10000));
+    setMaxFeeBps(safeFee);
+    setCooldownHours(safeHours);
+    setDailyInternalCap(safeCap);
+    setGuardrailError(null);
+    setGuardrailNotice(null);
+    setGuardrailState("saving");
+    const err = await onSaveGuardrails({
+      maxEntryFeeBps: safeFee,
+      reversalCooldownSec: safeHours * 3600,
+      dailyInternalCapUsd: safeCap,
     });
-    setGuardrailSaved(true);
-    window.setTimeout(() => setGuardrailSaved(false), 2000);
+    if (err) {
+      setGuardrailError(err);
+      setGuardrailState("idle");
+      return;
+    }
+    setGuardrailState("saved");
+    setGuardrailNotice(
+      `Saved: ${(safeFee / 100).toFixed(2)}% max fee · ${safeHours}h cooldown · $${safeCap.toLocaleString()}/day.`
+    );
   };
 
   return (
@@ -177,18 +262,212 @@ export function SpendingLimitsView({
       </header>
 
       <div className="flex min-h-0 w-full flex-1 flex-col overflow-y-auto px-2 pb-6">
-        {/* Section 1: Open Daily Spending Cap */}
-        <GroupHeader label="Daily spending cap" />
+        {/* Section 1: Internal Moves (Cash <-> Earn <-> Earn MAX) */}
+        <GroupHeader label="Move inside Loyal" />
+        <div className="px-2">
+          <div className="rounded-2xl bg-accent p-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex min-w-0 items-start gap-3">
+                <span
+                  className={`flex size-10 shrink-0 items-center justify-center rounded-[11px] ${
+                    internalPolicyActive
+                      ? "bg-positive/[0.14] text-positive"
+                      : "bg-card text-muted-foreground"
+                  }`}
+                >
+                  <ArrowLeftRight size={18} />
+                </span>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="font-medium text-[16px] text-foreground leading-5 tracking-[-0.176px]">
+                      Cash ↔ Earn ↔ Earn MAX
+                    </p>
+                    <span
+                      className={`rounded-md px-1.5 py-0.5 font-medium text-[11px] leading-[13px] ${
+                        internalPolicyActive
+                          ? "bg-positive/[0.14] text-positive"
+                          : "bg-card text-muted-foreground"
+                      }`}
+                    >
+                      {internalPolicyActive ? "Active on-chain" : "Off"}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[13px] text-muted-foreground leading-4">
+                    {internalPolicyActive
+                      ? "Smart Account rules are active. Your AI can move funds between your own Loyal vaults while keeping every dollar inside your account."
+                      : "1 wallet signature enables autonomous Cash ↔ Earn ↔ Earn MAX moves inside your own Loyal vaults."}
+                  </p>
+                </div>
+              </div>
+              {!internalPolicyActive && onActivateInternalPolicy ? (
+                <button
+                  className="t-hover h-10 shrink-0 whitespace-nowrap rounded-full bg-foreground px-4 font-medium text-[14px] text-background leading-5 hover:bg-foreground/90 disabled:opacity-40"
+                  disabled={internalSaveState === "signing"}
+                  onClick={() => void handleActivateInternal()}
+                  type="button"
+                >
+                  <TextSwap
+                    text={
+                      internalSaveState === "signing"
+                        ? "Signing…"
+                        : "Activate & Sign"
+                    }
+                  />
+                </button>
+              ) : null}
+            </div>
+            {internalSaveState === "saved" && internalPolicyActive ? (
+              <p className="mt-3 flex items-center gap-1.5 text-[12.5px] text-positive leading-4">
+                <CheckCircle2 size={14} />
+                <span>Move inside Loyal activated on-chain.</span>
+              </p>
+            ) : null}
+            {internalError ? (
+              <p
+                className="mt-3 text-[12.5px] text-destructive leading-4"
+                role="alert"
+              >
+                {internalError}
+              </p>
+            ) : null}
+          </div>
+        </div>
+
+        {/* Section 2: Earn MAX & Rebalance Guardrails */}
+        <GroupHeader label="Earn MAX guardrails" />
+        <div className="px-2">
+          <div className="rounded-2xl bg-accent p-4">
+            <div className="grid gap-2 sm:grid-cols-3">
+              <label className="rounded-2xl bg-card px-3.5 py-3">
+                <span className="block text-[12px] text-muted-foreground leading-4">
+                  Max entry fee (bps)
+                </span>
+                <input
+                  className="mt-1 w-full bg-transparent font-semibold text-[18px] text-foreground outline-none tabular-nums"
+                  max={100}
+                  min={5}
+                  onChange={(e) => {
+                    setMaxFeeBps(Number(e.target.value));
+                    setGuardrailState("idle");
+                    setGuardrailNotice(null);
+                    setGuardrailError(null);
+                  }}
+                  type="number"
+                  value={maxFeeBps}
+                />
+                <span className="text-[11px] text-tertiary">
+                  {(maxFeeBps / 100).toFixed(2)}% cap
+                </span>
+              </label>
+
+              <label className="rounded-2xl bg-card px-3.5 py-3">
+                <span className="block text-[12px] text-muted-foreground leading-4">
+                  Cooldown (hours)
+                </span>
+                <input
+                  className="mt-1 w-full bg-transparent font-semibold text-[18px] text-foreground outline-none tabular-nums"
+                  max={168}
+                  min={1}
+                  onChange={(e) => {
+                    setCooldownHours(Number(e.target.value));
+                    setGuardrailState("idle");
+                    setGuardrailNotice(null);
+                    setGuardrailError(null);
+                  }}
+                  type="number"
+                  value={cooldownHours}
+                />
+                <span className="text-[11px] text-tertiary">
+                  Anti-churn window
+                </span>
+              </label>
+
+              <label className="rounded-2xl bg-card px-3.5 py-3">
+                <span className="block text-[12px] text-muted-foreground leading-4">
+                  Daily move cap ($)
+                </span>
+                <input
+                  className="mt-1 w-full bg-transparent font-semibold text-[18px] text-foreground outline-none tabular-nums"
+                  min={100}
+                  onChange={(e) => {
+                    setDailyInternalCap(Number(e.target.value));
+                    setGuardrailState("idle");
+                    setGuardrailNotice(null);
+                    setGuardrailError(null);
+                  }}
+                  type="number"
+                  value={dailyInternalCap}
+                />
+                <span className="text-[11px] text-tertiary">
+                  Auto-expiry 30d / 14d
+                </span>
+              </label>
+            </div>
+
+            {guardrailNotice ? (
+              <p className="mt-3 flex items-center gap-1.5 text-[12.5px] text-positive leading-4">
+                <CheckCircle2 size={14} />
+                <span>{guardrailNotice}</span>
+              </p>
+            ) : null}
+            {guardrailError ? (
+              <p
+                className="mt-3 text-[12.5px] text-destructive leading-4"
+                role="alert"
+              >
+                {guardrailError}
+              </p>
+            ) : null}
+
+            <div className="mt-3 flex items-center justify-between gap-3">
+              <p className="min-w-0 flex-1 text-[12px] text-muted-foreground leading-4">
+                {internalPolicyActive
+                  ? "Enforced automatically on every Earn MAX move."
+                  : "Off-chain limits · Activate Move inside Loyal above to allow moves."}
+              </p>
+              <button
+                className="t-hover h-10 shrink-0 whitespace-nowrap rounded-full bg-foreground px-5 font-medium text-[14px] text-background leading-5 hover:bg-foreground/90 disabled:opacity-40"
+                disabled={
+                  guardrailState === "saving" ||
+                  (guardrailState === "saved" && guardrailsUnchanged)
+                }
+                onClick={() => void handleSaveGuardrails()}
+                type="button"
+              >
+                <TextSwap
+                  text={
+                    guardrailState === "saving"
+                      ? "Saving…"
+                      : guardrailState === "saved" && guardrailsUnchanged
+                      ? "Saved"
+                      : "Save guardrails"
+                  }
+                />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Section 3: Open Daily Spending Cap (External Sends) */}
+        <GroupHeader label="External spending cap" />
         <div className="px-2">
           <div className="rounded-2xl bg-accent p-4">
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
-                <p className="font-medium text-[16px] text-foreground leading-5 tracking-[-0.176px]">
-                  Pocket-money cap (any address)
-                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="font-medium text-[16px] text-foreground leading-5 tracking-[-0.176px]">
+                    Pocket-money cap (any external address)
+                  </p>
+                  {openCapEnabled ? (
+                    <span className="rounded-md bg-positive/[0.14] px-1.5 py-0.5 font-medium text-[11px] text-positive leading-[13px] tabular-nums">
+                      Active on-chain · ${openPerTxUsd}/tx · ${openDailyUsd}/day
+                    </span>
+                  ) : null}
+                </div>
                 <p className="mt-1 text-[13px] text-muted-foreground leading-4">
-                  Optional Cash (Vault 0) limit for small sends or bridges.
-                  Anything above opens Loyal&apos;s Approval Sheet.
+                  Optional Cash (Vault 0) limit for autonomous external sends or
+                  bridges without per-tx approval. Not needed for Cash ↔ Earn ↔
+                  Earn MAX moves.
                 </p>
               </div>
               <button
@@ -200,6 +479,8 @@ export function SpendingLimitsView({
                 onClick={() => {
                   setCapEnabled((prev) => !prev);
                   setCapSaveState("idle");
+                  setCapNotice(null);
+                  setCapError(null);
                 }}
                 role="switch"
                 type="button"
@@ -227,6 +508,8 @@ export function SpendingLimitsView({
                         setDailyUsd(amount);
                         setPerTxUsd(Math.min(perTxUsd, amount));
                         setCapSaveState("idle");
+                        setCapNotice(null);
+                        setCapError(null);
                       }}
                       type="button"
                     >
@@ -249,6 +532,8 @@ export function SpendingLimitsView({
                         onChange={(e) => {
                           setPerTxUsd(Number(e.target.value));
                           setCapSaveState("idle");
+                          setCapNotice(null);
+                          setCapError(null);
                         }}
                         type="number"
                         value={perTxUsd}
@@ -268,6 +553,8 @@ export function SpendingLimitsView({
                         onChange={(e) => {
                           setDailyUsd(Number(e.target.value));
                           setCapSaveState("idle");
+                          setCapNotice(null);
+                          setCapError(null);
                         }}
                         type="number"
                         value={dailyUsd}
@@ -300,19 +587,28 @@ export function SpendingLimitsView({
                   </div>
                 ) : null}
 
+                {capNotice ? (
+                  <p className="flex items-center gap-1.5 text-[12.5px] text-positive leading-4">
+                    <CheckCircle2 size={14} />
+                    <span>{capNotice}</span>
+                  </p>
+                ) : null}
                 {capError ? (
-                  <p className="text-[12.5px] text-destructive leading-4">
+                  <p
+                    className="text-[12.5px] text-destructive leading-4"
+                    role="alert"
+                  >
                     {capError}
                   </p>
                 ) : null}
 
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                  <p className="text-[12px] text-muted-foreground leading-4">
+                <div className="flex items-center justify-between gap-3 pt-0.5">
+                  <p className="min-w-0 flex-1 text-[12px] text-muted-foreground leading-4">
                     Squads SpendingLimit · Vault 0 USDC only
                   </p>
                   <button
-                    className="t-hover h-10 rounded-full bg-foreground px-5 font-medium text-[14px] text-background leading-5 hover:bg-foreground/90 disabled:opacity-40"
-                    disabled={capSaveState === "signing"}
+                    className="t-hover h-10 shrink-0 whitespace-nowrap rounded-full bg-foreground px-5 font-medium text-[14px] text-background leading-5 hover:bg-foreground/90 disabled:opacity-40"
+                    disabled={capSaveState === "signing" || capMatchesOnChain}
                     onClick={handleSaveOpenCap}
                     type="button"
                   >
@@ -320,8 +616,10 @@ export function SpendingLimitsView({
                       text={
                         capSaveState === "signing"
                           ? "Signing…"
-                          : capSaveState === "saved"
+                          : capMatchesOnChain
                           ? "Saved on-chain"
+                          : openCapEnabled
+                          ? "Update & Sign"
                           : "Save & Sign"
                       }
                     />
@@ -329,15 +627,34 @@ export function SpendingLimitsView({
                 </div>
               </div>
             ) : openCapEnabled ? (
-              <div className="mt-3 flex justify-end border-t border-foreground/[0.06] pt-3">
-                <button
-                  className="t-hover h-9 rounded-full bg-foreground px-4 font-medium text-[13px] text-background"
-                  onClick={handleSaveOpenCap}
-                  type="button"
-                >
-                  Confirm disable on-chain
-                </button>
+              <div className="mt-3 flex flex-col gap-2 border-t border-foreground/[0.06] pt-3">
+                {capError ? (
+                  <p
+                    className="text-[12.5px] text-destructive leading-4"
+                    role="alert"
+                  >
+                    {capError}
+                  </p>
+                ) : null}
+                <div className="flex items-center justify-between gap-3">
+                  <p className="min-w-0 flex-1 text-[12px] text-muted-foreground leading-4">
+                    Removes the active Squads SpendingLimit on-chain
+                  </p>
+                  <button
+                    className="t-hover h-10 shrink-0 whitespace-nowrap rounded-full bg-foreground px-5 font-medium text-[14px] text-background leading-5 hover:bg-foreground/90 disabled:opacity-40"
+                    disabled={capSaveState === "signing"}
+                    onClick={handleSaveOpenCap}
+                    type="button"
+                  >
+                    {capSaveState === "signing" ? "Signing…" : "Disable & Sign"}
+                  </button>
+                </div>
               </div>
+            ) : capNotice ? (
+              <p className="mt-3 flex items-center gap-1.5 border-t border-foreground/[0.06] pt-3 text-[12.5px] text-positive leading-4">
+                <CheckCircle2 size={14} />
+                <span>{capNotice}</span>
+              </p>
             ) : null}
           </div>
         </div>
@@ -495,75 +812,6 @@ export function SpendingLimitsView({
           )}
         </div>
 
-        {/* Section 3: Earn MAX & Rebalance Guardrails */}
-        <GroupHeader label="Earn MAX guardrails" />
-        <div className="px-2">
-          <div className="rounded-2xl bg-accent p-4">
-            <div className="grid gap-2 sm:grid-cols-3">
-              <label className="rounded-2xl bg-card px-3.5 py-3">
-                <span className="block text-[12px] text-muted-foreground leading-4">
-                  Max entry fee (bps)
-                </span>
-                <input
-                  className="mt-1 w-full bg-transparent font-semibold text-[18px] text-foreground outline-none tabular-nums"
-                  max={100}
-                  min={5}
-                  onChange={(e) => setMaxFeeBps(Number(e.target.value))}
-                  type="number"
-                  value={maxFeeBps}
-                />
-                <span className="text-[11px] text-tertiary">
-                  {(maxFeeBps / 100).toFixed(2)}% cap
-                </span>
-              </label>
-
-              <label className="rounded-2xl bg-card px-3.5 py-3">
-                <span className="block text-[12px] text-muted-foreground leading-4">
-                  Cooldown (hours)
-                </span>
-                <input
-                  className="mt-1 w-full bg-transparent font-semibold text-[18px] text-foreground outline-none tabular-nums"
-                  max={168}
-                  min={1}
-                  onChange={(e) => setCooldownHours(Number(e.target.value))}
-                  type="number"
-                  value={cooldownHours}
-                />
-                <span className="text-[11px] text-tertiary">
-                  Anti-churn window
-                </span>
-              </label>
-
-              <label className="rounded-2xl bg-card px-3.5 py-3">
-                <span className="block text-[12px] text-muted-foreground leading-4">
-                  Daily move cap ($)
-                </span>
-                <input
-                  className="mt-1 w-full bg-transparent font-semibold text-[18px] text-foreground outline-none tabular-nums"
-                  min={100}
-                  onChange={(e) => setDailyInternalCap(Number(e.target.value))}
-                  type="number"
-                  value={dailyInternalCap}
-                />
-                <span className="text-[11px] text-tertiary">
-                  Auto-expiry 30d / 14d
-                </span>
-              </label>
-            </div>
-
-            <div className="mt-3 flex justify-end">
-              <button
-                className="t-hover h-10 rounded-full bg-foreground px-5 font-medium text-[14px] text-background leading-5 hover:bg-foreground/90"
-                onClick={() => void handleSaveGuardrails()}
-                type="button"
-              >
-                <TextSwap
-                  text={guardrailSaved ? "Saved" : "Save guardrails"}
-                />
-              </button>
-            </div>
-          </div>
-        </div>
       </div>
     </section>
   );

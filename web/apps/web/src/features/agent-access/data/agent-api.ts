@@ -169,6 +169,11 @@ function mapGrant(raw: ApiGrant): ConnectedAgentGrant {
     authKind: toAuthKind(raw.authKind),
     status,
     scopes: mapScopes(raw.scopes ?? []),
+    guardrails: {
+      maxEntryFeeBps: raw.guardrails?.maxEntryFeeBps || 25,
+      reversalCooldownSec: raw.guardrails?.reversalCooldownSec || 24 * 3600,
+      dailyInternalCapUsd: raw.guardrails?.dailyInternalCapUsd || 10000,
+    },
     dailySpentUsd: 0,
     dailyCapUsd: raw.guardrails?.openCapEnabled
       ? raw.guardrails.openDailyCapUsd ?? null
@@ -688,6 +693,7 @@ export type AgentSquadsPolicy = {
 export type PreparedPolicyTx = {
   unsignedTxBase64: string;
   policies: AgentSquadsPolicy[];
+  revokedPolicyPdas?: string[];
   cosignerPubkey: string;
 };
 
@@ -733,7 +739,7 @@ export async function prepareInternalMovesPolicySetup(): Promise<
 export async function confirmAgentPoliciesActivated(
   policyPdas: string[],
   txSignature: string
-): Promise<boolean> {
+): Promise<{ ok: true } | { ok: false; error: string }> {
   try {
     const res = await fetch("/api/agent/policies/confirm", {
       method: "POST",
@@ -744,9 +750,21 @@ export async function confirmAgentPoliciesActivated(
       },
       body: JSON.stringify({ policyPdas, txSignature }),
     });
-    return res.ok;
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: await readErrorMessage(
+          res,
+          "Transaction sent, but Loyal could not confirm policy activation"
+        ),
+      };
+    }
+    return { ok: true };
   } catch {
-    return false;
+    return {
+      ok: false,
+      error: "Network error while confirming Smart Account policy activation",
+    };
   }
 }
 
@@ -779,7 +797,7 @@ export async function prepareAgentPoliciesRevoke(
 export async function confirmAgentPoliciesRevoked(
   policyPdas: string[],
   txSignature: string
-): Promise<boolean> {
+): Promise<{ ok: true } | { ok: false; error: string }> {
   try {
     const res = await fetch("/api/agent/policies/revoke/confirm", {
       method: "POST",
@@ -790,16 +808,28 @@ export async function confirmAgentPoliciesRevoked(
       },
       body: JSON.stringify({ policyPdas, txSignature }),
     });
-    return res.ok;
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: await readErrorMessage(
+          res,
+          "Transaction sent, but Loyal could not confirm policy removal"
+        ),
+      };
+    }
+    return { ok: true };
   } catch {
-    return false;
+    return {
+      ok: false,
+      error: "Network error while confirming Smart Account policy removal",
+    };
   }
 }
 
 export async function updateAgentGrantGuardrails(
   grantId: string,
   guardrails: ApiGuardrails
-): Promise<boolean> {
+): Promise<{ ok: true } | { ok: false; error: string }> {
   try {
     const res = await fetch(
       `/api/agent/grants/${encodeURIComponent(grantId)}/guardrails`,
@@ -813,9 +843,18 @@ export async function updateAgentGrantGuardrails(
         body: JSON.stringify(guardrails),
       }
     );
-    return res.ok;
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: await readErrorMessage(res, "Could not save Earn MAX guardrails"),
+      };
+    }
+    return { ok: true };
   } catch {
-    return false;
+    return {
+      ok: false,
+      error: "Network error while saving Earn MAX guardrails",
+    };
   }
 }
 

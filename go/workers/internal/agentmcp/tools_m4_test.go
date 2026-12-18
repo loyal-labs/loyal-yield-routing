@@ -2,6 +2,7 @@ package agentmcp
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"sync"
@@ -368,4 +369,55 @@ func TestM4TrustedDestinationsPolicyC2HigherCapAndAllowlistEnforcement(t *testin
 
 	// Verify Policy C2 action wire bytes encode USDC mint
 	_ = squads.USDCMint
+}
+
+func TestM4OpenCapReplaceOrdersCreateBeforeRemoveAndDisableReturnsRevokedPDAs(t *testing.T) {
+	ctx := context.Background()
+	svc, _, ac, _ := newM4TestService(t, &m4Broadcaster{})
+
+	// 1. Activate initial Policy C1 ($50/tx, $100/day)
+	first, err := svc.PrepareOpenCapPolicySetup(ctx, ac.WalletAddress, ac.SettingsPDA, true, 50, 100)
+	if err != nil || len(first.Policies) != 1 {
+		t.Fatalf("initial open cap prepare: err=%v prep=%+v", err, first)
+	}
+	oldPDA := first.Policies[0].PolicyPDA
+	if _, err := svc.ConfirmPoliciesActivated(ctx, ac.WalletAddress, []string{oldPDA}, "sig-c1-1"); err != nil {
+		t.Fatalf("confirm initial C1: %v", err)
+	}
+
+	// 2. Re-save Policy C1 ($150/tx, $250/day): wire instruction must encode PolicyCreate (7) BEFORE PolicyRemove (9)
+	second, err := svc.PrepareOpenCapPolicySetup(ctx, ac.WalletAddress, ac.SettingsPDA, true, 150, 250)
+	if err != nil || len(second.Policies) != 1 || len(second.RevokedPolicyPDAs) != 1 || second.RevokedPolicyPDAs[0] != oldPDA {
+		t.Fatalf("replace open cap prepare: err=%v prep=%+v", err, second)
+	}
+	raw, err := base64.StdEncoding.DecodeString(second.UnsignedTxBase64)
+	if err != nil {
+		t.Fatalf("decode replace tx: %v", err)
+	}
+	tx, err := solana.TransactionFromBytes(raw)
+	if err != nil || len(tx.Message.Instructions) != 1 {
+		t.Fatalf("parse replace tx: err=%v ixs=%d", err, len(tx.Message.Instructions))
+	}
+	ixData := tx.Message.Instructions[0].Data
+	// ExecuteSettingsTransactionSync header: 8B disc + 1B num_signers + 4B actions Vec len = 13B; first action tag at byte 13.
+	if len(ixData) <= 13 || ixData[13] != 7 {
+		t.Fatalf("first SettingsAction tag = %d, want 7 (PolicyCreate before PolicyRemove to avoid UnbalancedInstruction)", ixData[13])
+	}
+	newPDA := second.Policies[0].PolicyPDA
+	if _, err := svc.ConfirmPoliciesActivated(ctx, ac.WalletAddress, []string{newPDA}, "sig-c1-2"); err != nil {
+		t.Fatalf("confirm replaced C1: %v", err)
+	}
+
+	// 3. Disable Policy C1: returns PolicyRemove tx and RevokedPolicyPDAs so caller can confirm revocation in DB
+	disable, err := svc.PrepareOpenCapPolicySetup(ctx, ac.WalletAddress, ac.SettingsPDA, false, 0, 0)
+	if err != nil || disable.UnsignedTxBase64 == "" || len(disable.Policies) != 0 || len(disable.RevokedPolicyPDAs) != 1 || disable.RevokedPolicyPDAs[0] != newPDA {
+		t.Fatalf("disable open cap prepare: err=%v prep=%+v", err, disable)
+	}
+	if err := svc.ConfirmPoliciesRevoked(ctx, ac.WalletAddress, disable.RevokedPolicyPDAs, "sig-c1-revoke"); err != nil {
+		t.Fatalf("confirm C1 revoke: %v", err)
+	}
+	summary := svc.GetSpendingCapSummary(ctx, ac.WalletAddress)
+	if summary.OpenCapEnabled {
+		t.Fatalf("expected OpenCapEnabled=false after disable confirm, got %+v", summary)
+	}
 }
