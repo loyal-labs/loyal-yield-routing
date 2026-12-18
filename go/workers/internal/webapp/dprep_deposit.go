@@ -148,23 +148,27 @@ func (h dprepRoutes) lamportsAt(ctx context.Context, key solana.PublicKey) (uint
 	return account.Lamports, nil
 }
 
+func dprepInsufficientWalletBalanceError() error {
+	return earnError(http.StatusBadRequest, "insufficient_balance", dprepInsufficientWalletBalance)
+}
+
 func (h dprepRoutes) assertWalletCovers(ctx context.Context, walletAta solana.PublicKey, amount uint64) error {
 	account, err := h.accountAt(ctx, walletAta)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "could not find account") {
-			return errors.New(dprepInsufficientWalletBalance)
+			return dprepInsufficientWalletBalanceError()
 		}
 		return err
 	}
 	if account == nil {
-		return errors.New(dprepInsufficientWalletBalance)
+		return dprepInsufficientWalletBalanceError()
 	}
 	token, err := spl.DecodeTokenAccount(account)
 	if err != nil {
 		return err
 	}
 	if token.Amount < amount {
-		return errors.New(dprepInsufficientWalletBalance)
+		return dprepInsufficientWalletBalanceError()
 	}
 	return nil
 }
