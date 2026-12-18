@@ -10,6 +10,7 @@ import { requireAdminSession } from "@/lib/require-admin-session";
 import {
   agentBetaAccess,
   agentBetaInvites,
+  agentBetaWaitlist,
   appUsers,
 } from "@loyal-labs/db-core/schema";
 
@@ -196,6 +197,73 @@ export async function restoreAccess(id: string): Promise<ActionResult> {
       .where(eq(agentBetaAccess.id, id));
   } catch {
     return { error: "Failed to restore beta access" };
+  }
+  revalidatePath("/agent-beta");
+  return { success: true };
+}
+
+export async function approveWaitlist(id: string): Promise<ActionResult> {
+  await requireAdminSession();
+  const db = getDatabase();
+  try {
+    const [entry] = await db
+      .select({
+        userId: agentBetaWaitlist.userId,
+        walletAddress: agentBetaWaitlist.walletAddress,
+        email: agentBetaWaitlist.email,
+      })
+      .from(agentBetaWaitlist)
+      .where(eq(agentBetaWaitlist.id, id))
+      .limit(1);
+    if (!entry) return { error: "Waitlist entry not found" };
+
+    let userId = entry.userId;
+    let settingsPda = "";
+    const [user] = await db
+      .select({
+        id: appUsers.id,
+        smartAccountAddress: appUsers.smartAccountAddress,
+      })
+      .from(appUsers)
+      .where(eq(appUsers.subjectAddress, entry.walletAddress))
+      .limit(1);
+    if (user) {
+      userId = userId ?? user.id;
+      settingsPda = user.smartAccountAddress ?? "";
+    }
+
+    const trimmedEmail = entry.email?.trim() ?? "";
+    const note = trimmedEmail ? `Waitlist · ${trimmedEmail}` : "Waitlist";
+
+    await db
+      .insert(agentBetaAccess)
+      .values({
+        userId,
+        walletAddress: entry.walletAddress,
+        settingsPda,
+        note,
+      })
+      .onConflictDoUpdate({
+        target: agentBetaAccess.walletAddress,
+        set: {
+          revokedAt: null,
+          note: sql`COALESCE(${agentBetaAccess.note}, ${note})`,
+        },
+      });
+  } catch {
+    return { error: "Failed to approve waitlist entry" };
+  }
+  revalidatePath("/agent-beta");
+  return { success: true };
+}
+
+export async function dismissWaitlist(id: string): Promise<ActionResult> {
+  await requireAdminSession();
+  const db = getDatabase();
+  try {
+    await db.delete(agentBetaWaitlist).where(eq(agentBetaWaitlist.id, id));
+  } catch {
+    return { error: "Failed to dismiss waitlist entry" };
   }
   revalidatePath("/agent-beta");
   return { success: true };
