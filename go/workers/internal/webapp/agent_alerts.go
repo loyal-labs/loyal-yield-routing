@@ -1,11 +1,8 @@
 package webapp
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -14,9 +11,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/agentmcp"
+	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/email"
 )
 
-const defaultResendAPIURL = "https://api.resend.com/emails"
+const defaultResendAPIURL = email.DefaultResendAPIURL
 
 type AgentEmailConfig struct {
 	ResendAPIKey string
@@ -97,40 +95,23 @@ func NewAgentAlertDispatcher(appDB *pgxpool.Pool, push *WalletPush, emailCfg Age
 	}
 
 	var sendEmail agentmcp.EmailSenderFunc
-	if strings.TrimSpace(emailCfg.ResendAPIKey) != "" && lookup != nil {
-		apiKey := strings.TrimSpace(emailCfg.ResendAPIKey)
+	if client := email.NewResendClient(emailCfg.ResendAPIKey, from); client != nil && lookup != nil {
+		client.APIURL = apiURL
+		client.HTTP = httpClient
 		sendEmail = func(ctx context.Context, payload agentmcp.AlertPayload) (bool, error) {
 			to, err := lookup(ctx, payload.WalletAddress)
 			if err != nil || to == "" {
 				return false, err
 			}
 			textBody := fmt.Sprintf("%s\n\nOpen in Loyal: %s\n\nIf you did not initiate this request, reject it or pause all AI agents in Loyal Settings.", payload.Body, payload.DeepLinkURL)
-			bodyBytes, err := json.Marshal(map[string]any{
-				"from":    from,
-				"to":      []string{to},
-				"subject": payload.Title,
-				"text":    textBody,
-			})
-			if err != nil {
+			if err := client.Send(ctx, email.Message{
+				From:           from,
+				To:             to,
+				Subject:        payload.Title,
+				Text:           textBody,
+				IdempotencyKey: payload.IdempotencyName,
+			}); err != nil {
 				return false, err
-			}
-			req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(bodyBytes))
-			if err != nil {
-				return false, err
-			}
-			req.Header.Set("Authorization", "Bearer "+apiKey)
-			req.Header.Set("Content-Type", "application/json")
-			if payload.IdempotencyName != "" {
-				req.Header.Set("Idempotency-Key", payload.IdempotencyName)
-			}
-			res, err := httpClient.Do(req)
-			if err != nil {
-				return false, err
-			}
-			defer res.Body.Close()
-			_, _ = io.ReadAll(io.LimitReader(res.Body, 8<<10))
-			if res.StatusCode < 200 || res.StatusCode >= 300 {
-				return false, fmt.Errorf("resend email status %d", res.StatusCode)
 			}
 			return true, nil
 		}

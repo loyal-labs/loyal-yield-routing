@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -13,6 +15,8 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
 	"github.com/solana-foundation/solana-go/v2"
+
+	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/email"
 )
 
 type fakeAgentBetaInvite struct {
@@ -23,19 +27,23 @@ type fakeAgentBetaInvite struct {
 }
 
 type fakeAgentBetaStore struct {
-	mu       sync.Mutex
-	invites  map[string]*fakeAgentBetaInvite
-	admitted map[string]bool
-	revoked  map[string]bool
-	waitlist map[string]*string
+	mu             sync.Mutex
+	invites        map[string]*fakeAgentBetaInvite
+	admitted       map[string]bool
+	revoked        map[string]bool
+	waitlist       map[string]*string
+	waitlistEmails map[string]string
+	appEmails      map[string]string
 }
 
 func newFakeAgentBetaStore() *fakeAgentBetaStore {
 	return &fakeAgentBetaStore{
-		invites:  map[string]*fakeAgentBetaInvite{},
-		admitted: map[string]bool{},
-		revoked:  map[string]bool{},
-		waitlist: map[string]*string{},
+		invites:        map[string]*fakeAgentBetaInvite{},
+		admitted:       map[string]bool{},
+		revoked:        map[string]bool{},
+		waitlist:       map[string]*string{},
+		waitlistEmails: map[string]string{},
+		appEmails:      map[string]string{},
 	}
 }
 
@@ -53,9 +61,11 @@ func (s *fakeAgentBetaStore) Status(_ context.Context, wallet string) (AgentBeta
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	assistant, waitlisted := s.waitlist[wallet]
+	hasEmail := s.waitlistEmails[wallet] != "" || s.appEmails[wallet] != ""
 	return AgentBetaRecord{
 		Admitted:           s.admitted[wallet] && !s.revoked[wallet],
 		Waitlisted:         waitlisted,
+		HasEmail:           hasEmail,
 		PreferredAssistant: assistant,
 	}, nil
 }
@@ -88,7 +98,7 @@ func (s *fakeAgentBetaStore) Redeem(_ context.Context, p Principal, codeHash str
 	return AgentBetaRedeemAdmitted, nil
 }
 
-func (s *fakeAgentBetaStore) JoinWaitlist(_ context.Context, p Principal, preferredAssistant *string) (AgentBetaRecord, error) {
+func (s *fakeAgentBetaStore) JoinWaitlist(_ context.Context, p Principal, preferredAssistant, suppliedEmail *string) (AgentBetaWaitlistJoinResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	wallet := p.Wallet.String()
@@ -98,18 +108,49 @@ func (s *fakeAgentBetaStore) JoinWaitlist(_ context.Context, p Principal, prefer
 	} else if _, exists := s.waitlist[wallet]; !exists {
 		s.waitlist[wallet] = nil
 	}
-	return AgentBetaRecord{
-		Admitted:           s.admitted[wallet] && !s.revoked[wallet],
-		Waitlisted:         true,
-		PreferredAssistant: s.waitlist[wallet],
+	prevEmail := s.waitlistEmails[wallet]
+	effective := ""
+	if suppliedEmail != nil {
+		effective = *suppliedEmail
+	} else if appEmail := s.appEmails[wallet]; appEmail != "" {
+		effective = appEmail
+	}
+	if prevEmail == "" && effective != "" {
+		s.waitlistEmails[wallet] = effective
+	}
+	savedEmail := s.waitlistEmails[wallet]
+	admitted := s.admitted[wallet] && !s.revoked[wallet]
+	return AgentBetaWaitlistJoinResult{
+		Record: AgentBetaRecord{
+			Admitted:           admitted,
+			Waitlisted:         true,
+			HasEmail:           savedEmail != "",
+			PreferredAssistant: s.waitlist[wallet],
+		},
+		WaitlistID:   "wl-" + wallet[:8],
+		Email:        savedEmail,
+		ShouldNotify: savedEmail != "" && !admitted && prevEmail == "",
 	}, nil
 }
 
-func testAgentBetaHandler(t *testing.T, store AgentBetaStore, mode AgentBetaGateMode, wallet, settings solana.PublicKey) (http.Handler, string) {
+type fakeEmailSender struct {
+	mu   sync.Mutex
+	sent []email.Message
+	err  error
+}
+
+func (f *fakeEmailSender) Send(_ context.Context, msg email.Message) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sent = append(f.sent, msg)
+	return f.err
+}
+
+func testAgentBetaHandlerWithEmail(t *testing.T, store AgentBetaStore, mode AgentBetaGateMode, sender email.Sender, wallet, settings solana.PublicKey) (http.Handler, string) {
 	t.Helper()
 	r := chi.NewRouter()
 	api := humachi.New(r, apiConfig())
-	routes := newAgentBetaRoutes(nil, AgentBeta{Store: store, GateMode: mode})
+	routes := newAgentBetaRoutes(nil, AgentBeta{Store: store, GateMode: mode, Email: sender, AppURL: "https://app.askloyal.com"})
 	routes.principal = func(_ context.Context, in SessionInput) (Principal, error) {
 		if in.Cookie == "" {
 			return Principal{}, refuse(Unauthenticated, nil)
@@ -118,6 +159,10 @@ func testAgentBetaHandler(t *testing.T, store AgentBetaStore, mode AgentBetaGate
 	}
 	routes.register(api)
 	return r, walletSessionCookie + "=test-session"
+}
+
+func testAgentBetaHandler(t *testing.T, store AgentBetaStore, mode AgentBetaGateMode, wallet, settings solana.PublicKey) (http.Handler, string) {
+	return testAgentBetaHandlerWithEmail(t, store, mode, nil, wallet, settings)
 }
 
 func TestAgentBetaRedeemExhaustionExpiryAndRevocation(t *testing.T) {
@@ -293,5 +338,81 @@ func TestAgentBetaRateLimitWaitlistAndOpenMode(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &status)
 	if !status.Admitted || status.GateMode != AgentBetaOpen {
 		t.Fatalf("open mode status mismatch: %+v", status)
+	}
+}
+
+func TestAgentBetaWaitlistEmailDeliveryValidationAndDedup(t *testing.T) {
+	store := newFakeAgentBetaStore()
+	sender := &fakeEmailSender{}
+	wallet := solana.NewWallet().PublicKey()
+	settings := solana.NewWallet().PublicKey()
+	handler, cookie := testAgentBetaHandlerWithEmail(t, store, AgentBetaInviteOnly, sender, wallet, settings)
+
+	// Invalid email is rejected with 400 and sends no email
+	req := httptest.NewRequest(http.MethodPost, agentBetaWaitlistPath, bytes.NewBufferString(`{"preferredAssistant":"claude","email":"not-an-email"}`))
+	req.Header.Set("Cookie", cookie)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid email want 400, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	if len(sender.sent) != 0 {
+		t.Fatalf("expected 0 emails on invalid input, got %d", len(sender.sent))
+	}
+
+	// First join with valid email saves and sends one confirmation email
+	req = httptest.NewRequest(http.MethodPost, agentBetaWaitlistPath, bytes.NewBufferString(`{"preferredAssistant":"claude","email":"Alice@Example.com"}`))
+	req.Header.Set("Cookie", cookie)
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("valid waitlist join want 200, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	var status AgentBetaStatusResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil {
+		t.Fatalf("decode waitlist status: %v", err)
+	}
+	if !status.Waitlisted || !status.HasEmail {
+		t.Fatalf("expected waitlisted=true hasEmail=true, got %+v", status)
+	}
+	if len(sender.sent) != 1 {
+		t.Fatalf("expected 1 confirmation email, got %d", len(sender.sent))
+	}
+	if sender.sent[0].To != "alice@example.com" || !strings.Contains(sender.sent[0].Text, "Claude") {
+		t.Fatalf("unexpected confirmation email: %+v", sender.sent[0])
+	}
+
+	// Re-submitting (even with a different email) does NOT send another email or overwrite email
+	req = httptest.NewRequest(http.MethodPost, agentBetaWaitlistPath, bytes.NewBufferString(`{"preferredAssistant":"chatgpt","email":"victim@example.com"}`))
+	req.Header.Set("Cookie", cookie)
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("repeat waitlist join want 200, got %d", rec.Code)
+	}
+	if len(sender.sent) != 1 {
+		t.Fatalf("expected still 1 email after repeat submit, got %d", len(sender.sent))
+	}
+	if store.waitlistEmails[wallet.String()] != "alice@example.com" {
+		t.Fatalf("expected original email preserved, got %q", store.waitlistEmails[wallet.String()])
+	}
+
+	// Email delivery failure is best-effort and does not fail waitlist signup
+	wallet2 := solana.NewWallet().PublicKey()
+	failingSender := &fakeEmailSender{err: errors.New("resend down")}
+	handler2, cookie2 := testAgentBetaHandlerWithEmail(t, store, AgentBetaInviteOnly, failingSender, wallet2, settings)
+	req = httptest.NewRequest(http.MethodPost, agentBetaWaitlistPath, bytes.NewBufferString(`{"preferredAssistant":"grok","email":"bob@example.com"}`))
+	req.Header.Set("Cookie", cookie2)
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	handler2.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("waitlist join when email fails want 200, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	if len(failingSender.sent) != 1 {
+		t.Fatalf("expected email attempt recorded, got %d", len(failingSender.sent))
 	}
 }

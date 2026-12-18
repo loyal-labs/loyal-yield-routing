@@ -7,10 +7,15 @@ import { ThemedIcon } from "@/components/wallet-workspace/facelift/themed-icon";
 import styles from "@/components/wallet-workspace/facelift/earn-max-invite-pane.module.css";
 
 import { ASSISTANT_PRESETS } from "../data/assistants";
-import type { AssistantId, BetaRedeemResult } from "../types";
+import type {
+  AssistantId,
+  BetaRedeemResult,
+  BetaWaitlistJoinResult,
+} from "../types";
 
 const ASSET_BASE = "/wallet-workspace/facelift";
 const CODE_LENGTH = 6;
+const BASIC_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const AGENT_TOOLTIP =
   "Connect ChatGPT, Claude, Grok, or Dot to monitor balances and act within your smart account rules.";
 
@@ -30,6 +35,7 @@ export function AgentBetaInviteGate({
   requiresSignIn = false,
   onSignIn,
   waitlisted,
+  hasEmail = false,
   initialAssistant = "chatgpt",
   onRedeem,
   onJoinWaitlist,
@@ -40,9 +46,13 @@ export function AgentBetaInviteGate({
   requiresSignIn?: boolean;
   onSignIn?: () => void;
   waitlisted: boolean;
+  hasEmail?: boolean;
   initialAssistant?: AssistantId;
   onRedeem: (code: string) => Promise<BetaRedeemResult>;
-  onJoinWaitlist: (assistant: AssistantId) => Promise<boolean>;
+  onJoinWaitlist: (
+    assistant: AssistantId,
+    email?: string
+  ) => Promise<BetaWaitlistJoinResult>;
   standalone?: boolean;
 }) {
   const [code, setCode] = useState("");
@@ -57,18 +67,34 @@ export function AgentBetaInviteGate({
   const [preferredAssistant, setPreferredAssistant] =
     useState<AssistantId>(initialAssistant);
   const [waitlistSaved, setWaitlistSaved] = useState(waitlisted);
+  const [emailOnFile, setEmailOnFile] = useState(hasEmail);
+  const [waitlistEmail, setWaitlistEmail] = useState("");
+  const [waitlistError, setWaitlistError] = useState<string | null>(null);
   const [isJoiningWaitlist, setIsJoiningWaitlist] = useState(false);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const rowRef = useRef<HTMLSpanElement>(null);
   const submittingRef = useRef(false);
   const errorId = useId();
+  const emailInputId = useId();
+  const emailErrorId = useId();
 
   useEffect(() => {
-    if (!requiresSignIn) {
+    if (waitlisted) {
+      setWaitlistSaved(true);
+      setShowWaitlist(true);
+    }
+  }, [waitlisted]);
+
+  useEffect(() => {
+    setEmailOnFile(hasEmail);
+  }, [hasEmail]);
+
+  useEffect(() => {
+    if (!requiresSignIn && !waitlisted) {
       inputRef.current?.focus();
     }
-  }, [requiresSignIn]);
+  }, [requiresSignIn, waitlisted]);
 
   const triggerShake = () => {
     if (!rowRef.current) return;
@@ -107,15 +133,43 @@ export function AgentBetaInviteGate({
     if (next.length === CODE_LENGTH) void submit(next);
   };
 
-  const handleJoinWaitlist = async () => {
+  const handleJoinWaitlist = async (event?: React.FormEvent) => {
+    event?.preventDefault();
+    setWaitlistError(null);
+    const trimmedEmail = waitlistEmail.trim();
+    if (!emailOnFile) {
+      if (!trimmedEmail) {
+        setWaitlistError(
+          "Enter an email address so we can notify you when invites open."
+        );
+        return;
+      }
+      if (!BASIC_EMAIL_PATTERN.test(trimmedEmail)) {
+        setWaitlistError("Enter a valid email address.");
+        return;
+      }
+    }
     setIsJoiningWaitlist(true);
     try {
-      const ok = await onJoinWaitlist(preferredAssistant);
-      if (ok) setWaitlistSaved(true);
+      const result = await onJoinWaitlist(
+        preferredAssistant,
+        emailOnFile ? undefined : trimmedEmail
+      );
+      if (result.ok) {
+        setWaitlistSaved(true);
+        setEmailOnFile(result.hasEmail);
+        setWaitlistError(null);
+      } else {
+        setWaitlistError(result.error);
+      }
     } finally {
       setIsJoiningWaitlist(false);
     }
   };
+
+  const assistantLabel =
+    ASSISTANT_PRESETS.find((preset) => preset.id === preferredAssistant)
+      ?.shortLabel ?? preferredAssistant;
 
   const isInvalid = error !== null && error !== "error";
   const focusIndex = isFocused ? Math.min(caret, CODE_LENGTH - 1) : -1;
@@ -281,16 +335,71 @@ export function AgentBetaInviteGate({
             >
               No code yet? Join the waitlist
             </button>
-          ) : waitlistSaved ? (
+          ) : waitlistSaved && emailOnFile ? (
             <div className="w-full rounded-2xl bg-positive/[0.12] px-4 py-3 text-center text-[14px] leading-5 text-positive">
               You&apos;re on the waitlist for{" "}
-              <span className="font-semibold capitalize">
-                {preferredAssistant}
-              </span>
-              . We&apos;ll notify you as invites open.
+              <span className="font-semibold">{assistantLabel}</span>.
+              We&apos;ll email you when your access is ready.
             </div>
+          ) : waitlistSaved ? (
+            <form
+              className="flex w-full flex-col gap-3 rounded-2xl bg-accent p-4"
+              noValidate
+              onSubmit={(event) => void handleJoinWaitlist(event)}
+            >
+              <p className="text-center text-[13px] leading-4 text-positive font-medium">
+                You&apos;re on the waitlist for {assistantLabel}.
+              </p>
+              <div className="flex flex-col gap-1.5 text-left">
+                <label
+                  className="text-[13px] font-medium leading-4 text-foreground"
+                  htmlFor={emailInputId}
+                >
+                  Email for your invite
+                </label>
+                <input
+                  aria-describedby={waitlistError ? emailErrorId : undefined}
+                  aria-invalid={waitlistError !== null}
+                  autoComplete="email"
+                  className="h-11 w-full rounded-xl border border-border bg-card px-3.5 text-[16px] text-foreground placeholder:text-muted-foreground focus:border-foreground focus:outline-none"
+                  id={emailInputId}
+                  inputMode="email"
+                  onChange={(event) => {
+                    setWaitlistEmail(event.target.value);
+                    if (waitlistError) setWaitlistError(null);
+                  }}
+                  placeholder="name@example.com"
+                  type="email"
+                  value={waitlistEmail}
+                />
+                {waitlistError ? (
+                  <p
+                    className="text-[13px] leading-4 text-destructive"
+                    id={emailErrorId}
+                    role="alert"
+                  >
+                    {waitlistError}
+                  </p>
+                ) : (
+                  <p className="text-[12px] leading-4 text-muted-foreground">
+                    Add your email so we can notify you when access opens.
+                  </p>
+                )}
+              </div>
+              <button
+                className="t-hover flex h-11 w-full items-center justify-center rounded-full bg-foreground font-medium text-[15px] text-background leading-5 hover:bg-foreground/90 disabled:opacity-40"
+                disabled={isJoiningWaitlist}
+                type="submit"
+              >
+                {isJoiningWaitlist ? "Saving…" : "Save email"}
+              </button>
+            </form>
           ) : (
-            <div className="flex w-full flex-col items-center gap-3 rounded-2xl bg-accent p-4">
+            <form
+              className="flex w-full flex-col items-center gap-3 rounded-2xl bg-accent p-4"
+              noValidate
+              onSubmit={(event) => void handleJoinWaitlist(event)}
+            >
               <p className="text-[13px] text-muted-foreground leading-4">
                 Which assistant do you want to connect first?
               </p>
@@ -310,15 +419,55 @@ export function AgentBetaInviteGate({
                   </button>
                 ))}
               </div>
+              {!emailOnFile ? (
+                <div className="flex w-full flex-col gap-1.5 pt-1 text-left">
+                  <label
+                    className="text-[13px] font-medium leading-4 text-foreground"
+                    htmlFor={emailInputId}
+                  >
+                    Email for your invite
+                  </label>
+                  <input
+                    aria-describedby={waitlistError ? emailErrorId : undefined}
+                    aria-invalid={waitlistError !== null}
+                    autoComplete="email"
+                    className="h-11 w-full rounded-xl border border-border bg-card px-3.5 text-[16px] text-foreground placeholder:text-muted-foreground focus:border-foreground focus:outline-none"
+                    id={emailInputId}
+                    inputMode="email"
+                    onChange={(event) => {
+                      setWaitlistEmail(event.target.value);
+                      if (waitlistError) setWaitlistError(null);
+                    }}
+                    placeholder="name@example.com"
+                    type="email"
+                    value={waitlistEmail}
+                  />
+                  {waitlistError ? (
+                    <p
+                      className="text-[13px] leading-4 text-destructive"
+                      id={emailErrorId}
+                      role="alert"
+                    >
+                      {waitlistError}
+                    </p>
+                  ) : null}
+                </div>
+              ) : waitlistError ? (
+                <p
+                  className="w-full text-center text-[13px] leading-4 text-destructive"
+                  role="alert"
+                >
+                  {waitlistError}
+                </p>
+              ) : null}
               <button
                 className="t-hover mt-1 flex h-11 w-full items-center justify-center rounded-full bg-foreground font-medium text-[15px] text-background leading-5 hover:bg-foreground/90 disabled:opacity-40"
                 disabled={isJoiningWaitlist}
-                onClick={() => void handleJoinWaitlist()}
-                type="button"
+                type="submit"
               >
                 {isJoiningWaitlist ? "Joining…" : "Request beta invite"}
               </button>
-            </div>
+            </form>
           )}
         </div>
 

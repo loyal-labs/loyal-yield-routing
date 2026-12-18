@@ -152,6 +152,7 @@ export function AgentAccessWorkspace({
     admitted: false,
     gateMode: "invite_only",
     waitlisted: false,
+    hasEmail: false,
     preferredAssistant: null,
   });
 
@@ -221,6 +222,7 @@ export function AgentAccessWorkspace({
         admitted: false,
         gateMode: "invite_only",
         waitlisted: false,
+        hasEmail: false,
         preferredAssistant: null,
       });
       setGrants([]);
@@ -264,6 +266,7 @@ export function AgentAccessWorkspace({
           admitted: false,
           gateMode: "invite_only",
           waitlisted: false,
+          hasEmail: false,
           preferredAssistant: null,
         });
       }
@@ -339,17 +342,19 @@ export function AgentAccessWorkspace({
   };
 
   const handleJoinWaitlist = async (
-    assistant: AssistantId
-  ): Promise<boolean> => {
-    const ok = await joinAgentBetaWaitlist(assistant);
-    if (ok) {
+    assistant: AssistantId,
+    email?: string
+  ) => {
+    const result = await joinAgentBetaWaitlist(assistant, email);
+    if (result.ok) {
       setBetaStatus((prev) => ({
         ...prev,
         waitlisted: true,
+        hasEmail: result.hasEmail,
         preferredAssistant: assistant,
       }));
     }
-    return ok;
+    return result;
   };
 
   const handleCreateLiveKey = async (input: {
@@ -493,6 +498,7 @@ export function AgentAccessWorkspace({
         ) : !isUnlocked ? (
           <PaneReveal>
             <AgentBetaInviteGate
+              hasEmail={betaStatus.hasEmail}
               initialAssistant={betaStatus.preferredAssistant ?? "chatgpt"}
               onBack={onBack}
               onJoinWaitlist={handleJoinWaitlist}

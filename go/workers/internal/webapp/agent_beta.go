@@ -15,6 +15,8 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/email"
 )
 
 const (
@@ -92,13 +94,21 @@ const (
 type AgentBetaRecord struct {
 	Admitted           bool
 	Waitlisted         bool
+	HasEmail           bool
 	PreferredAssistant *string
+}
+
+type AgentBetaWaitlistJoinResult struct {
+	Record       AgentBetaRecord
+	WaitlistID   string
+	Email        string
+	ShouldNotify bool
 }
 
 type AgentBetaStore interface {
 	Status(ctx context.Context, wallet string) (AgentBetaRecord, error)
 	Redeem(ctx context.Context, p Principal, codeHash string) (AgentBetaRedeemOutcome, error)
-	JoinWaitlist(ctx context.Context, p Principal, preferredAssistant *string) (AgentBetaRecord, error)
+	JoinWaitlist(ctx context.Context, p Principal, preferredAssistant, suppliedEmail *string) (AgentBetaWaitlistJoinResult, error)
 }
 
 type pgAgentBetaStore struct {
@@ -123,19 +133,36 @@ func (s *pgAgentBetaStore) Status(ctx context.Context, wallet string) (AgentBeta
 		).Scan(&rec.Admitted); err != nil {
 			return err
 		}
-		var assistant *string
+		var (
+			assistant     *string
+			waitlistEmail *string
+		)
 		err := tx.QueryRow(ctx,
-			`SELECT preferred_assistant FROM agent_beta_waitlist WHERE wallet_address = $1`,
+			`SELECT preferred_assistant, email FROM agent_beta_waitlist WHERE wallet_address = $1`,
 			wallet,
-		).Scan(&assistant)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
+		).Scan(&assistant, &waitlistEmail)
+		if err == nil {
+			rec.Waitlisted = true
+			rec.PreferredAssistant = assistant
+			if waitlistEmail != nil && strings.TrimSpace(*waitlistEmail) != "" {
+				rec.HasEmail = true
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		rec.Waitlisted = true
-		rec.PreferredAssistant = assistant
+		if !rec.HasEmail {
+			var hasAppEmail bool
+			if err := tx.QueryRow(ctx,
+				`SELECT EXISTS (
+					SELECT 1 FROM app_users
+					WHERE provider = 'solana' AND subject_address = $1
+					  AND email IS NOT NULL AND length(btrim(email)) > 0
+				)`, wallet,
+			).Scan(&hasAppEmail); err != nil {
+				return err
+			}
+			rec.HasEmail = hasAppEmail
+		}
 		return nil
 	})
 	return rec, err
@@ -235,43 +262,72 @@ func (s *pgAgentBetaStore) Redeem(ctx context.Context, p Principal, codeHash str
 	return AgentBetaRedeemAdmitted, nil
 }
 
-func (s *pgAgentBetaStore) JoinWaitlist(ctx context.Context, p Principal, preferredAssistant *string) (AgentBetaRecord, error) {
+func (s *pgAgentBetaStore) JoinWaitlist(ctx context.Context, p Principal, preferredAssistant, suppliedEmail *string) (AgentBetaWaitlistJoinResult, error) {
 	txCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	tx, err := s.pool.Begin(txCtx)
 	if err != nil {
-		return AgentBetaRecord{}, err
+		return AgentBetaWaitlistJoinResult{}, err
 	}
 	defer tx.Rollback(txCtx) //nolint:errcheck
 
 	wallet := p.Wallet.String()
 	var (
-		userID *string
-		email  *string
-		uid    string
+		userID   *string
+		appEmail *string
+		uid      string
 	)
 	if err := tx.QueryRow(txCtx,
 		`SELECT id::text, email FROM app_users WHERE provider = 'solana' AND subject_address = $1`,
 		wallet,
-	).Scan(&uid, &email); err == nil {
+	).Scan(&uid, &appEmail); err == nil {
 		userID = &uid
 	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return AgentBetaRecord{}, err
+		return AgentBetaWaitlistJoinResult{}, err
 	}
 
-	var savedAssistant *string
+	var effectiveEmail *string
+	if suppliedEmail != nil {
+		v := *suppliedEmail
+		effectiveEmail = &v
+	} else if appEmail != nil {
+		if norm, ok := email.NormalizeEmail(*appEmail); ok {
+			effectiveEmail = &norm
+		}
+	}
+
+	var prevEmail string
+	var existingRaw *string
+	if err := tx.QueryRow(txCtx,
+		`SELECT email FROM agent_beta_waitlist WHERE wallet_address = $1 FOR UPDATE`,
+		wallet,
+	).Scan(&existingRaw); err == nil {
+		if existingRaw != nil {
+			if norm, ok := email.NormalizeEmail(*existingRaw); ok {
+				prevEmail = norm
+			}
+		}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return AgentBetaWaitlistJoinResult{}, err
+	}
+
+	var (
+		waitlistID     string
+		savedEmailRaw  *string
+		savedAssistant *string
+	)
 	if err := tx.QueryRow(txCtx,
 		`INSERT INTO agent_beta_waitlist (user_id, wallet_address, email, preferred_assistant)
 		 VALUES ($1::uuid, $2, $3, $4)
 		 ON CONFLICT (wallet_address) DO UPDATE
 		 SET user_id = COALESCE(EXCLUDED.user_id, agent_beta_waitlist.user_id),
-		     email = COALESCE(EXCLUDED.email, agent_beta_waitlist.email),
+		     email = COALESCE(NULLIF(btrim(agent_beta_waitlist.email), ''), EXCLUDED.email),
 		     preferred_assistant = COALESCE(EXCLUDED.preferred_assistant, agent_beta_waitlist.preferred_assistant),
 		     updated_at = now()
-		 RETURNING preferred_assistant`,
-		userID, wallet, email, preferredAssistant,
-	).Scan(&savedAssistant); err != nil {
-		return AgentBetaRecord{}, err
+		 RETURNING id::text, email, preferred_assistant`,
+		userID, wallet, effectiveEmail, preferredAssistant,
+	).Scan(&waitlistID, &savedEmailRaw, &savedAssistant); err != nil {
+		return AgentBetaWaitlistJoinResult{}, err
 	}
 
 	var admitted bool
@@ -279,17 +335,40 @@ func (s *pgAgentBetaStore) JoinWaitlist(ctx context.Context, p Principal, prefer
 		`SELECT EXISTS (SELECT 1 FROM agent_beta_access WHERE wallet_address = $1 AND revoked_at IS NULL)`,
 		wallet,
 	).Scan(&admitted); err != nil {
-		return AgentBetaRecord{}, err
+		return AgentBetaWaitlistJoinResult{}, err
 	}
 	if err := tx.Commit(txCtx); err != nil {
-		return AgentBetaRecord{}, err
+		return AgentBetaWaitlistJoinResult{}, err
 	}
-	return AgentBetaRecord{Admitted: admitted, Waitlisted: true, PreferredAssistant: savedAssistant}, nil
+
+	var savedEmail string
+	var hasEmail bool
+	if savedEmailRaw != nil {
+		if norm, ok := email.NormalizeEmail(*savedEmailRaw); ok {
+			savedEmail = norm
+			hasEmail = true
+		}
+	}
+	shouldNotify := hasEmail && !admitted && prevEmail == ""
+
+	return AgentBetaWaitlistJoinResult{
+		Record: AgentBetaRecord{
+			Admitted:           admitted,
+			Waitlisted:         true,
+			HasEmail:           hasEmail,
+			PreferredAssistant: savedAssistant,
+		},
+		WaitlistID:   waitlistID,
+		Email:        savedEmail,
+		ShouldNotify: shouldNotify,
+	}, nil
 }
 
 type AgentBeta struct {
 	Store    AgentBetaStore
 	GateMode AgentBetaGateMode
+	Email    email.Sender
+	AppURL   string
 	now      func() time.Time
 }
 
@@ -297,6 +376,7 @@ type AgentBetaStatusResponse struct {
 	Admitted           bool              `json:"admitted"`
 	GateMode           AgentBetaGateMode `json:"gateMode"`
 	Waitlisted         bool              `json:"waitlisted"`
+	HasEmail           bool              `json:"hasEmail"`
 	PreferredAssistant *string           `json:"preferredAssistant,omitempty"`
 }
 
@@ -306,6 +386,7 @@ type AgentBetaRedeemRequest struct {
 
 type AgentBetaWaitlistRequest struct {
 	PreferredAssistant *string `json:"preferredAssistant,omitempty"`
+	Email              *string `json:"email,omitempty"`
 }
 
 type agentBetaStatusOutput struct {
@@ -421,6 +502,7 @@ func (h agentBetaRoutes) register(api huma.API) {
 			Admitted:           rec.Admitted,
 			GateMode:           h.cfg.GateMode,
 			Waitlisted:         rec.Waitlisted,
+			HasEmail:           rec.HasEmail,
 			PreferredAssistant: rec.PreferredAssistant,
 		}}, nil
 	})
@@ -503,16 +585,40 @@ func (h agentBetaRoutes) register(api huma.API) {
 		if !ok {
 			return nil, h.fail(http.StatusBadRequest, "invalid_assistant", "Choose one of chatgpt, claude, grok, dot, or other.")
 		}
-		rec, err := h.cfg.Store.JoinWaitlist(ctx, p, assistant)
+		var suppliedEmail *string
+		if body.Email != nil && strings.TrimSpace(*body.Email) != "" {
+			norm, valid := email.NormalizeEmail(*body.Email)
+			if !valid {
+				return nil, h.fail(http.StatusBadRequest, "invalid_email", "Enter a valid email address.")
+			}
+			suppliedEmail = &norm
+		}
+		res, err := h.cfg.Store.JoinWaitlist(ctx, p, assistant, suppliedEmail)
 		if err != nil {
 			slog.Warn("agent beta waitlist failed", "error", err)
 			return nil, h.fail(http.StatusServiceUnavailable, "agent_beta_unavailable", "Could not join waitlist right now.")
 		}
+		if res.ShouldNotify && h.cfg.Email != nil && h.cfg.GateMode != AgentBetaOpen {
+			var pref string
+			if res.Record.PreferredAssistant != nil {
+				pref = *res.Record.PreferredAssistant
+			}
+			msg := email.WaitlistJoinedMessage(res.Email, res.WaitlistID, pref, h.cfg.AppURL)
+			sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), email.DefaultSendTimeout)
+			sendErr := h.cfg.Email.Send(sendCtx, msg)
+			cancel()
+			if sendErr != nil {
+				slog.Warn("agent beta waitlist email failed", "wallet", p.Wallet.String(), "waitlist_id", res.WaitlistID, "error", sendErr)
+			} else {
+				slog.Info("agent beta waitlist email sent", "wallet", p.Wallet.String(), "waitlist_id", res.WaitlistID)
+			}
+		}
 		return &agentBetaStatusOutput{Body: AgentBetaStatusResponse{
-			Admitted:           rec.Admitted || h.cfg.GateMode == AgentBetaOpen,
+			Admitted:           res.Record.Admitted || h.cfg.GateMode == AgentBetaOpen,
 			GateMode:           h.cfg.GateMode,
-			Waitlisted:         rec.Waitlisted,
-			PreferredAssistant: rec.PreferredAssistant,
+			Waitlisted:         res.Record.Waitlisted,
+			HasEmail:           res.Record.HasEmail,
+			PreferredAssistant: res.Record.PreferredAssistant,
 		}}, nil
 	})
 	documentJSONBody[AgentBetaWaitlistRequest](api, agentBetaWaitlistPath)

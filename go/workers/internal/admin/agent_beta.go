@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"os"
 	"strconv"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/solana-foundation/solana-go/v2"
+
+	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/email"
 )
 
 const (
@@ -79,8 +82,42 @@ type AgentBetaCreateInvitesResult struct {
 }
 
 type AgentBetaActionResult struct {
-	Error   string `json:"error,omitempty"`
-	Success bool   `json:"success,omitempty"`
+	Error        string `json:"error,omitempty"`
+	Success      bool   `json:"success,omitempty"`
+	EmailSent    bool   `json:"emailSent,omitempty"`
+	EmailWarning string `json:"emailWarning,omitempty"`
+}
+
+func sendAgentBetaApprovalEmail(ctx context.Context, d *Deps, wallet, accessID, recipientEmail, preferredAssistant string) (bool, string) {
+	normEmail, ok := email.NormalizeEmail(recipientEmail)
+	if !ok {
+		return false, ""
+	}
+	if d == nil || d.Email == nil {
+		slog.Warn("agent beta approval email skipped: RESEND_API_KEY not configured", "wallet", wallet, "access_id", accessID)
+		return false, "Email sending is not configured."
+	}
+	msg := email.WaitlistApprovedMessage(normEmail, accessID, preferredAssistant, d.AppURL)
+	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), email.DefaultSendTimeout)
+	defer cancel()
+	if err := d.Email.Send(sendCtx, msg); err != nil {
+		slog.Warn("agent beta approval email failed", "wallet", wallet, "access_id", accessID, "error", err)
+		return false, "Notification email failed to send."
+	}
+	slog.Info("agent beta approval email sent", "wallet", wallet, "access_id", accessID)
+	return true, ""
+}
+
+func pickFirstValidEmail(candidates ...*string) string {
+	for _, raw := range candidates {
+		if raw == nil {
+			continue
+		}
+		if norm, ok := email.NormalizeEmail(*raw); ok {
+			return norm
+		}
+	}
+	return ""
 }
 
 func generateAgentBetaCode() (code, hashHex, prefix string, err error) {
@@ -260,20 +297,30 @@ VALUES ($1, $2, $3, $4, $5, $6)`, hashHex, prefix, label, maxUses, expiresAt, cr
 			note = &rawNote
 		}
 
-		var problem string
+		var (
+			problem            string
+			grantedWallet      string
+			accessID           string
+			wasActive          bool
+			recipientEmail     string
+			preferredAssistant string
+		)
 		err := d.AppWrite(ctx, func(tx pgx.Tx) error {
 			var (
-				wallet   string
-				userID   *string
-				settings string
+				wallet     string
+				userID     *string
+				settings   string
+				appEmail   *string
+				waitEmail  *string
+				waitAssist *string
 			)
 			if strings.Contains(target, "@") {
 				var uid string
-				err := tx.QueryRow(ctx, `SELECT u.id::text, u.subject_address, COALESCE(u.smart_account_address, '')
+				err := tx.QueryRow(ctx, `SELECT u.id::text, u.subject_address, COALESCE(u.smart_account_address, ''), u.email
 FROM app_users u
 WHERE lower(u.email) = lower($1) AND u.provider = 'solana'
 ORDER BY u.updated_at DESC
-LIMIT 1`, target).Scan(&uid, &wallet, &settings)
+LIMIT 1`, target).Scan(&uid, &wallet, &settings, &appEmail)
 				if errors.Is(err, pgx.ErrNoRows) {
 					problem = "No Loyal user found with that email"
 					return nil
@@ -290,9 +337,9 @@ LIMIT 1`, target).Scan(&uid, &wallet, &settings)
 				}
 				wallet = pk.String()
 				var uid string
-				err := tx.QueryRow(ctx, `SELECT id::text, COALESCE(smart_account_address, '')
+				err := tx.QueryRow(ctx, `SELECT id::text, COALESCE(smart_account_address, ''), email
 FROM app_users
-WHERE provider = 'solana' AND subject_address = $1`, wallet).Scan(&uid, &settings)
+WHERE provider = 'solana' AND subject_address = $1`, wallet).Scan(&uid, &settings, &appEmail)
 				if err == nil {
 					userID = &uid
 				} else if !errors.Is(err, pgx.ErrNoRows) {
@@ -300,14 +347,36 @@ WHERE provider = 'solana' AND subject_address = $1`, wallet).Scan(&uid, &setting
 				}
 			}
 
-			_, err := tx.Exec(ctx, `INSERT INTO agent_beta_access (user_id, wallet_address, settings_pda, note)
+			if err := tx.QueryRow(ctx, `SELECT email, preferred_assistant
+FROM agent_beta_waitlist
+WHERE wallet_address = $1`, wallet).Scan(&waitEmail, &waitAssist); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+
+			if err := tx.QueryRow(ctx, `SELECT (revoked_at IS NULL)
+FROM agent_beta_access
+WHERE wallet_address = $1
+FOR UPDATE`, wallet).Scan(&wasActive); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+
+			err := tx.QueryRow(ctx, `INSERT INTO agent_beta_access (user_id, wallet_address, settings_pda, note)
 VALUES ($1::uuid, $2, $3, $4)
 ON CONFLICT (wallet_address) DO UPDATE
 SET user_id = COALESCE(EXCLUDED.user_id, agent_beta_access.user_id),
     settings_pda = CASE WHEN EXCLUDED.settings_pda <> '' THEN EXCLUDED.settings_pda ELSE agent_beta_access.settings_pda END,
     note = COALESCE(EXCLUDED.note, agent_beta_access.note),
-    revoked_at = NULL`, userID, wallet, settings, note)
-			return err
+    revoked_at = NULL
+RETURNING id::text`, userID, wallet, settings, note).Scan(&accessID)
+			if err != nil {
+				return err
+			}
+			grantedWallet = wallet
+			recipientEmail = pickFirstValidEmail(waitEmail, appEmail)
+			if waitAssist != nil {
+				preferredAssistant = strings.TrimSpace(*waitAssist)
+			}
+			return nil
 		})
 		if problem != "" {
 			return AgentBetaActionResult{Error: problem}, nil
@@ -315,7 +384,11 @@ SET user_id = COALESCE(EXCLUDED.user_id, agent_beta_access.user_id),
 		if err != nil {
 			return AgentBetaActionResult{Error: "Failed to allowlist account"}, nil
 		}
-		return AgentBetaActionResult{Success: true}, nil
+		result := AgentBetaActionResult{Success: true}
+		if !wasActive && recipientEmail != "" {
+			result.EmailSent, result.EmailWarning = sendAgentBetaApprovalEmail(ctx, d, grantedWallet, accessID, recipientEmail, preferredAssistant)
+		}
+		return result, nil
 	})
 
 	Action(m, agentBetaModule, "revokeAccess", func(ctx context.Context, d *Deps, call Call) (AgentBetaActionResult, error) {
@@ -353,17 +426,26 @@ SET user_id = COALESCE(EXCLUDED.user_id, agent_beta_access.user_id),
 		if err != nil {
 			return AgentBetaActionResult{}, err
 		}
-		var problem string
+		var (
+			problem            string
+			grantedWallet      string
+			accessID           string
+			wasActive          bool
+			recipientEmail     string
+			preferredAssistant string
+		)
 		err = d.AppWrite(ctx, func(tx pgx.Tx) error {
 			var (
-				userID   *string
-				wallet   string
-				email    *string
-				settings string
+				userID     *string
+				wallet     string
+				waitEmail  *string
+				waitAssist *string
+				appEmail   *string
+				settings   string
 			)
-			err := tx.QueryRow(ctx, `SELECT user_id::text, wallet_address, email
+			err := tx.QueryRow(ctx, `SELECT user_id::text, wallet_address, email, preferred_assistant
 FROM agent_beta_waitlist
-WHERE id = $1`, id).Scan(&userID, &wallet, &email)
+WHERE id = $1`, id).Scan(&userID, &wallet, &waitEmail, &waitAssist)
 			if errors.Is(err, pgx.ErrNoRows) {
 				problem = "Waitlist entry not found"
 				return nil
@@ -373,9 +455,9 @@ WHERE id = $1`, id).Scan(&userID, &wallet, &email)
 			}
 
 			var uid string
-			err = tx.QueryRow(ctx, `SELECT id::text, COALESCE(smart_account_address, '')
+			err = tx.QueryRow(ctx, `SELECT id::text, COALESCE(smart_account_address, ''), email
 FROM app_users
-WHERE provider = 'solana' AND subject_address = $1`, wallet).Scan(&uid, &settings)
+WHERE provider = 'solana' AND subject_address = $1`, wallet).Scan(&uid, &settings, &appEmail)
 			if err == nil {
 				if userID == nil {
 					userID = &uid
@@ -384,19 +466,36 @@ WHERE provider = 'solana' AND subject_address = $1`, wallet).Scan(&uid, &setting
 				return err
 			}
 
-			note := "Waitlist"
-			if email != nil && strings.TrimSpace(*email) != "" {
-				note = "Waitlist · " + strings.TrimSpace(*email)
+			if err := tx.QueryRow(ctx, `SELECT (revoked_at IS NULL)
+FROM agent_beta_access
+WHERE wallet_address = $1
+FOR UPDATE`, wallet).Scan(&wasActive); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
 			}
 
-			_, err = tx.Exec(ctx, `INSERT INTO agent_beta_access (user_id, wallet_address, settings_pda, note)
+			chosenEmail := pickFirstValidEmail(waitEmail, appEmail)
+			note := "Waitlist"
+			if chosenEmail != "" {
+				note = "Waitlist · " + chosenEmail
+			}
+
+			err = tx.QueryRow(ctx, `INSERT INTO agent_beta_access (user_id, wallet_address, settings_pda, note)
 VALUES ($1::uuid, $2, $3, $4)
 ON CONFLICT (wallet_address) DO UPDATE
 SET user_id = COALESCE(EXCLUDED.user_id, agent_beta_access.user_id),
     settings_pda = CASE WHEN EXCLUDED.settings_pda <> '' THEN EXCLUDED.settings_pda ELSE agent_beta_access.settings_pda END,
     note = COALESCE(agent_beta_access.note, EXCLUDED.note),
-    revoked_at = NULL`, userID, wallet, settings, note)
-			return err
+    revoked_at = NULL
+RETURNING id::text`, userID, wallet, settings, note).Scan(&accessID)
+			if err != nil {
+				return err
+			}
+			grantedWallet = wallet
+			recipientEmail = chosenEmail
+			if waitAssist != nil {
+				preferredAssistant = strings.TrimSpace(*waitAssist)
+			}
+			return nil
 		})
 		if problem != "" {
 			return AgentBetaActionResult{Error: problem}, nil
@@ -404,7 +503,11 @@ SET user_id = COALESCE(EXCLUDED.user_id, agent_beta_access.user_id),
 		if err != nil {
 			return AgentBetaActionResult{Error: "Failed to approve waitlist entry"}, nil
 		}
-		return AgentBetaActionResult{Success: true}, nil
+		result := AgentBetaActionResult{Success: true}
+		if !wasActive && recipientEmail != "" {
+			result.EmailSent, result.EmailWarning = sendAgentBetaApprovalEmail(ctx, d, grantedWallet, accessID, recipientEmail, preferredAssistant)
+		}
+		return result, nil
 	})
 
 	Action(m, agentBetaModule, "dismissWaitlist", func(ctx context.Context, d *Deps, call Call) (AgentBetaActionResult, error) {

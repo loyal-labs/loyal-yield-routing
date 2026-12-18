@@ -2,6 +2,7 @@ import type {
   AgentBetaStatus,
   AssistantId,
   BetaRedeemResult,
+  BetaWaitlistJoinResult,
 } from "../types";
 
 export async function fetchAgentBetaStatus(): Promise<AgentBetaStatus | null> {
@@ -17,6 +18,7 @@ export async function fetchAgentBetaStatus(): Promise<AgentBetaStatus | null> {
       admitted: data.admitted,
       gateMode: data.gateMode === "open" ? "open" : "invite_only",
       waitlisted: Boolean(data.waitlisted),
+      hasEmail: Boolean(data.hasEmail),
       preferredAssistant: data.preferredAssistant ?? null,
     };
   } catch {
@@ -55,9 +57,11 @@ export async function redeemAgentBetaCode(
 }
 
 export async function joinAgentBetaWaitlist(
-  preferredAssistant: AssistantId
-): Promise<boolean> {
+  preferredAssistant: AssistantId,
+  email?: string
+): Promise<BetaWaitlistJoinResult> {
   try {
+    const trimmedEmail = email?.trim();
     const res = await fetch("/api/agent/beta/waitlist", {
       method: "POST",
       credentials: "include",
@@ -65,10 +69,28 @@ export async function joinAgentBetaWaitlist(
         "Content-Type": "application/json",
         Accept: "application/json",
       },
-      body: JSON.stringify({ preferredAssistant }),
+      body: JSON.stringify(
+        trimmedEmail
+          ? { preferredAssistant, email: trimmedEmail }
+          : { preferredAssistant }
+      ),
     });
-    return res.ok;
+    if (res.ok) {
+      const data = (await res.json().catch(() => null)) as Partial<AgentBetaStatus> | null;
+      return { ok: true, hasEmail: Boolean(data?.hasEmail ?? trimmedEmail) };
+    }
+    const payload = (await res.json().catch(() => null)) as {
+      error?: { message?: string };
+    } | null;
+    return {
+      ok: false,
+      error:
+        payload?.error?.message ?? "Could not join waitlist right now. Try again.",
+    };
   } catch {
-    return false;
+    return {
+      ok: false,
+      error: "Could not join waitlist right now. Check your connection and try again.",
+    };
   }
 }

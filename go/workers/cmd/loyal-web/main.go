@@ -27,6 +27,7 @@ import (
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/chain"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/earnmax"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/earnprep"
+	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/email"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/engine"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/jwt"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/releasecontrol"
@@ -446,9 +447,13 @@ func assembleWebHandler(
 				degraded("Agent beta invite routes", err)
 			} else {
 				betaStore := webapp.NewAgentBetaStore(appDB)
+				resendKey, _ := engine.OptionalCredential("RESEND_API_KEY")
+				appOrigin := envOr("AGENT_MCP_APP_ORIGIN", email.DefaultAppURL)
 				cfg.AgentBeta = &webapp.AgentBeta{
 					Store:    betaStore,
 					GateMode: mode,
+					Email:    email.NewResendClient(resendKey, os.Getenv("LOYAL_EMAIL_FROM")),
+					AppURL:   appOrigin,
 				}
 				if grants.AgentAuth {
 					mcpGate, _ := agentmcp.ParseGateMode(string(mode))
@@ -459,7 +464,6 @@ func assembleWebHandler(
 						relay = bridge.NewRelay()
 					}
 					jupKey, _ := engine.OptionalCredential("JUPITER_API_KEY")
-					resendKey, _ := engine.OptionalCredential("RESEND_API_KEY")
 					var cosigner agentmcp.CoSigner
 					if pubStr := strings.TrimSpace(os.Getenv("AGENT_COSIGNER_PUBKEY")); pubStr != "" {
 						if pk, pkErr := solana.PublicKeyFromBase58(pubStr); pkErr == nil {
@@ -469,7 +473,7 @@ func assembleWebHandler(
 					if svc, svcErr := agentmcp.NewService(agentmcp.Config{
 						IssuerURL:   envOr("AGENT_MCP_ISSUER_URL", "https://mcp.askloyal.com"),
 						ResourceURL: envOr("AGENT_MCP_RESOURCE_URL", "https://mcp.askloyal.com/mcp"),
-						AppOrigin:   envOr("AGENT_MCP_APP_ORIGIN", "https://app.askloyal.com"),
+						AppOrigin:   appOrigin,
 						GateMode:    mcpGate,
 						BetaChecker: agentmcp.BetaCheckerFunc(func(ctx context.Context, wallet string) (bool, error) {
 							rec, err := betaStore.Status(ctx, wallet)

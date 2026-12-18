@@ -58,6 +58,7 @@ function OAuthAuthorizeContent() {
   const [authenticated, setAuthenticated] = useState(false);
   const [admitted, setAdmitted] = useState(false);
   const [waitlisted, setWaitlisted] = useState(false);
+  const [hasEmail, setHasEmail] = useState(false);
   const [resolvedAgentName, setResolvedAgentName] = useState<string | undefined>(
     queryAgentName || undefined
   );
@@ -76,6 +77,7 @@ function OAuthAuthorizeContent() {
         setAuthenticated(true);
         setAdmitted(status.admitted || status.gateMode === "open");
         setWaitlisted(status.waitlisted);
+        setHasEmail(status.hasEmail);
         if (mode === "pairing" && pairingCode) {
           void lookupAgentPairing(pairingCode).then((session) => {
             if (!cancelled && session?.agentName) {
@@ -87,6 +89,7 @@ function OAuthAuthorizeContent() {
         setAuthenticated(false);
         setAdmitted(false);
         setWaitlisted(false);
+        setHasEmail(false);
       }
       setLoadingStatus(false);
     });
@@ -102,11 +105,15 @@ function OAuthAuthorizeContent() {
   };
 
   const handleJoinWaitlist = async (
-    preferredAssistant: AssistantId
-  ): Promise<boolean> => {
-    const ok = await joinAgentBetaWaitlist(preferredAssistant);
-    if (ok) setWaitlisted(true);
-    return ok;
+    preferredAssistant: AssistantId,
+    email?: string
+  ) => {
+    const result = await joinAgentBetaWaitlist(preferredAssistant, email);
+    if (result.ok) {
+      setWaitlisted(true);
+      setHasEmail(result.hasEmail);
+    }
+    return result;
   };
 
   return (
@@ -149,6 +156,7 @@ function OAuthAuthorizeContent() {
           </div>
         ) : !admitted ? (
           <AgentBetaInviteGate
+            hasEmail={hasEmail}
             initialAssistant={assistant}
             onJoinWaitlist={handleJoinWaitlist}
             onRedeem={handleRedeem}

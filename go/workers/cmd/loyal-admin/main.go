@@ -20,6 +20,7 @@ import (
 
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/admin"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/db"
+	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/email"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/engine"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/r2"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/webserve"
@@ -144,6 +145,18 @@ func config(ctx context.Context) (admin.Config, func(), error) {
 	}
 	if cfg.Deps.R2 == nil {
 		slog.Warn("loyal-admin family disabled", "family", "library upload")
+	}
+	resendKey, err := engine.OptionalCredential("RESEND_API_KEY")
+	if err != nil {
+		return cfg, closeAll, err
+	}
+	cfg.Deps.Email = email.NewResendClient(resendKey, os.Getenv("LOYAL_EMAIL_FROM"))
+	cfg.Deps.AppURL = strings.TrimSpace(os.Getenv("LOYAL_APP_URL"))
+	if cfg.Deps.AppURL == "" {
+		cfg.Deps.AppURL = email.DefaultAppURL
+	}
+	if cfg.Deps.Email == nil {
+		slog.Warn("loyal-admin family disabled", "credential", "RESEND_API_KEY")
 	}
 	return cfg, closeAll, nil
 }
