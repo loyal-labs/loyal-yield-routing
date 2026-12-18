@@ -2,37 +2,51 @@ package agentmcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/solana-foundation/solana-go/v2"
 	"github.com/solana-foundation/solana-go/v2/rpc"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/chain"
+	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/earncatalog"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/earnmax"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/programs/spl"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/programs/squads"
 )
 
 var (
-	mainnetUSDCMint = solana.MustPublicKeyFromBase58("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v")
+	mainnetUSDCMint = solana.MustPublicKeyFromBase58(earncatalog.USDC)
 	tokenProgramID  = solana.TokenProgramID
 	token2022ID     = solana.Token2022ProgramID
+	stablecoinMints = map[solana.PublicKey]bool{
+		solana.MustPublicKeyFromBase58(earncatalog.USDC):  true,
+		solana.MustPublicKeyFromBase58(earncatalog.USDT):  true,
+		solana.MustPublicKeyFromBase58(earncatalog.USDS):  true,
+		solana.MustPublicKeyFromBase58(earncatalog.PYUSD): true,
+		solana.MustPublicKeyFromBase58(earncatalog.USDG):  true,
+		solana.MustPublicKeyFromBase58(earncatalog.CASH):  true,
+	}
 )
 
 type VaultBalanceSummary struct {
-	VaultIndex  int      `json:"vaultIndex"`
-	Name        string   `json:"name"`
-	Address     string   `json:"address,omitempty"`
-	UsdcBalance float64  `json:"usdcBalance"`
-	SolBalance  *float64 `json:"solBalance,omitempty"`
-	ApyPct      *float64 `json:"apyPct,omitempty"`
-	EarnedUsd   *float64 `json:"earnedUsd,omitempty"`
-	Status      string   `json:"status"`
-	PendingNote string   `json:"pendingNote,omitempty"`
+	VaultIndex   int      `json:"vaultIndex"`
+	Name         string   `json:"name"`
+	Address      string   `json:"address,omitempty"`
+	UsdcBalance  float64  `json:"usdcBalance"`
+	DeployedUsdc *float64 `json:"deployedUsdc,omitempty"`
+	IdleUsdc     *float64 `json:"idleUsdc,omitempty"`
+	SolBalance   *float64 `json:"solBalance,omitempty"`
+	ApyPct       *float64 `json:"apyPct,omitempty"`
+	EarnedUsd    *float64 `json:"earnedUsd,omitempty"`
+	Status       string   `json:"status"`
+	PendingNote  string   `json:"pendingNote,omitempty"`
 }
 
 type PendingOperationSummary struct {
@@ -92,13 +106,22 @@ type PortfolioReader interface {
 	RequestStatus(ctx context.Context, wallet, settingsPDA, requestID string) (RequestStatusView, error)
 }
 
-// LivePortfolioReader wires Loyal's existing chain.Client and earnmax.Reader
-// alongside the agent audit store to answer MCP read tools with live data.
+// LivePortfolioReader wires Loyal's existing chain.Client, yield DB (Earn),
+// and earnmax.Reader alongside the agent audit store to answer MCP read tools
+// with live data.
 type LivePortfolioReader struct {
 	Chain   *chain.Client
+	YieldDB *pgxpool.Pool
 	EarnMax *earnmax.Reader
 	Store   Store
 	Now     func() time.Time
+}
+
+type earnVaultDBSummary struct {
+	DeployedRaw  uint64
+	PrincipalRaw uint64
+	HasPosition  bool
+	ApyPct       *float64
 }
 
 func (r *LivePortfolioReader) nowUTC() time.Time {
@@ -108,7 +131,7 @@ func (r *LivePortfolioReader) nowUTC() time.Time {
 	return time.Now().UTC()
 }
 
-func (r *LivePortfolioReader) readVaultUSDC(ctx context.Context, owner solana.PublicKey) (float64, error) {
+func (r *LivePortfolioReader) readVaultStablecoinsRaw(ctx context.Context, owner solana.PublicKey) (uint64, error) {
 	if r.Chain == nil {
 		return 0, nil
 	}
@@ -123,12 +146,104 @@ func (r *LivePortfolioReader) readVaultUSDC(ctx context.Context, owner solana.Pu
 			if decErr != nil {
 				continue
 			}
-			if ta.Mint == mainnetUSDCMint {
+			if stablecoinMints[ta.Mint] {
 				totalRaw += ta.Amount
 			}
 		}
 	}
-	return math.Round(float64(totalRaw)/1e4) / 100, nil
+	return totalRaw, nil
+}
+
+func (r *LivePortfolioReader) readVaultSOL(ctx context.Context, owner solana.PublicKey) *float64 {
+	if r.Chain == nil {
+		return nil
+	}
+	_, accounts, err := r.Chain.Accounts(ctx, []solana.PublicKey{owner}, rpc.CommitmentConfirmed, 0)
+	if err != nil || len(accounts) == 0 || accounts[0] == nil {
+		return nil
+	}
+	solVal := math.Round(float64(accounts[0].Lamports)/1e5) / 1e4
+	return &solVal
+}
+
+func (r *LivePortfolioReader) readEarnVaultSummary(ctx context.Context, settingsPDA string) (earnVaultDBSummary, error) {
+	var out earnVaultDBSummary
+	if r.YieldDB == nil {
+		return out, nil
+	}
+	qCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	tx, err := r.YieldDB.BeginTx(qCtx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return out, err
+	}
+	defer func() { _ = tx.Rollback(qCtx) }()
+	if _, err := tx.Exec(qCtx, "SET LOCAL statement_timeout = 5000"); err != nil {
+		return out, err
+	}
+
+	var vaultID int64
+	err = tx.QueryRow(qCtx, `
+		SELECT id
+		FROM loyal_yield.managed_vaults
+		WHERE active = TRUE AND settings = $1 AND vault_index = 1
+		ORDER BY last_seen_at DESC, id DESC
+		LIMIT 1
+	`, settingsPDA).Scan(&vaultID)
+	if err == nil {
+		var reserveSum int64
+		if sumErr := tx.QueryRow(qCtx, `
+			SELECT COALESCE(SUM(amount_raw), 0)
+			FROM loyal_yield.vault_reserve_positions_current
+			WHERE vault_id = $1
+			  AND amount_raw > 0
+			  AND COALESCE(planning_metadata->>'amountSemantics', planning_metadata->>'amount_semantics', '') IN (
+			    'kamino_redeemable_liquidity',
+			    'redeemable_liquidity_amount'
+			  )
+		`, vaultID).Scan(&reserveSum); sumErr == nil && reserveSum > 0 {
+			out.DeployedRaw = uint64(reserveSum)
+		}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return out, err
+	}
+
+	var currentRaw, principalRaw int64
+	err = tx.QueryRow(qCtx, `
+		SELECT current_amount_raw, principal_amount_raw
+		FROM loyal_yield.user_yield_positions
+		WHERE settings = $1 AND vault_index = 1 AND status = 'active'
+		ORDER BY updated_at DESC, id DESC
+		LIMIT 1
+	`, settingsPDA).Scan(&currentRaw, &principalRaw)
+	if err == nil {
+		out.HasPosition = true
+		if principalRaw > 0 {
+			out.PrincipalRaw = uint64(principalRaw)
+		}
+		if out.DeployedRaw == 0 && currentRaw > 0 {
+			out.DeployedRaw = uint64(currentRaw)
+		}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return out, err
+	}
+
+	var apyBps int64
+	if err := tx.QueryRow(qCtx, `
+		SELECT loyal_apy_bps
+		FROM loyal_yield.earn_apy_hourly_snapshots
+		ORDER BY sample_hour DESC, id DESC
+		LIMIT 1
+	`).Scan(&apyBps); err == nil && apyBps > 0 {
+		pct := math.Round(float64(apyBps)) / 100
+		out.ApyPct = &pct
+	}
+
+	if err := tx.Commit(qCtx); err != nil {
+		return out, err
+	}
+	return out, nil
 }
 
 func (r *LivePortfolioReader) AccountOverview(ctx context.Context, wallet, settingsPDA string) (AccountOverview, error) {
@@ -152,28 +267,41 @@ func (r *LivePortfolioReader) AccountOverview(ctx context.Context, wallet, setti
 	vault2Addr, _, err2 := squads.SmartAccountAddress(settingsKey, earnmax.AccountIndex)
 
 	var (
-		v0USDC     float64
-		v1IdleUSDC float64
-		emSummary  *earnmax.Summary
-		emErr      error
+		v0StableRaw uint64
+		v0SOL       *float64
+		v1IdleRaw   uint64
+		earnSummary earnVaultDBSummary
+		earnDBErr   error
+		emSummary   *earnmax.Summary
+		emErr       error
 	)
 
 	g, gCtx := errgroup.WithContext(ctx)
 	if r.Chain != nil && err0 == nil {
 		g.Go(func() error {
-			val, err := r.readVaultUSDC(gCtx, vault0Addr)
-			if err == nil {
-				v0USDC = val
+			if raw, err := r.readVaultStablecoinsRaw(gCtx, vault0Addr); err == nil {
+				v0StableRaw = raw
 			}
+			v0SOL = r.readVaultSOL(gCtx, vault0Addr)
 			return nil
 		})
 	}
 	if r.Chain != nil && err1 == nil {
 		g.Go(func() error {
-			val, err := r.readVaultUSDC(gCtx, vault1Addr)
-			if err == nil {
-				v1IdleUSDC = val
+			if raw, err := r.readVaultStablecoinsRaw(gCtx, vault1Addr); err == nil {
+				v1IdleRaw = raw
 			}
+			return nil
+		})
+	}
+	if r.YieldDB != nil && err1 == nil {
+		g.Go(func() error {
+			sum, err := r.readEarnVaultSummary(gCtx, settingsKey.String())
+			if err != nil {
+				earnDBErr = err
+				return nil
+			}
+			earnSummary = sum
 			return nil
 		})
 	}
@@ -190,20 +318,41 @@ func (r *LivePortfolioReader) AccountOverview(ctx context.Context, wallet, setti
 	}
 	_ = g.Wait()
 
+	v0USDC := math.Round(float64(v0StableRaw)/1e4) / 100
+	v1IdleUSDC := math.Round(float64(v1IdleRaw)/1e4) / 100
+	v1DeployedUSDC := math.Round(float64(earnSummary.DeployedRaw)/1e4) / 100
+	v1TotalRaw := earnSummary.DeployedRaw + v1IdleRaw
+	v1TotalUSDC := math.Round(float64(v1TotalRaw)/1e4) / 100
+
 	v0 := VaultBalanceSummary{
 		VaultIndex:  0,
 		Name:        "Cash",
 		Address:     vault0Addr.String(),
 		UsdcBalance: v0USDC,
+		SolBalance:  v0SOL,
 		Status:      "active",
 	}
 	v1 := VaultBalanceSummary{
-		VaultIndex:  1,
-		Name:        "Earn",
-		Address:     vault1Addr.String(),
-		UsdcBalance: v1IdleUSDC,
-		Status:      "active",
+		VaultIndex:   1,
+		Name:         "Earn",
+		Address:      vault1Addr.String(),
+		UsdcBalance:  v1TotalUSDC,
+		DeployedUsdc: &v1DeployedUSDC,
+		IdleUsdc:     &v1IdleUSDC,
+		ApyPct:       earnSummary.ApyPct,
+		Status:       "active",
 	}
+	if earnSummary.HasPosition && earnSummary.PrincipalRaw > 0 && v1TotalRaw > earnSummary.PrincipalRaw {
+		earned := math.Round(float64(v1TotalRaw-earnSummary.PrincipalRaw)/1e4) / 100
+		v1.EarnedUsd = &earned
+	}
+	if earnSummary.DeployedRaw > 0 {
+		v1.PendingNote = fmt.Sprintf("$%.2f deployed in Kamino lending · $%.2f idle in vault", v1DeployedUSDC, v1IdleUSDC)
+	}
+	if earnDBErr != nil {
+		out.Warnings = append(out.Warnings, "Earn deployed Kamino position lookup temporarily unavailable; Earn balance reflects idle vault tokens only.")
+	}
+
 	v2 := VaultBalanceSummary{
 		VaultIndex: 2,
 		Name:       "Earn MAX",

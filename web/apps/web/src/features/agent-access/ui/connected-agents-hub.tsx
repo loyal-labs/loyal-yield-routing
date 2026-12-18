@@ -10,6 +10,7 @@ import {
   SlidersHorizontal,
   X,
 } from "lucide-react";
+import { useState } from "react";
 
 import { GroupHeader } from "@/components/wallet-workspace/facelift/earn-activity-card";
 import { useEscapeOverlay } from "@/components/wallet-workspace/facelift/escape-owner";
@@ -70,6 +71,8 @@ export function ConnectedAgentsHub({
   activity,
   pendingApprovals,
   allPaused,
+  needsInternalPolicySetup = false,
+  onActivateInternalPolicy,
   onBack,
   onOpenInfo,
   onTogglePauseAll,
@@ -82,6 +85,8 @@ export function ConnectedAgentsHub({
   activity: AgentActivityEvent[];
   pendingApprovals: readonly ApprovalScenario[];
   allPaused: boolean;
+  needsInternalPolicySetup?: boolean;
+  onActivateInternalPolicy?: () => Promise<string | null>;
   onBack?: () => void;
   onOpenInfo?: () => void;
   onTogglePauseAll: () => void;
@@ -90,9 +95,22 @@ export function ConnectedAgentsHub({
   onOpenConnect: () => void;
   onOpenLimits: () => void;
 }) {
+  const [activatingPolicy, setActivatingPolicy] = useState(false);
+  const [policyError, setPolicyError] = useState<string | null>(null);
   const activeCount = grants.filter(
     (g) => !allPaused && g.status !== "paused"
   ).length;
+
+  const handleActivatePolicy = async () => {
+    if (!onActivateInternalPolicy || activatingPolicy) return;
+    setActivatingPolicy(true);
+    setPolicyError(null);
+    const err = await onActivateInternalPolicy();
+    setActivatingPolicy(false);
+    if (err) {
+      setPolicyError(err);
+    }
+  };
 
   return (
     <section className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-clip rounded-3xl bg-card max-[795px]:rounded-none">
@@ -242,6 +260,46 @@ export function ConnectedAgentsHub({
               </div>
             </div>
           </StaggerLine>
+
+          {/* One-signature on-chain Internal Moves Squads policy activation */}
+          {needsInternalPolicySetup && onActivateInternalPolicy ? (
+            <StaggerLine index={1}>
+              <div className="px-2 pb-2">
+                <div className="flex flex-col gap-2 rounded-2xl bg-accent px-4 py-3">
+                  <div className="flex items-center">
+                    <span className="mr-3 flex size-11 shrink-0 items-center justify-center rounded-[11px] bg-positive/[0.14] text-positive">
+                      <ArrowLeftRight size={20} />
+                    </span>
+                    <div className="min-w-0 flex-1 py-0.5">
+                      <p className="truncate font-medium text-[16px] text-foreground leading-5 tracking-[-0.176px]">
+                        Activate Move Inside Loyal
+                      </p>
+                      <p className="mt-0.5 text-[13px] text-muted-foreground leading-4">
+                        1 wallet signature enables autonomous Cash ↔ Earn ↔ Earn
+                        MAX rules
+                      </p>
+                    </div>
+                    <button
+                      className="t-hover ml-3 shrink-0 rounded-full bg-foreground px-4 py-2 font-medium text-[13px] text-background leading-4 hover:bg-foreground/90 disabled:opacity-40"
+                      disabled={activatingPolicy}
+                      onClick={() => void handleActivatePolicy()}
+                      type="button"
+                    >
+                      {activatingPolicy ? "Signing…" : "Sign"}
+                    </button>
+                  </div>
+                  {policyError ? (
+                    <p
+                      className="text-[12px] text-destructive leading-4"
+                      role="alert"
+                    >
+                      {policyError}
+                    </p>
+                  ) : null}
+                </div>
+              </div>
+            </StaggerLine>
+          ) : null}
 
           {/* Pending Approvals — tapping opens native 400px AgentApprovalSheet */}
           {pendingApprovals.length > 0 ? (

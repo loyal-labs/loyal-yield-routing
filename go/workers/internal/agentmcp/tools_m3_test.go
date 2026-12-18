@@ -252,3 +252,122 @@ func TestMilestone3MoveInternalFeeGuardKMSCoSignAndVault1ExitLock(t *testing.T) 
 		t.Fatalf("expected move after policy revoke to fail, got %+v", afterRevoke)
 	}
 }
+
+type stubDeployedEarnPortfolio struct{}
+
+func (stubDeployedEarnPortfolio) AccountOverview(_ context.Context, wallet, settingsPDA string) (AccountOverview, error) {
+	deployed := 11706.40
+	idle := 0.97
+	apy := 10.36
+	return AccountOverview{
+		WalletAddress:       wallet,
+		SettingsPDA:         settingsPDA,
+		TotalUsdcEquivalent: 38716.47,
+		IdleCashUsdc:        0,
+		Vaults: []VaultBalanceSummary{
+			{VaultIndex: 0, Name: "Cash", UsdcBalance: 0, Status: "active"},
+			{VaultIndex: 1, Name: "Earn", UsdcBalance: 11707.37, DeployedUsdc: &deployed, IdleUsdc: &idle, ApyPct: &apy, Status: "active"},
+			{VaultIndex: 2, Name: "Earn MAX", UsdcBalance: 27009.10, Status: "active"},
+		},
+	}, nil
+}
+
+func (stubDeployedEarnPortfolio) History(_ context.Context, _, _, period, kind string, _ int) (AccountHistory, error) {
+	return AccountHistory{Period: period, Kind: kind}, nil
+}
+
+func (stubDeployedEarnPortfolio) RequestStatus(_ context.Context, _, _, requestID string) (RequestStatusView, error) {
+	return RequestStatusView{RequestID: requestID}, nil
+}
+
+func TestMoveInternalChecksBalanceAndDeployedEarnUnwind(t *testing.T) {
+	wallet := solana.NewWallet().PublicKey()
+	settings := solana.NewWallet().PublicKey()
+	cosigner := agentkms.NewLocalEd25519Signer("alias/agent-cosigner-active", nil)
+
+	svc, err := NewService(Config{
+		IssuerURL:   "https://mcp.askloyal.com",
+		ResourceURL: "https://mcp.askloyal.com/mcp",
+		AppOrigin:   "https://app.askloyal.com",
+		TokenSealer: newTestTokenSealer([]byte("milestone3-balance-check-key-32b")),
+		GateMode:    GateModeOpen,
+		Store:       NewMemoryStore(),
+		Portfolio:   stubDeployedEarnPortfolio{},
+		CoSigner:    cosigner,
+		Broadcaster: &stubBroadcaster{},
+	})
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+	h := svc.Handler()
+
+	keyResp, err := svc.CreateAPIKeyForUser(context.Background(), wallet.String(), settings.String(), CreateAPIKeyRequest{
+		Name:      "ChatGPT",
+		Assistant: "chatgpt",
+		Scopes:    []string{ScopeRead, ScopeInternalWrite},
+	})
+	if err != nil {
+		t.Fatalf("create api key: %v", err)
+	}
+	token := keyResp.PlainKey
+
+	prep, err := svc.PrepareInternalMovesPolicySetup(context.Background(), wallet.String(), settings.String())
+	if err != nil {
+		t.Fatalf("PrepareInternalMovesPolicySetup: %v", err)
+	}
+	pdas := []string{prep.Policies[0].PolicyPDA, prep.Policies[1].PolicyPDA}
+	if _, err := svc.ConfirmPoliciesActivated(context.Background(), wallet.String(), pdas, "5xPolicySig"); err != nil {
+		t.Fatalf("ConfirmPoliciesActivated: %v", err)
+	}
+
+	// 1) Preview $100 Earn -> Cash reports full $11,707.37 available, $0.97 idle, and requires_earn_unwind_in_app=true
+	_, prev := callMCPTool(t, h, token, "move_internal", map[string]any{
+		"mode":         "preview",
+		"from_account": "earn",
+		"to_account":   "cash",
+		"amount":       "100",
+	})
+	prevStruct := prev["result"].(map[string]any)["structuredContent"].(map[string]any)
+	if prevStruct["source_available_usdc"] != "11707.37" ||
+		prevStruct["source_idle_usdc"] != "0.97" ||
+		prevStruct["source_deployed_usdc"] != "11706.40" ||
+		prevStruct["sufficient_balance"] != true ||
+		prevStruct["requires_earn_unwind_in_app"] != true {
+		t.Fatalf("unexpected deployed Earn preview: %+v", prevStruct)
+	}
+
+	// Execute refuses cleanly with earn_deployed_unwind_required instead of failing on-chain
+	_, execUnwind := callMCPTool(t, h, token, "move_internal", map[string]any{
+		"mode":            "execute",
+		"from_account":    "earn",
+		"to_account":      "cash",
+		"amount":          "100",
+		"idempotency_key": "mv-earn-unwind-needed",
+	})
+	if execUnwind["result"].(map[string]any)["isError"] != true ||
+		!strings.Contains(execUnwind["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string), "earn_deployed_unwind_required") {
+		t.Fatalf("expected earn_deployed_unwind_required refusal, got %+v", execUnwind)
+	}
+
+	// 2) Preview & execute $50,000 Earn -> Cash flags insufficient_balance
+	_, prevOver := callMCPTool(t, h, token, "move_internal", map[string]any{
+		"mode":         "preview",
+		"from_account": "earn",
+		"to_account":   "cash",
+		"amount":       "50000",
+	})
+	if prevOver["result"].(map[string]any)["structuredContent"].(map[string]any)["sufficient_balance"] != false {
+		t.Fatalf("expected sufficient_balance=false, got %+v", prevOver)
+	}
+	_, execOver := callMCPTool(t, h, token, "move_internal", map[string]any{
+		"mode":            "execute",
+		"from_account":    "earn",
+		"to_account":      "cash",
+		"amount":          "50000",
+		"idempotency_key": "mv-earn-over",
+	})
+	if execOver["result"].(map[string]any)["isError"] != true ||
+		!strings.Contains(execOver["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string), "insufficient_balance") {
+		t.Fatalf("expected insufficient_balance refusal, got %+v", execOver)
+	}
+}
