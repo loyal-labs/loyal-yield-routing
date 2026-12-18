@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"fmt"
+	"sort"
 
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/programs/kamino"
 	"github.com/solana-foundation/solana-go/v2"
@@ -77,6 +78,10 @@ func (r KaminoSameMintRouteRequest) setup() bool {
 }
 
 func BuildSameMintRoute(r KaminoSameMintRouteRequest) ([]RouteInstruction, error) {
+	return buildSameMintRoute(r, nil)
+}
+
+func buildSameMintRoute(r KaminoSameMintRouteRequest, extraReserves map[string]KaminoPositionAccounts) ([]RouteInstruction, error) {
 	if r.Source.LiquidityMint != r.Target.LiquidityMint || r.Source.VaultLiquidityATA != r.Target.VaultLiquidityATA || r.Source.Reserve == r.Target.Reserve || r.WithdrawCollateralAmount == 0 || r.DepositLiquidityAmount == 0 {
 		return nil, fmt.Errorf("invalid same-mint route lane or amount")
 	}
@@ -92,13 +97,50 @@ func BuildSameMintRoute(r KaminoSameMintRouteRequest) ([]RouteInstruction, error
 	if err != nil {
 		return nil, err
 	}
-	for _, reserve := range append(append([]solana.PublicKey{}, s.reserves...), t.reserves...) {
-		if reserve != s.Reserve && reserve != t.Reserve {
-			return nil, fmt.Errorf("obligation footprint reserve %s is outside the route", reserve)
-		}
+	for _, reserve := range append(append([]string{}, r.Source.ObligationBorrowReserves...), r.Target.ObligationBorrowReserves...) {
+		return nil, fmt.Errorf("obligation footprint reserve %s is outside the route", reserve)
 	}
+	extraMarkets := map[string]string{}
+	extraKeys := make([]string, 0)
+	recordExtra := func(reserves []string, market string) error {
+		for _, addr := range reserves {
+			if addr == r.Source.Reserve || addr == r.Target.Reserve {
+				continue
+			}
+			if prev, seen := extraMarkets[addr]; seen {
+				if prev != market {
+					return fmt.Errorf("extra obligation reserve %s spans multiple markets", addr)
+				}
+				continue
+			}
+			extraMarkets[addr] = market
+			extraKeys = append(extraKeys, addr)
+		}
+		return nil
+	}
+	if err := recordExtra(r.Source.ObligationDepositReserves, r.Source.Market); err != nil {
+		return nil, err
+	}
+	if err := recordExtra(r.Target.ObligationDepositReserves, r.Target.Market); err != nil {
+		return nil, err
+	}
+	sort.Strings(extraKeys)
 	protect := func(ix RouteInstruction) RouteInstruction { ix.Protected = true; return ix }
 	route := []RouteInstruction{refreshReserve(s), refreshReserve(t)}
+	for _, addr := range extraKeys {
+		extra, ok := extraReserves[addr]
+		if !ok {
+			return nil, fmt.Errorf("obligation footprint reserve %s is outside the route", addr)
+		}
+		if extra.Reserve != addr || extra.Market != extraMarkets[addr] {
+			return nil, fmt.Errorf("extra obligation reserve %s identity or market mismatch", addr)
+		}
+		ix, err := refreshExtraReserve(extra)
+		if err != nil {
+			return nil, fmt.Errorf("extra reserve %s: %w", addr, err)
+		}
+		route = append(route, ix)
+	}
 	var sourceFarm, targetFarm RouteInstruction
 	if r.SourceFarmUserMissing {
 		if sourceFarm, err = initObligationFarm(r.Payer, s); err != nil {
@@ -118,8 +160,29 @@ func BuildSameMintRoute(r KaminoSameMintRouteRequest) ([]RouteInstruction, error
 		if r.TargetFarmUserMissing {
 			route = append(route, targetFarm)
 		}
-		route = append(route, refreshObligation(t, false), withdraw, refreshObligation(t, true), deposit)
+		if len(extraKeys) == 0 {
+			route = append(route, refreshObligation(t, false), withdraw, refreshObligation(t, true), deposit)
+			return route, nil
+		}
+		if s.LendingMarket == t.LendingMarket {
+			route = append(route, withdraw)
+			postReserves := make([]solana.PublicKey, 0, len(s.reserves))
+			for _, reserve := range s.reserves {
+				if reserve == s.Reserve {
+					continue
+				}
+				postReserves = append(postReserves, reserve)
+			}
+			route = append(route, RouteInstructionOf("kamino_refresh_obligation", kamino.RefreshObligation(t.LendingMarket, t.Obligation, postReserves...)), deposit)
+			return route, nil
+		}
+		// Cross-market obligations are disjoint: refreshing the target obligation
+		// with its full deposit footprint before withdraw stays valid for deposit.
+		route = append(route, refreshObligation(t, false), withdraw, deposit)
 		return route, nil
+	}
+	if s.LendingMarket == t.LendingMarket {
+		return nil, fmt.Errorf("same-market route cannot have a missing target obligation")
 	}
 	route = append(route, withdraw)
 	if r.VaultRentTopUpLamports > 0 {

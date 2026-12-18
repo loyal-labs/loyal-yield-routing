@@ -207,7 +207,8 @@ func (s *Store) DeferRevalidation(ctx context.Context, lease RevalidationLease, 
 		return false, errors.New("invalid revalidation deferral")
 	}
 	tag, err := s.pool.Exec(ctx, `UPDATE loyal_yield.rebalance_opportunities o
-SET opportunity_state='revalidate',available_at=clock_timestamp()+interval '2 seconds',
+SET opportunity_state='revalidate',
+    available_at=clock_timestamp()+make_interval(secs => LEAST(30, 2 * (1 << LEAST(GREATEST(o.attempt_count - 1, 0), 4)))),
     lease_kind=NULL,lease_owner=NULL,lease_expires_at=NULL,terminal_reason=$4,updated_at=clock_timestamp()
 WHERE o.id=$1 AND o.opportunity_state='leased' AND o.lease_kind='revalidate'
   AND o.lease_owner=$2 AND o.fencing_token=$3 AND o.lease_expires_at>clock_timestamp()
