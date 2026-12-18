@@ -33,6 +33,12 @@ export type AgentWorkspaceTab =
 
 export type ApprovalScenarioKind = "bridge" | "swap" | "custom_tx" | "withdraw";
 
+export type AgentGuardrailsConfig = {
+  maxEntryFeeBps: number;
+  reversalCooldownSec: number;
+  dailyInternalCapUsd: number;
+};
+
 export type ConnectedAgentGrant = {
   id: string;
   assistant: AssistantId;
@@ -40,6 +46,7 @@ export type ConnectedAgentGrant = {
   authKind: "oauth" | "api_key" | "device_pair";
   status: "active" | "paused" | "expiring";
   scopes: Array<"read" | "internal" | "approve" | "spending_cap">;
+  guardrails?: AgentGuardrailsConfig;
   dailySpentUsd: number;
   dailyCapUsd: number | null;
   expiresInDays: number;

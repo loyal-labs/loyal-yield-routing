@@ -69,6 +69,26 @@ func TestAgentPolicyABundleDecodesCleanlyWithZeroKamino(t *testing.T) {
 	if !CreationTableIsTight(b.Payload) {
 		t.Fatal("expected Policy B pubkey table to be tight (no unused keys)")
 	}
+	if len(actB.Bytes) < 10 || actB.Bytes[9] != policyCreationLegacyProgramInteraction {
+		t.Fatalf("Policy B must use mainnet LegacyProgramInteraction tag %d, got %d", policyCreationLegacyProgramInteraction, actB.Bytes[9])
+	}
+	metas := make(solana.AccountMetaSlice, len(ix.Accounts))
+	for i := range ix.Accounts {
+		a := ix.Accounts[i]
+		metas[i] = &a
+	}
+	solIx := solana.NewInstruction(ix.ProgramID, metas, ix.Data)
+	tx, err := solana.NewTransaction([]solana.Instruction{solIx}, solana.Hash{}, solana.TransactionPayer(authority))
+	if err != nil {
+		t.Fatalf("build Policy A+B tx: %v", err)
+	}
+	wire, err := tx.MarshalBinary()
+	if err != nil {
+		t.Fatalf("marshal Policy A+B tx: %v", err)
+	}
+	if len(wire) > 1130 {
+		t.Fatalf("Policy A+B tx wire size = %d bytes (>1130 leaves insufficient headroom for wallet ComputeBudget instructions)", len(wire))
+	}
 
 	// Verify Policy C1 (open cap), Policy C2 (trusted), PolicyRemove, and Execute builders
 	c1, err := EncodeSpendingLimitPolicyAction(SpendingLimitPolicyParams{

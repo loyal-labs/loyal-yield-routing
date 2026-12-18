@@ -821,9 +821,10 @@ func (s *Service) formatInternalMoveResponse(mv InternalMoveRecord) (any, string
 // ---------- Policy Setup, Confirm, Revoke & Guardrails (called by loyal-web) ----------
 
 type PreparePolicyTxResponse struct {
-	UnsignedTxBase64 string               `json:"unsignedTxBase64"`
-	Policies         []SquadsPolicyRecord `json:"policies"`
-	CoSignerPubkey   string               `json:"cosignerPubkey"`
+	UnsignedTxBase64  string               `json:"unsignedTxBase64"`
+	Policies          []SquadsPolicyRecord `json:"policies"`
+	RevokedPolicyPDAs []string             `json:"revokedPolicyPdas,omitempty"`
+	CoSignerPubkey    string               `json:"cosignerPubkey"`
 }
 
 // nextPolicySeed derives the next monotonic Squads policy seed matching
@@ -882,40 +883,97 @@ func (s *Service) PrepareInternalMovesPolicySetup(ctx context.Context, wallet, s
 	}
 
 	now := s.nowUTC()
-	seedA := s.nextPolicySeed(ctx, wallet, settings)
-	seedB := seedA + 1
+	existing, _ := s.store.ListSquadsPoliciesByWallet(ctx, wallet)
+	var hasActiveA, hasActiveB bool
+	for _, p := range existing {
+		if p.Status != "active" || (p.ExpiresAt != nil && !now.Before(*p.ExpiresAt)) {
+			continue
+		}
+		switch p.PolicyKind {
+		case PolicyKindInternalTransfer:
+			hasActiveA = true
+		case PolicyKindEarnMaxVoltr:
+			hasActiveB = true
+		}
+	}
+	if hasActiveA && hasActiveB {
+		return PreparePolicyTxResponse{
+			Policies:       []SquadsPolicyRecord{},
+			CoSignerPubkey: cosignerPub.String(),
+		}, nil
+	}
+
+	nextSeed := s.nextPolicySeed(ctx, wallet, settings)
 	expTime := now.Add(MaxGrantLifetime)
 	expUnix := expTime.Unix()
 
-	actA, err := squads.EncodeInternalFundTransferPolicyAction(squads.InternalTransferPolicyParams{
-		Settings:    settings,
-		PolicySeed:  seedA,
-		Delegate:    cosignerPub,
-		ExpiresUnix: &expUnix,
-	})
-	if err != nil {
-		return PreparePolicyTxResponse{}, err
+	var actions []squads.EncodedSettingsAction
+	var pending []SquadsPolicyRecord
+
+	if !hasActiveA {
+		seedA := nextSeed
+		nextSeed++
+		actA, err := squads.EncodeInternalFundTransferPolicyAction(squads.InternalTransferPolicyParams{
+			Settings:    settings,
+			PolicySeed:  seedA,
+			Delegate:    cosignerPub,
+			ExpiresUnix: &expUnix,
+		})
+		if err != nil {
+			return PreparePolicyTxResponse{}, err
+		}
+		actions = append(actions, actA)
+		pending = append(pending, SquadsPolicyRecord{
+			WalletAddress:  wallet,
+			SettingsPDA:    settingsPDA,
+			PolicyKind:     PolicyKindInternalTransfer,
+			PolicyPDA:      actA.PolicyPDA.String(),
+			PolicySeed:     seedA,
+			CoSignerPubkey: cosignerPub.String(),
+			KMSKeyAlias:    s.cfg.CoSigner.KeyAlias(),
+			Status:         "pending_signature",
+			Config:         map[string]any{"vaults": []int{0, 1, 2}, "mint": squads.USDCMint.String()},
+			ExpiresAt:      &expTime,
+			CreatedAt:      now,
+		})
 	}
-	actB, err := squads.EncodeEarnMaxVoltrPolicyAction(squads.EarnMaxVoltrPolicyParams{
-		Settings:       settings,
-		PolicySeed:     seedB,
-		Delegate:       cosignerPub,
-		Vault2:         v2,
-		Vault2USDCATA:  v2USDC,
-		Vault2LPATA:    v2LPATA,
-		Vault2EscrowLP: v2EscrowLP,
-		Vault2Receipt:  v2Receipt,
-		ExpiresUnix:    &expUnix,
-	})
-	if err != nil {
-		return PreparePolicyTxResponse{}, err
+	if !hasActiveB {
+		seedB := nextSeed
+		actB, err := squads.EncodeEarnMaxVoltrPolicyAction(squads.EarnMaxVoltrPolicyParams{
+			Settings:       settings,
+			PolicySeed:     seedB,
+			Delegate:       cosignerPub,
+			Vault2:         v2,
+			Vault2USDCATA:  v2USDC,
+			Vault2LPATA:    v2LPATA,
+			Vault2EscrowLP: v2EscrowLP,
+			Vault2Receipt:  v2Receipt,
+			ExpiresUnix:    &expUnix,
+		})
+		if err != nil {
+			return PreparePolicyTxResponse{}, err
+		}
+		actions = append(actions, actB)
+		pending = append(pending, SquadsPolicyRecord{
+			WalletAddress:  wallet,
+			SettingsPDA:    settingsPDA,
+			PolicyKind:     PolicyKindEarnMaxVoltr,
+			PolicyPDA:      actB.PolicyPDA.String(),
+			PolicySeed:     seedB,
+			CoSignerPubkey: cosignerPub.String(),
+			KMSKeyAlias:    s.cfg.CoSigner.KeyAlias(),
+			Status:         "pending_signature",
+			Config:         map[string]any{"vault": 2, "voltrVault": squads.EarnMaxVault.String()},
+			ExpiresAt:      &expTime,
+			CreatedAt:      now,
+		})
 	}
 
 	rentPayer := s.cfg.FeePayer
 	if rentPayer.IsZero() {
 		rentPayer = authority
 	}
-	settingsIx, err := squads.BuildSettingsSyncInstruction(settings, authority, rentPayer, []squads.EncodedSettingsAction{actA, actB})
+	settingsIx, err := squads.BuildSettingsSyncInstruction(settings, authority, rentPayer, actions)
 	if err != nil {
 		return PreparePolicyTxResponse{}, err
 	}
@@ -935,42 +993,18 @@ func (s *Service) PrepareInternalMovesPolicySetup(ctx context.Context, wallet, s
 		return PreparePolicyTxResponse{}, err
 	}
 
-	recA, err := s.store.UpsertSquadsPolicy(ctx, SquadsPolicyRecord{
-		WalletAddress:  wallet,
-		SettingsPDA:    settingsPDA,
-		PolicyKind:     PolicyKindInternalTransfer,
-		PolicyPDA:      actA.PolicyPDA.String(),
-		PolicySeed:     seedA,
-		CoSignerPubkey: cosignerPub.String(),
-		KMSKeyAlias:    s.cfg.CoSigner.KeyAlias(),
-		Status:         "pending_signature",
-		Config:         map[string]any{"vaults": []int{0, 1, 2}, "mint": squads.USDCMint.String()},
-		ExpiresAt:      &expTime,
-		CreatedAt:      now,
-	})
-	if err != nil {
-		return PreparePolicyTxResponse{}, err
-	}
-	recB, err := s.store.UpsertSquadsPolicy(ctx, SquadsPolicyRecord{
-		WalletAddress:  wallet,
-		SettingsPDA:    settingsPDA,
-		PolicyKind:     PolicyKindEarnMaxVoltr,
-		PolicyPDA:      actB.PolicyPDA.String(),
-		PolicySeed:     seedB,
-		CoSignerPubkey: cosignerPub.String(),
-		KMSKeyAlias:    s.cfg.CoSigner.KeyAlias(),
-		Status:         "pending_signature",
-		Config:         map[string]any{"vault": 2, "voltrVault": squads.EarnMaxVault.String()},
-		ExpiresAt:      &expTime,
-		CreatedAt:      now,
-	})
-	if err != nil {
-		return PreparePolicyTxResponse{}, err
+	created := make([]SquadsPolicyRecord, 0, len(pending))
+	for _, rec := range pending {
+		saved, err := s.store.UpsertSquadsPolicy(ctx, rec)
+		if err != nil {
+			return PreparePolicyTxResponse{}, err
+		}
+		created = append(created, saved)
 	}
 
 	return PreparePolicyTxResponse{
 		UnsignedTxBase64: base64.StdEncoding.EncodeToString(wire),
-		Policies:         []SquadsPolicyRecord{recA, recB},
+		Policies:         created,
 		CoSignerPubkey:   cosignerPub.String(),
 	}, nil
 }

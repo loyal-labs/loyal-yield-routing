@@ -305,11 +305,19 @@ export function AgentAccessWorkspace({
     maxEntryFeeBps: number;
     reversalCooldownSec: number;
     dailyInternalCapUsd: number;
-  }) => {
-    await Promise.all(
+  }): Promise<string | null> => {
+    if (grants.length === 0) {
+      return "Connect an AI assistant first to save Earn MAX guardrails.";
+    }
+    const results = await Promise.all(
       grants.map((g) => updateAgentGrantGuardrails(g.id, next))
     );
-    void refreshLiveGrants();
+    const failed = results.find((r) => !r.ok);
+    if (failed && !failed.ok) {
+      return failed.error;
+    }
+    await refreshLiveGrants();
+    return null;
   };
 
   const handleActivateInternalMovesPolicy = async (): Promise<
@@ -322,7 +330,8 @@ export function AgentAccessWorkspace({
         const sig = await signAndSendBase64Tx(prep.data.unsignedTxBase64);
         const pdas = prep.data.policies.map((p) => p.policyPda);
         if (pdas.length > 0) {
-          await confirmAgentPoliciesActivated(pdas, sig);
+          const confirmed = await confirmAgentPoliciesActivated(pdas, sig);
+          if (!confirmed.ok) return confirmed.error;
         }
       } catch (err) {
         return err instanceof Error
@@ -444,7 +453,8 @@ export function AgentAccessWorkspace({
         );
         const pdas = created.policyTx.policies.map((p) => p.policyPda);
         if (pdas.length > 0) {
-          await confirmAgentPoliciesActivated(pdas, sig);
+          const confirmed = await confirmAgentPoliciesActivated(pdas, sig);
+          if (!confirmed.ok) return confirmed.error;
         }
       } catch (err) {
         return err instanceof Error
@@ -452,7 +462,7 @@ export function AgentAccessWorkspace({
           : "Wallet signature cancelled";
       }
     }
-    void refreshLiveGrants();
+    await refreshLiveGrants();
     return null;
   };
 
@@ -463,14 +473,17 @@ export function AgentAccessWorkspace({
       try {
         const sig = await signAndSendBase64Tx(res.policyTx.unsignedTxBase64);
         const pdas = res.policyTx.policies.map((p) => p.policyPda);
+        const revoked = res.policyTx.revokedPolicyPdas ?? [];
         if (pdas.length > 0) {
           await confirmAgentPoliciesActivated(pdas, sig);
+        } else if (revoked.length > 0) {
+          await confirmAgentPoliciesRevoked(revoked, sig);
         }
       } catch {
         // Ignore if user cancels optional on-chain policy sync
       }
     }
-    void refreshLiveGrants();
+    await refreshLiveGrants();
   };
 
   const handleSaveOpenCap = async (next: {
@@ -488,8 +501,13 @@ export function AgentAccessWorkspace({
       try {
         const sig = await signAndSendBase64Tx(prep.data.unsignedTxBase64);
         const pdas = prep.data.policies.map((p) => p.policyPda);
+        const revoked = prep.data.revokedPolicyPdas ?? [];
         if (pdas.length > 0) {
-          await confirmAgentPoliciesActivated(pdas, sig);
+          const confirmed = await confirmAgentPoliciesActivated(pdas, sig);
+          if (!confirmed.ok) return confirmed.error;
+        } else if (revoked.length > 0) {
+          const confirmed = await confirmAgentPoliciesRevoked(revoked, sig);
+          if (!confirmed.ok) return confirmed.error;
         }
       } catch (err) {
         return err instanceof Error
@@ -500,7 +518,7 @@ export function AgentAccessWorkspace({
     setOpenCapEnabled(next.enabled);
     setOpenPerTxUsd(next.perTxUsd);
     setOpenDailyUsd(next.dailyUsd);
-    void refreshLiveGrants();
+    await refreshLiveGrants();
     return null;
   };
 
@@ -517,9 +535,15 @@ export function AgentAccessWorkspace({
   const hasActiveEarnMaxPolicy = livePolicies.some(
     (p) => p.status === "active" && p.policyKind === "earn_max_voltr"
   );
+  const internalMovesPolicyActive =
+    hasActiveInternalTransferPolicy && hasActiveEarnMaxPolicy;
   const needsInternalMovesPolicySetup =
-    hasInternalScopeGrant &&
-    (!hasActiveInternalTransferPolicy || !hasActiveEarnMaxPolicy);
+    hasInternalScopeGrant && !internalMovesPolicyActive;
+  const savedGuardrails = grants[0]?.guardrails ?? {
+    maxEntryFeeBps: 25,
+    reversalCooldownSec: 24 * 3600,
+    dailyInternalCapUsd: 10000,
+  };
 
   return (
     <>
@@ -555,6 +579,9 @@ export function AgentAccessWorkspace({
               ) : subView === "limits" ? (
                 <SpendingLimitsView
                   destinations={destinations}
+                  guardrails={savedGuardrails}
+                  internalPolicyActive={internalMovesPolicyActive}
+                  onActivateInternalPolicy={handleActivateInternalMovesPolicy}
                   onAddDestination={handleAddDestination}
                   onBack={() => setSubView("hub")}
                   onRemoveDestination={handleRemoveDestination}
