@@ -124,7 +124,7 @@ func (d *Database) reserveWithdrawalCostRecord(ctx context.Context, operationID 
 }
 
 func (d *Database) bindWithdrawalCostWire(ctx context.Context, operationID string, signed SignedTransaction, effects []byte) error {
-	if len(signed.signedWire) == 0 || !json.Valid(effects) {
+	if len(signed.signedWire) == 0 || len(signed.signedWire) > maxTransactionBytes || !json.Valid(effects) {
 		return fmt.Errorf("signed withdrawal journal evidence unavailable")
 	}
 	tag, err := d.pool.Exec(ctx, `UPDATE loyal_yield.backyard_withdrawal_cost_operations SET signed_wire_sha256=$2,signed_wire=$4,transaction_signature=$5,recent_blockhash=$6,last_valid_block_height=$7,expected_effects=$8 WHERE operation_id=$1 AND state='reserved' AND message_sha256=$3 AND (signed_wire_sha256 IS NULL OR signed_wire_sha256=$2)`, operationID, signed.signedWireSHA256, signed.messageSHA256, signed.signedWire, signed.transactionSignature, signed.recentBlockhash, signed.lastValidBlockHeight, effects)
