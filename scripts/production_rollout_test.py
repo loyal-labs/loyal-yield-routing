@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise rollout decisions with fake host/process boundaries, never production."""
 import copy
+import hashlib
 import importlib.util
 import io
 import json
@@ -398,6 +399,27 @@ class HealthTest(unittest.TestCase):
             health.command('psql', '-X')
         self.assertNotIn('secret', str(caught.exception))
 
+    def test_migrations_snapshot_reads_all_ledgers_read_only_without_pg_env(self):
+        yield_ledger = {'153': {'name': 'wire_size', 'checksum': 'a' * 64}}
+        ts_ledger = {'11': {'name': 'reserve_states', 'checksum': 'b' * 64}}
+        app_hashes = ['c' * 64]
+        with patch.dict(os.environ, {'PGOPTIONS': '-c default_transaction_read_only=on', 'PGHOST': 'bad'}), \
+             patch.object(health, 'command', side_effect=[json.dumps(yield_ledger), json.dumps(ts_ledger), json.dumps(app_hashes)]) as cmd:
+            result = health.migrations_snapshot()
+        self.assertEqual(result, {'yield': yield_ledger, 'timescale': ts_ledger, 'app': app_hashes})
+        self.assertEqual(len(cmd.call_args_list), 3)
+        for call in cmd.call_args_list:
+            self.assertEqual(call.args[:3], ('runuser', '-u', 'postgres'))
+            self.assertIn('BEGIN READ ONLY;', call.kwargs['input'])
+            self.assertIn('SET LOCAL statement_timeout = 10000;', call.kwargs['input'])
+            self.assertNotIn('PGOPTIONS', call.kwargs['env'])
+            self.assertNotIn('PGHOST', call.kwargs['env'])
+            self.assertEqual(call.kwargs['env']['PGAPPNAME'], 'loyal-rollout-check')
+        with patch.object(health, 'command', return_value='[]'), self.assertRaisesRegex(RuntimeError, 'unexpected migration ledger shape'):
+            health.migrations_snapshot()
+        with patch.object(health, 'command', return_value=''), self.assertRaisesRegex(RuntimeError, 'migration ledger unavailable'):
+            health.migrations_snapshot()
+
 
 class PipelineTest(unittest.TestCase):
     def test_preflight_requires_a_stable_process(self):
@@ -533,6 +555,158 @@ class PipelineTest(unittest.TestCase):
     def test_same_sha_cannot_silently_reuse_different_binary_bytes(self):
         with self.assertRaisesRegex(RuntimeError, 'different bytes'):
             rollout.check_previous('retail', sample(NEW), NEW, 'd' * 64)
+
+    def test_applied_yield_and_timescale_migrations_pass_only_on_exact_added_checksum(self):
+        for db, path, version, name in (
+            ('yield', 'migrations/yield/0153_example_fix.sql', '153', 'example_fix'),
+            ('timescale', 'migrations/timescale/0012_example_ts.sql', '12', 'example_ts'),
+        ):
+            sql = f'-- {path}\nSELECT 1;\n'.encode()
+            digest = hashlib.sha256(sql).hexdigest()
+            good_ledger = {db: {version: {'name': name, 'checksum': digest}}}
+            with self.subTest(db=db):
+                with patch.object(rollout, 'run', side_effect=lambda *a, **kw: f'A\t{path}' if a[:2] == ('git', 'diff') else ''), \
+                     patch.object(rollout, 'git_show_bytes', return_value=sql):
+                    self.assertTrue(rollout.check_previous('earn-max', sample(), NEW, applied_migrations=good_ledger))
+                    for bad_ledger in (
+                        None,
+                        {db: {}},
+                        {db: {version: {'name': name, 'checksum': '0' * 64}}},
+                        {db: {version: {'name': 'other_name', 'checksum': digest}}},
+                    ):
+                        with self.assertRaisesRegex(RuntimeError, 'explicit rollout'):
+                            rollout.check_previous('earn-max', sample(), NEW, applied_migrations=bad_ledger)
+                for bad_status in ('M', 'D'):
+                    with patch.object(rollout, 'run', side_effect=lambda *a, **kw: f'{bad_status}\t{path}' if a[:2] == ('git', 'diff') else ''), \
+                         patch.object(rollout, 'git_show_bytes', return_value=sql), \
+                         self.assertRaisesRegex(RuntimeError, 'explicit rollout'):
+                        rollout.check_previous('earn-max', sample(), NEW, applied_migrations=good_ledger)
+
+    def test_applied_drizzle_migrations_journal_and_snapshots_require_append_only_applied_sql(self):
+        sql_path = 'web/apps/telegram/drizzle/0039_agent_feature.sql'
+        journal_path = 'web/apps/telegram/drizzle/meta/_journal.json'
+        snap_path = 'web/apps/telegram/drizzle/meta/0039_snapshot.json'
+        sql_bytes = b'CREATE TABLE agent_feature (id int);\n'
+        sql_hash = hashlib.sha256(sql_bytes).hexdigest()
+        prev_journal = {'version': '7', 'dialect': 'postgresql', 'entries': [{'idx': 38, 'tag': '0038_prev'}]}
+        curr_journal = {'version': '7', 'dialect': 'postgresql', 'entries': [
+            {'idx': 38, 'tag': '0038_prev'},
+            {'idx': 39, 'tag': '0039_agent_feature'},
+        ]}
+        diff = f'A\t{sql_path}\nM\t{journal_path}\nA\t{snap_path}'
+
+        def make_blobs(prev_doc=prev_journal, curr_doc=curr_journal, sql=sql_bytes):
+            def show(rev, path):
+                if path == journal_path:
+                    return json.dumps(prev_doc if rev == OLD else curr_doc).encode()
+                if path == sql_path:
+                    return sql
+                raise subprocess.CalledProcessError(128, 'git')
+            return show
+
+        applied = {'yield': {}, 'timescale': {}, 'app': [sql_hash]}
+        with patch.object(rollout, 'run', side_effect=lambda *a, **kw: diff if a[:2] == ('git', 'diff') else ''), \
+             patch.object(rollout, 'git_show_bytes', side_effect=make_blobs()):
+            self.assertFalse(rollout.check_previous('web', sample(), NEW, applied_migrations=applied))
+            with self.assertRaisesRegex(RuntimeError, 'explicit rollout'):
+                rollout.check_previous('web', sample(), NEW, applied_migrations={'yield': {}, 'timescale': {}, 'app': []})
+
+        tampered_prev = {'version': '7', 'dialect': 'postgresql', 'entries': [
+            {'idx': 38, 'tag': '0038_edited'},
+            {'idx': 39, 'tag': '0039_agent_feature'},
+        ]}
+        tampered_meta = {'version': '8', 'dialect': 'postgresql', 'entries': curr_journal['entries']}
+        for bad_curr in (prev_journal, tampered_prev, tampered_meta):
+            with patch.object(rollout, 'run', side_effect=lambda *a, **kw: diff if a[:2] == ('git', 'diff') else ''), \
+                 patch.object(rollout, 'git_show_bytes', side_effect=make_blobs(curr_doc=bad_curr)), \
+                 self.assertRaisesRegex(RuntimeError, 'explicit rollout'):
+                rollout.check_previous('web', sample(), NEW, applied_migrations=applied)
+
+        unmatched_snap = f'A\t{sql_path}\nM\t{journal_path}\nA\tweb/apps/telegram/drizzle/meta/0040_snapshot.json'
+        with patch.object(rollout, 'run', side_effect=lambda *a, **kw: unmatched_snap if a[:2] == ('git', 'diff') else ''), \
+             patch.object(rollout, 'git_show_bytes', side_effect=make_blobs()), \
+             self.assertRaisesRegex(RuntimeError, 'explicit rollout'):
+            rollout.check_previous('web', sample(), NEW, applied_migrations=applied)
+
+    def test_systemd_and_legacy_migrations_always_block_without_querying_ledgers(self):
+        for diff in (
+            'M\tdeploy/hetzner/systemd/loyal-web.service',
+            'A\tweb/apps/web/src/lib/yield-optimization/migrations/0027_legacy.sql',
+            'A\tmigrations/custom/0001_unknown.sql',
+        ):
+            loader = unittest.mock.Mock(return_value={'yield': {}, 'timescale': {}, 'app': []})
+            with self.subTest(diff=diff), \
+                 patch.object(rollout, 'run', side_effect=lambda *a, **kw: diff if a[:2] == ('git', 'diff') else ''), \
+                 self.assertRaisesRegex(RuntimeError, 'explicit rollout'):
+                rollout.check_previous('web', sample(), NEW, applied_migrations=loader)
+            loader.assert_not_called()
+
+    def test_rollout_fetches_migrations_once_and_passes_applied_flag_only_to_workers(self):
+        path = 'migrations/yield/0153_example_fix.sql'
+        sql = b'ALTER TABLE example ADD COLUMN ok boolean;\n'
+        digest = hashlib.sha256(sql).hexdigest()
+        for applied, expect_ok in (
+            ({'yield': {'153': {'name': 'example_fix', 'checksum': digest}}, 'timescale': {}, 'app': []}, True),
+            ({'yield': {}, 'timescale': {}, 'app': []}, False),
+        ):
+            with self.subTest(expect_ok=expect_ok):
+                temp = tempfile.TemporaryDirectory()
+                self.addCleanup(temp.cleanup)
+                directory = Path(temp.name)
+                services = ['backyard', 'earn-max', 'web', 'realtime']
+                for binary in {rollout.BINARY[family] for family in services}:
+                    (directory / binary).write_text('artifact')
+                calls = []
+                deployed = set()
+
+                def fake_run(*args, **kwargs):
+                    calls.append(args)
+                    if args[:3] in (('git', 'rev-parse', 'HEAD'), ('git', 'rev-parse', 'origin/main')):
+                        return NEW
+                    if args[:2] == ('git', 'diff'):
+                        return f'A\t{path}'
+                    if args[:2] == ('bash', 'scripts/deploy-workers.sh'):
+                        deployed.add(args[2])
+                    return ''
+
+                def fake_ssh(host, *args, **kwargs):
+                    calls.append(('ssh', *args))
+                    if args[0] == 'mktemp':
+                        return '/tmp/loyal-rollout.TEST'
+                    if args[0] == 'python3' and args[2] == 'migrations':
+                        return json.dumps(applied)
+                    if args[0] == 'python3' and args[2] == 'snapshot':
+                        family = args[3]
+                        data = sample(NEW if family in deployed else OLD)
+                        data['family'] = family
+                        return json.dumps(data)
+                    if args[0] == 'systemd-run' and '/tmp/loyal-rollout.TEST/activate-realtime.sh' in args:
+                        deployed.add('realtime')
+                    return ''
+
+                with patch.object(rollout, 'run', side_effect=fake_run), \
+                     patch.object(rollout, 'ssh', side_effect=fake_ssh), \
+                     patch.object(rollout, 'git_show_bytes', return_value=sql), \
+                     patch.object(rollout, 'rollback') as rollback, \
+                     patch.object(rollout, 'summary'), \
+                     patch.dict(os.environ, {'LOYAL_DEPLOY_ARTIFACT_DIR': str(directory)}):
+                    if expect_ok:
+                        rollout.rollout(NEW, services=services)
+                        self.assertEqual(deployed, set(services))
+                        migration_calls = [c for c in calls if c[:2] == ('ssh', 'python3') and c[3] == 'migrations']
+                        self.assertEqual(len(migration_calls), 1)
+                        deploy_calls = [c for c in calls if c[:2] == ('bash', 'scripts/deploy-workers.sh')]
+                        self.assertEqual(deploy_calls, [
+                            ('bash', 'scripts/deploy-workers.sh', 'backyard', NEW, '--migrations-applied'),
+                            ('bash', 'scripts/deploy-workers.sh', 'earn-max', NEW, '--migrations-applied'),
+                            ('bash', 'scripts/deploy-workers.sh', 'web', NEW),
+                        ])
+                        rollback.assert_not_called()
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, 'explicit rollout'):
+                            rollout.rollout(NEW, services=services)
+                        self.assertFalse(deployed)
+                        rollback.assert_not_called()
 
 
 if __name__ == '__main__':

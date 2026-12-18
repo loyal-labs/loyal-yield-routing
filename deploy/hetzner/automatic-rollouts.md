@@ -58,9 +58,13 @@ merging and the first production rollout need the owner's authorization.
    credential store.
 5. Reconcile the existing releases before the first run. All nine services must
    have a known main-branch release, executable previous binary, healthy process
-   and supported readiness/metrics endpoints. Migration and systemd changes
-   since any running release require an explicit reviewed rollout first. The
-   automation does not apply migrations or install service units. Host tools
+   and supported readiness/metrics endpoints. Unapplied or modified migrations
+   and systemd unit changes since any running release require an explicit
+   reviewed rollout first. Added `migrations/yield/`, `migrations/timescale/`,
+   and `web/apps/telegram/drizzle/` migrations whose exact SHA-256 checksums
+   are already recorded in the live Postgres migration ledgers pass preflight
+   automatically. The automation never applies migrations or installs service
+   units. Host tools
    include Python 3, PostgreSQL's `psql`, systemd, curl, sha256sum and ldd.
 6. From a clean checkout of the current merged main SHA, run the read-only
    gate. CI reaches `loyal-main` over its tunnel; the manual path is in

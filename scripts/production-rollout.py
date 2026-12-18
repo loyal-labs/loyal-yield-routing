@@ -17,6 +17,10 @@ BINARY = dict.fromkeys(('backyard', 'earn-max', 'retail'), 'loyal-engine')
 BINARY.update({family: 'loyal-' + family for family in ('observer', 'telegram', 'web', 'admin', 'stats')})
 BINARY['realtime'] = 'loyal-yield-realtime'
 SHA = re.compile('[0-9a-f]{40}')
+LEDGER_MIGRATION = re.compile(r'^migrations/(yield|timescale)/(\d{4})_([a-z0-9_]+)\.sql$')
+DRIZZLE_SQL = re.compile(r'^web/apps/telegram/drizzle/([^/]+)\.sql$')
+DRIZZLE_SNAPSHOT = re.compile(r'^web/apps/telegram/drizzle/meta/(\d{4})_snapshot\.json$')
+DRIZZLE_JOURNAL = 'web/apps/telegram/drizzle/meta/_journal.json'
 BOX = re.search(r'^BOX_SSH=(\S+)$', (ROOT / 'deploy/aws/boxes/loyal-main.conf').read_text(), re.M).group(1)
 SUDO = {}
 
@@ -25,6 +29,10 @@ def run(*args, capture=True, **kwargs):
     result = subprocess.run(args, cwd=kwargs.pop('cwd', ROOT), text=True, check=True,
                             stdout=subprocess.PIPE if capture else None, **kwargs)
     return result.stdout.strip() if capture else None
+
+
+def git_show_bytes(rev, path):
+    return subprocess.run(('git', 'show', f'{rev}:{path}'), cwd=ROOT, check=True, stdout=subprocess.PIPE).stdout
 
 
 def ssh(host, *args, login=False, **kwargs):
@@ -45,7 +53,127 @@ def require_head(sha):
         raise RuntimeError('main advanced; refusing a superseded release')
 
 
-def check_previous(family, before, sha, expected_digest=None):
+def parse_diff_entries(changes):
+    entries = []
+    for line in changes.splitlines():
+        if not line.strip():
+            continue
+        status, separator, path = line.partition('\t')
+        entries.append((status if separator else '', path if separator else line))
+    return entries
+
+
+def is_verifiable_migration(status, path):
+    if status == 'A' and (LEDGER_MIGRATION.fullmatch(path) or DRIZZLE_SQL.fullmatch(path) or DRIZZLE_SNAPSHOT.fullmatch(path)):
+        return True
+    return status == 'M' and path == DRIZZLE_JOURNAL
+
+
+def verify_drizzle_journal(previous, sha, applied_app):
+    if not isinstance(applied_app, (list, set, tuple)):
+        return False, set()
+    applied_hashes = {item for item in applied_app if isinstance(item, str) and item}
+    try:
+        prev_doc = json.loads(git_show_bytes(previous, DRIZZLE_JOURNAL).decode('utf-8'))
+        curr_doc = json.loads(git_show_bytes(sha, DRIZZLE_JOURNAL).decode('utf-8'))
+    except (subprocess.CalledProcessError, UnicodeDecodeError, ValueError):
+        return False, set()
+    if not isinstance(prev_doc, dict) or not isinstance(curr_doc, dict):
+        return False, set()
+    prev_entries = prev_doc.get('entries')
+    curr_entries = curr_doc.get('entries')
+    if (not isinstance(prev_entries, list) or not isinstance(curr_entries, list)
+            or len(curr_entries) <= len(prev_entries)
+            or curr_entries[:len(prev_entries)] != prev_entries):
+        return False, set()
+    if {k: v for k, v in prev_doc.items() if k != 'entries'} != {k: v for k, v in curr_doc.items() if k != 'entries'}:
+        return False, set()
+    added_tags = set()
+    for entry in curr_entries[len(prev_entries):]:
+        if not isinstance(entry, dict):
+            return False, set()
+        tag = entry.get('tag')
+        if not isinstance(tag, str) or not re.fullmatch(r'[0-9A-Za-z_-]+', tag):
+            return False, set()
+        try:
+            sql_bytes = git_show_bytes(sha, f'web/apps/telegram/drizzle/{tag}.sql')
+        except subprocess.CalledProcessError:
+            return False, set()
+        if hashlib.sha256(sql_bytes).hexdigest() not in applied_hashes:
+            return False, set()
+        added_tags.add(tag)
+    return True, added_tags
+
+
+def verify_schema_or_unit_changes(previous, sha, entries, applied_migrations):
+    if not isinstance(applied_migrations, dict):
+        return [path for _, path in entries], False
+    blocking = []
+    verified_worker_migrations = False
+    journal_result = None
+    applied_app = applied_migrations.get('app')
+    applied_app_hashes = (
+        {item for item in applied_app if isinstance(item, str) and item}
+        if isinstance(applied_app, (list, set, tuple)) else None
+    )
+
+    def check_journal():
+        nonlocal journal_result
+        if journal_result is None:
+            journal_result = verify_drizzle_journal(previous, sha, applied_app)
+        return journal_result
+
+    for status, path in entries:
+        match = LEDGER_MIGRATION.fullmatch(path)
+        if match:
+            if status != 'A':
+                blocking.append(path)
+                continue
+            db, version_str, name = match.group(1), str(int(match.group(2))), match.group(3)
+            ledger = applied_migrations.get(db)
+            row = ledger.get(version_str) if isinstance(ledger, dict) else None
+            try:
+                expected_hash = hashlib.sha256(git_show_bytes(sha, path)).hexdigest()
+            except subprocess.CalledProcessError:
+                blocking.append(path)
+                continue
+            if isinstance(row, dict) and row.get('name') == name and row.get('checksum') == expected_hash:
+                verified_worker_migrations = True
+            else:
+                blocking.append(path)
+            continue
+
+        if DRIZZLE_SQL.fullmatch(path):
+            if status != 'A' or applied_app_hashes is None:
+                blocking.append(path)
+                continue
+            try:
+                expected_hash = hashlib.sha256(git_show_bytes(sha, path)).hexdigest()
+            except subprocess.CalledProcessError:
+                blocking.append(path)
+                continue
+            if expected_hash not in applied_app_hashes:
+                blocking.append(path)
+            continue
+
+        if path == DRIZZLE_JOURNAL:
+            if status != 'M' or not check_journal()[0]:
+                blocking.append(path)
+            continue
+
+        snap = DRIZZLE_SNAPSHOT.fullmatch(path)
+        if snap:
+            ok, added_tags = check_journal() if status == 'A' else (False, set())
+            if not (ok and any(tag.startswith(snap.group(1) + '_') for tag in added_tags)):
+                blocking.append(path)
+            continue
+
+        blocking.append(path)
+
+    return blocking, verified_worker_migrations
+
+
+def check_previous(family, before, sha, expected_digest=None, applied_migrations=None):
     if before.get('process_age_seconds', -1) < 60:
         raise RuntimeError(f'{family}: process must be stable for 60 seconds before deployment')
     previous = before['release']
@@ -56,11 +184,20 @@ def check_previous(family, before, sha, expected_digest=None):
     run('git', 'cat-file', '-e', previous + '^{commit}')
     # A deployment must not silently replace an unmerged or newer production build.
     run('git', 'merge-base', '--is-ancestor', previous, sha)
-    changes = run('git', 'diff', '--name-only', previous, sha, '--',
+    changes = run('git', 'diff', '--name-status', '--no-renames', previous, sha, '--',
                   'migrations/', 'web/apps/telegram/drizzle/',
                   'web/apps/web/src/lib/yield-optimization/migrations/', 'deploy/hetzner/systemd/')
-    if changes:
-        raise RuntimeError(f'{family}: schema or service configuration changed since its release; explicit rollout required:\n{changes}')
+    if not changes:
+        return False
+    entries = parse_diff_entries(changes)
+    ledgers = None
+    if any(is_verifiable_migration(status, path) for status, path in entries):
+        ledgers = applied_migrations() if callable(applied_migrations) else applied_migrations
+    blocking, verified_worker_migrations = verify_schema_or_unit_changes(previous, sha, entries, ledgers)
+    if blocking:
+        details = '\n'.join(blocking)
+        raise RuntimeError(f'{family}: schema or service configuration changed since its release; explicit rollout required:\n{details}')
+    return verified_worker_migrations
 
 
 def summary(message):
@@ -149,17 +286,26 @@ def rollout(sha, preflight_only=False, services=FAMILIES):
         run('scp', '-q', *(str(ROOT / 'deploy/hetzner' / path) for path in
                           ('rollout-health.py', 'rollout-snapshot.sql', 'activate-realtime.sh')), host + ':' + stage + '/')
         # Finish every preflight before changing the first service.
+        applied_migrations = None
+
+        def load_applied_migrations():
+            nonlocal applied_migrations
+            if applied_migrations is None:
+                applied_migrations = json.loads(ssh(host, 'python3', stage + '/rollout-health.py', 'migrations'))
+            return applied_migrations
+
         for family in services:
             before = json.loads(ssh(host, 'python3', stage + '/rollout-health.py', 'snapshot', family))
-            check_previous(family, before, sha, digests.get(family))
-            summary(f'{family}: preflight passed on {before["release"]}.')
+            verified = check_previous(family, before, sha, digests.get(family), load_applied_migrations)
+            note = ' (migrations verified applied)' if verified else ''
+            summary(f'{family}: preflight passed on {before["release"]}{note}.')
         if preflight_only:
             summary('Read-only preflight passed for selected services. No deployment performed.')
             return
         for family in services:
             require_head(sha)
             before = json.loads(ssh(host, 'python3', stage + '/rollout-health.py', 'snapshot', family))
-            check_previous(family, before, sha, digests[family])
+            verified_worker_migrations = check_previous(family, before, sha, digests[family], load_applied_migrations)
             before['expected_binary_sha256'] = digests[family]
             baseline = stage + '/' + family + '.json'
             ssh(host, 'tee', baseline, input=json.dumps(before))
@@ -176,7 +322,10 @@ def rollout(sha, preflight_only=False, services=FAMILIES):
                         '/bin/bash', stage + '/activate-realtime.sh', sha, digests[family], capture=False)
                 else:
                     env = dict(os.environ, LOYAL_DEPLOY_REQUIRE_HEAD='1', LOYAL_DEPLOY_EXPECTED_RELEASE=before['release'])
-                    run('bash', 'scripts/deploy-workers.sh', family, sha, env=env, capture=False)
+                    deploy_args = ['bash', 'scripts/deploy-workers.sh', family, sha]
+                    if verified_worker_migrations and family not in ('web', 'admin', 'stats'):
+                        deploy_args.append('--migrations-applied')
+                    run(*deploy_args, env=env, capture=False)
                 activated = True
                 ssh(host, 'python3', stage + '/rollout-health.py', 'watch', family,
                     '--sha', sha, '--baseline', baseline, capture=False)
