@@ -40,6 +40,10 @@ func (h earnRoutes) registerCleanupPrepare(api huma.API) {
 func (h earnRoutes) earnCleanupPrepare(ctx context.Context, in *earnCleanupPrepareInput) (*earnCleanupPrepareOutput, error) {
 	account, err := h.account(ctx, in.SessionInput)
 	if err != nil {
+		var refused *routeError
+		if errors.As(err, &refused) {
+			return nil, refused
+		}
 		if refused, ok := authRefusal(err); ok {
 			return nil, refused
 		}
