@@ -347,4 +347,78 @@ SET user_id = COALESCE(EXCLUDED.user_id, agent_beta_access.user_id),
 		}
 		return AgentBetaActionResult{Success: true}, nil
 	})
+
+	Action(m, agentBetaModule, "approveWaitlist", func(ctx context.Context, d *Deps, call Call) (AgentBetaActionResult, error) {
+		id, err := uuidArg(call, 0)
+		if err != nil {
+			return AgentBetaActionResult{}, err
+		}
+		var problem string
+		err = d.AppWrite(ctx, func(tx pgx.Tx) error {
+			var (
+				userID   *string
+				wallet   string
+				email    *string
+				settings string
+			)
+			err := tx.QueryRow(ctx, `SELECT user_id::text, wallet_address, email
+FROM agent_beta_waitlist
+WHERE id = $1`, id).Scan(&userID, &wallet, &email)
+			if errors.Is(err, pgx.ErrNoRows) {
+				problem = "Waitlist entry not found"
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+
+			var uid string
+			err = tx.QueryRow(ctx, `SELECT id::text, COALESCE(smart_account_address, '')
+FROM app_users
+WHERE provider = 'solana' AND subject_address = $1`, wallet).Scan(&uid, &settings)
+			if err == nil {
+				if userID == nil {
+					userID = &uid
+				}
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+
+			note := "Waitlist"
+			if email != nil && strings.TrimSpace(*email) != "" {
+				note = "Waitlist · " + strings.TrimSpace(*email)
+			}
+
+			_, err = tx.Exec(ctx, `INSERT INTO agent_beta_access (user_id, wallet_address, settings_pda, note)
+VALUES ($1::uuid, $2, $3, $4)
+ON CONFLICT (wallet_address) DO UPDATE
+SET user_id = COALESCE(EXCLUDED.user_id, agent_beta_access.user_id),
+    settings_pda = CASE WHEN EXCLUDED.settings_pda <> '' THEN EXCLUDED.settings_pda ELSE agent_beta_access.settings_pda END,
+    note = COALESCE(agent_beta_access.note, EXCLUDED.note),
+    revoked_at = NULL`, userID, wallet, settings, note)
+			return err
+		})
+		if problem != "" {
+			return AgentBetaActionResult{Error: problem}, nil
+		}
+		if err != nil {
+			return AgentBetaActionResult{Error: "Failed to approve waitlist entry"}, nil
+		}
+		return AgentBetaActionResult{Success: true}, nil
+	})
+
+	Action(m, agentBetaModule, "dismissWaitlist", func(ctx context.Context, d *Deps, call Call) (AgentBetaActionResult, error) {
+		id, err := uuidArg(call, 0)
+		if err != nil {
+			return AgentBetaActionResult{}, err
+		}
+		err = d.AppWrite(ctx, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `DELETE FROM agent_beta_waitlist WHERE id = $1`, id)
+			return err
+		})
+		if err != nil {
+			return AgentBetaActionResult{Error: "Failed to dismiss waitlist entry"}, nil
+		}
+		return AgentBetaActionResult{Success: true}, nil
+	})
 }

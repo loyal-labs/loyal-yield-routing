@@ -16,8 +16,10 @@ import {
 
 import {
   allowlistWallet,
+  approveWaitlist,
   createInvites,
   disableInvite,
+  dismissWaitlist,
   restoreAccess,
   revokeAccess,
 } from "./actions";
@@ -76,8 +78,17 @@ export function AgentBetaManager({
   const [pending, startTransition] = useTransition();
   const [generatedCodes, setGeneratedCodes] = useState<string[]>([]);
   const [copied, setCopied] = useState(false);
+  const [copiedWallet, setCopiedWallet] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  async function copyWallet(address: string) {
+    await navigator.clipboard.writeText(address);
+    setCopiedWallet(address);
+    window.setTimeout(() => {
+      setCopiedWallet((prev) => (prev === address ? null : prev));
+    }, 1500);
+  }
 
   function onCreateInvites(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -365,7 +376,16 @@ export function AgentBetaManager({
                 access.map((row) => (
                   <TableRow key={row.id}>
                     <TableCell className="font-mono text-xs">
-                      {shortAddr(row.walletAddress)}
+                      <button
+                        className="cursor-pointer hover:underline"
+                        onClick={() => void copyWallet(row.walletAddress)}
+                        title={`Click to copy: ${row.walletAddress}`}
+                        type="button"
+                      >
+                        {copiedWallet === row.walletAddress
+                          ? "Copied"
+                          : shortAddr(row.walletAddress)}
+                      </button>
                     </TableCell>
                     <TableCell>{row.note ?? row.inviteLabel ?? "Invite code"}</TableCell>
                     <TableCell>
@@ -428,12 +448,13 @@ export function AgentBetaManager({
                 <TableHead>Assistant</TableHead>
                 <TableHead>Status</TableHead>
                 <TableHead>Requested</TableHead>
+                <TableHead className="text-right">Action</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {waitlist.length === 0 ? (
                 <TableRow>
-                  <TableCell className="text-muted-foreground" colSpan={5}>
+                  <TableCell className="text-muted-foreground" colSpan={6}>
                     Waitlist is empty.
                   </TableCell>
                 </TableRow>
@@ -441,7 +462,16 @@ export function AgentBetaManager({
                 waitlist.map((row) => (
                   <TableRow key={row.id}>
                     <TableCell className="font-mono text-xs">
-                      {shortAddr(row.walletAddress)}
+                      <button
+                        className="cursor-pointer hover:underline"
+                        onClick={() => void copyWallet(row.walletAddress)}
+                        title={`Click to copy: ${row.walletAddress}`}
+                        type="button"
+                      >
+                        {copiedWallet === row.walletAddress
+                          ? "Copied"
+                          : shortAddr(row.walletAddress)}
+                      </button>
                     </TableCell>
                     <TableCell>{row.email ?? "—"}</TableCell>
                     <TableCell className="capitalize">
@@ -454,6 +484,54 @@ export function AgentBetaManager({
                     </TableCell>
                     <TableCell className="text-xs text-muted-foreground">
                       {new Date(row.createdAt).toLocaleDateString()}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <div className="flex justify-end gap-2">
+                        {!row.admitted && (
+                          <Button
+                            disabled={pending}
+                            onClick={() => {
+                              setError(null);
+                              setMessage(null);
+                              startTransition(async () => {
+                                const res = await approveWaitlist(row.id);
+                                if (res.error) {
+                                  setError(res.error);
+                                  return;
+                                }
+                                setMessage(
+                                  `Approved ${row.email ?? shortAddr(row.walletAddress)} for Private Beta.`
+                                );
+                              });
+                            }}
+                            size="sm"
+                            type="button"
+                            variant="default"
+                          >
+                            Approve
+                          </Button>
+                        )}
+                        <Button
+                          disabled={pending}
+                          onClick={() => {
+                            setError(null);
+                            setMessage(null);
+                            startTransition(async () => {
+                              const res = await dismissWaitlist(row.id);
+                              if (res.error) {
+                                setError(res.error);
+                                return;
+                              }
+                              setMessage("Waitlist request dismissed.");
+                            });
+                          }}
+                          size="sm"
+                          type="button"
+                          variant="outline"
+                        >
+                          Dismiss
+                        </Button>
+                      </div>
                     </TableCell>
                   </TableRow>
                 ))
