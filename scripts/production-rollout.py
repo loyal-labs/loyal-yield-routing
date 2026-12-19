@@ -23,6 +23,17 @@ DRIZZLE_SNAPSHOT = re.compile(r'^web/apps/telegram/drizzle/meta/(\d{4})_snapshot
 DRIZZLE_JOURNAL = 'web/apps/telegram/drizzle/meta/_journal.json'
 BOX = re.search(r'^BOX_SSH=(\S+)$', (ROOT / 'deploy/aws/boxes/loyal-main.conf').read_text(), re.M).group(1)
 SUDO = {}
+CI_EXEC = {}
+CI_EXEC_BIN = '/usr/local/sbin/loyal-ci-exec'
+
+
+def ci_exec_enabled():
+    val = os.environ.get('LOYAL_CI_EXEC', '').strip().lower()
+    return val in ('1', 'true', 'yes', CI_EXEC_BIN)
+
+
+def is_ci_exec(host):
+    return CI_EXEC.get(host, False) or ci_exec_enabled()
 
 
 def run(*args, capture=True, **kwargs):
@@ -35,16 +46,30 @@ def git_show_bytes(rev, path):
     return subprocess.run(('git', 'show', f'{rev}:{path}'), cwd=ROOT, check=True, stdout=subprocess.PIPE).stdout
 
 
-def ssh(host, *args, login=False, **kwargs):
-    remote = args if login else (*SUDO.get(host, ()), *args)
+def ssh(host, *args, login=False, env_vars=None, **kwargs):
+    sudo = () if login else SUDO.get(host, ('sudo', '-n') if args and args[0] == CI_EXEC_BIN else ())
+    env_prefix = ('env', *(f'{k}={v}' for k, v in env_vars.items())) if env_vars else ()
+    remote = (*env_prefix, *args) if login else (*env_prefix, *sudo, *args)
     try:
         return run('ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', host, shlex.join(remote), **kwargs)
     except subprocess.CalledProcessError as error:
-        if len(args) > 1 and args[0] == 'python3' and args[1].endswith('/rollout-health.py'):
+        is_health = (
+            (len(args) > 1 and args[0] == 'python3' and args[1].endswith('/rollout-health.py'))
+            or (len(args) > 2 and args[0] == CI_EXEC_BIN and args[1] == 'rollout-health'
+                and args[2].endswith('/rollout-health.py'))
+        )
+        if is_health:
             for line in (error.stdout or '').splitlines():
                 if line.startswith('ROLLOUT BLOCKED: '):
                     raise RuntimeError(line) from None
         raise
+
+
+def rollout_health(host, stage, *args, **kwargs):
+    script = stage + '/rollout-health.py'
+    if is_ci_exec(host):
+        return ssh(host, CI_EXEC_BIN, 'rollout-health', script, *args, **kwargs)
+    return ssh(host, 'python3', script, *args, **kwargs)
 
 
 def require_head(sha):
@@ -213,13 +238,22 @@ def rollback(host, stage, family, sha, before):
         summary(f'{family}: already ran this release; no different release to restore.')
         return
     summary(f'{family}: requesting guarded restoration to {previous}.')
-    script = f'/opt/loyal/releases/{family}/{sha}/activate.sh'
-    args = ('/bin/sh', script, family, previous, before['binary_sha256'], 'running')
-    if family == 'realtime':
-        args = ('/bin/bash', stage + '/activate-realtime.sh', previous, before['binary_sha256'])
-    ssh(host, 'systemd-run', '--quiet', '--wait', '--pipe', '--collect',
-        f'--setenv=LOYAL_DEPLOY_EXPECTED_RELEASE={sha}', *args, capture=False)
-    restored = json.loads(ssh(host, 'python3', stage + '/rollout-health.py', 'snapshot', family))
+    if is_ci_exec(host):
+        if family == 'realtime':
+            ssh(host, CI_EXEC_BIN, 'activate-realtime', stage + '/activate-realtime.sh',
+                previous, before['binary_sha256'],
+                env_vars={'LOYAL_DEPLOY_EXPECTED_RELEASE': sha}, capture=False)
+        else:
+            ssh(host, CI_EXEC_BIN, 'activate', family, previous, before['binary_sha256'], 'running',
+                env_vars={'LOYAL_DEPLOY_EXPECTED_RELEASE': sha}, capture=False)
+    else:
+        script = f'/opt/loyal/releases/{family}/{sha}/activate.sh'
+        args = ('/bin/sh', script, family, previous, before['binary_sha256'], 'running')
+        if family == 'realtime':
+            args = ('/bin/bash', stage + '/activate-realtime.sh', previous, before['binary_sha256'])
+        ssh(host, 'systemd-run', '--quiet', '--wait', '--pipe', '--collect',
+            f'--setenv=LOYAL_DEPLOY_EXPECTED_RELEASE={sha}', *args, capture=False)
+    restored = json.loads(rollout_health(host, stage, 'snapshot', family))
     if restored['release'] != previous or restored['binary_sha256'] != before['binary_sha256']:
         raise RuntimeError(f'{family}: restoration could not be verified')
     summary(f'{family}: previous binary restored and service health verified.')
@@ -227,7 +261,7 @@ def rollback(host, stage, family, sha, before):
 
 def target_goarch(host):
     """The target's architecture, decided by deploy-workers.sh's goarch_of."""
-    machine = os.environ.get('LOYAL_DEPLOY_GOARCH') or ssh(host, 'uname', '-m')
+    machine = os.environ.get('LOYAL_DEPLOY_GOARCH') or ssh(host, 'uname', '-m', login=True)
     function = re.search(r'^goarch_of\(\) \{\n.*?^\}$', (ROOT / 'scripts/deploy-workers.sh').read_text(), re.M | re.S)
     return run('bash', '-c', function.group(0) + '\nhost=$1; goarch_of "$2"; printf %s "$goarch"', 'goarch_of', host, machine)
 
@@ -277,7 +311,10 @@ def rollout(sha, preflight_only=False, services=FAMILIES):
         artifacts = Path(root) if goarch == 'amd64' else Path(root) / goarch
         digests = check_directory(artifacts, services)
         summary(f'{host} is {goarch}: deploying from {artifacts}')
-    SUDO[host] = () if ssh(host, 'id', '-u', login=True) == '0' else ('sudo', '-n')
+    remote_user = ssh(host, 'id', '-un', login=True)
+    use_ci_exec = remote_user == 'loyal-ci' or ci_exec_enabled()
+    CI_EXEC[host] = use_ci_exec
+    SUDO[host] = () if remote_user == 'root' and not use_ci_exec else ('sudo', '-n')
     stage = ssh(host, 'mktemp', '-d', '/tmp/loyal-rollout.XXXXXXXX', login=True)
     if not re.fullmatch(r'/tmp/loyal-rollout\.[a-zA-Z0-9]+', stage):
         raise RuntimeError('unexpected host staging directory')
@@ -291,11 +328,11 @@ def rollout(sha, preflight_only=False, services=FAMILIES):
         def load_applied_migrations():
             nonlocal applied_migrations
             if applied_migrations is None:
-                applied_migrations = json.loads(ssh(host, 'python3', stage + '/rollout-health.py', 'migrations'))
+                applied_migrations = json.loads(rollout_health(host, stage, 'migrations'))
             return applied_migrations
 
         for family in services:
-            before = json.loads(ssh(host, 'python3', stage + '/rollout-health.py', 'snapshot', family))
+            before = json.loads(rollout_health(host, stage, 'snapshot', family))
             verified = check_previous(family, before, sha, digests.get(family), load_applied_migrations)
             note = ' (migrations verified applied)' if verified else ''
             summary(f'{family}: preflight passed on {before["release"]}{note}.')
@@ -304,22 +341,39 @@ def rollout(sha, preflight_only=False, services=FAMILIES):
             return
         for family in services:
             require_head(sha)
-            before = json.loads(ssh(host, 'python3', stage + '/rollout-health.py', 'snapshot', family))
+            before = json.loads(rollout_health(host, stage, 'snapshot', family))
             verified_worker_migrations = check_previous(family, before, sha, digests[family], load_applied_migrations)
             before['expected_binary_sha256'] = digests[family]
             baseline = stage + '/' + family + '.json'
-            ssh(host, 'tee', baseline, input=json.dumps(before))
+            if use_ci_exec:
+                ssh(host, CI_EXEC_BIN, 'baseline-write', baseline, input=json.dumps(before))
+            else:
+                ssh(host, 'tee', baseline, input=json.dumps(before))
             summary(f'{family}: deploying {sha}.')
             activated = False
             try:
                 if family == 'realtime':
-                    directory = '/opt/loyal/releases/realtime/' + sha
-                    run('scp', '-q', str(artifacts / BINARY[family]), host + ':' + stage + '/loyal-yield-realtime')
-                    ssh(host, 'mkdir', '-p', directory)
-                    ssh(host, 'cp', stage + '/loyal-yield-realtime', directory + '/loyal-yield-realtime')
-                    ssh(host, 'systemd-run', '--quiet', '--wait', '--pipe', '--collect',
-                        f'--setenv=LOYAL_DEPLOY_EXPECTED_RELEASE={before["release"]}',
-                        '/bin/bash', stage + '/activate-realtime.sh', sha, digests[family], capture=False)
+                    if use_ci_exec:
+                        rt_stage = ssh(host, 'mktemp', '-d', '/tmp/loyal-stage.XXXXXXXX', login=True)
+                        if not re.fullmatch(r'/tmp/loyal-(?:rollout|stage)\.[a-zA-Z0-9]+', rt_stage):
+                            raise RuntimeError('unexpected host staging directory')
+                        try:
+                            ssh(host, 'chmod', '755', rt_stage, login=True)
+                            run('scp', '-q', str(artifacts / BINARY[family]), host + ':' + rt_stage + '/loyal-yield-realtime')
+                            ssh(host, CI_EXEC_BIN, 'stage-dir', rt_stage, 'realtime', sha)
+                        finally:
+                            ssh(host, CI_EXEC_BIN, 'cleanup-stage', rt_stage)
+                        ssh(host, CI_EXEC_BIN, 'activate-realtime', stage + '/activate-realtime.sh',
+                            sha, digests[family],
+                            env_vars={'LOYAL_DEPLOY_EXPECTED_RELEASE': before['release']}, capture=False)
+                    else:
+                        directory = '/opt/loyal/releases/realtime/' + sha
+                        run('scp', '-q', str(artifacts / BINARY[family]), host + ':' + stage + '/loyal-yield-realtime')
+                        ssh(host, 'mkdir', '-p', directory)
+                        ssh(host, 'cp', stage + '/loyal-yield-realtime', directory + '/loyal-yield-realtime')
+                        ssh(host, 'systemd-run', '--quiet', '--wait', '--pipe', '--collect',
+                            f'--setenv=LOYAL_DEPLOY_EXPECTED_RELEASE={before["release"]}',
+                            '/bin/bash', stage + '/activate-realtime.sh', sha, digests[family], capture=False)
                 else:
                     env = dict(os.environ, LOYAL_DEPLOY_REQUIRE_HEAD='1', LOYAL_DEPLOY_EXPECTED_RELEASE=before['release'])
                     deploy_args = ['bash', 'scripts/deploy-workers.sh', family, sha]
@@ -327,8 +381,7 @@ def rollout(sha, preflight_only=False, services=FAMILIES):
                         deploy_args.append('--migrations-applied')
                     run(*deploy_args, env=env, capture=False)
                 activated = True
-                ssh(host, 'python3', stage + '/rollout-health.py', 'watch', family,
-                    '--sha', sha, '--baseline', baseline, capture=False)
+                rollout_health(host, stage, 'watch', family, '--sha', sha, '--baseline', baseline, capture=False)
             except Exception:
                 summary(f'ROLLOUT HALTED at {family}. Remaining services will not deploy.')
                 if not activated:
@@ -341,7 +394,10 @@ def rollout(sha, preflight_only=False, services=FAMILIES):
                 raise
             summary(f'{family}: {sha} verified through the post-deploy watch.')
     finally:
-        ssh(host, 'rm', '-rf', '--', stage)
+        if use_ci_exec:
+            ssh(host, CI_EXEC_BIN, 'cleanup-stage', stage)
+        else:
+            ssh(host, 'rm', '-rf', '--', stage)
 
 
 if __name__ == '__main__':
