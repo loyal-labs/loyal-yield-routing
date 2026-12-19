@@ -291,7 +291,23 @@ echo "ok (b3): box.sh supports SG_INGRESS (proto:port:sg-name) and optional SUBN
 
 # 1(c). backup.sh offline dry-run: OBJECT_LOCK box (loyal-main) vs non-OBJECT_LOCK box (robinx-main)
 BACKUP_OUT=$(PATH="$OFFLINE_BIN:$PATH" bash "$HERE/backup.sh" loyal-main --dry-run)
-assert_not_contains "$BACKUP_OUT" "s3:DeleteObject" "backup.sh loyal-main"
+assert_contains "$BACKUP_OUT" "LatestSymlinkOnly" "backup.sh loyal-main"
+assert_contains "$BACKUP_OUT" "arn:aws:s3:::loyal-pgbackrest-v2-026852303320/loyal/backup/loyal/latest" "backup.sh loyal-main"
+assert_not_contains "$BACKUP_OUT" "s3:DeleteObjectVersion" "backup.sh loyal-main"
+assert_not_contains "$BACKUP_OUT" "s3:DeleteObjects" "backup.sh loyal-main"
+python3 - "$BACKUP_OUT" <<'PY'
+import json, shlex, sys
+line = next((l for l in sys.argv[1].splitlines() if "iam put-role-policy" in l), "")
+assert line, "expected iam put-role-policy line in dry-run output"
+toks = shlex.split(line)
+doc = json.loads(toks[toks.index("--policy-document") + 1])
+stmts = {s["Sid"]: s for s in doc["Statement"]}
+assert set(stmts) == {"ListBucket", "Objects", "LatestSymlinkOnly"}, stmts
+assert stmts["Objects"]["Action"] == ["s3:GetObject", "s3:PutObject"]
+assert stmts["Objects"]["Resource"] == "arn:aws:s3:::loyal-pgbackrest-v2-026852303320/*"
+assert stmts["LatestSymlinkOnly"]["Action"] == "s3:DeleteObject"
+assert stmts["LatestSymlinkOnly"]["Resource"] == "arn:aws:s3:::loyal-pgbackrest-v2-026852303320/loyal/backup/loyal/latest"
+PY
 assert_contains "$BACKUP_OUT" "s3:ListBucket" "backup.sh loyal-main"
 assert_contains "$BACKUP_OUT" "s3:GetObject" "backup.sh loyal-main"
 assert_contains "$BACKUP_OUT" "s3:PutObject" "backup.sh loyal-main"
@@ -400,7 +416,8 @@ elif svc == "iam" and op == "get-role-policy":
             "Version": "2012-10-17",
             "Statement": [
                 {"Sid": "ListBucket", "Effect": "Allow", "Action": "s3:ListBucket", "Resource": "arn:aws:s3:::loyal-pgbackrest-v2-026852303320"},
-                {"Sid": "Objects", "Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject"], "Resource": "arn:aws:s3:::loyal-pgbackrest-v2-026852303320/*"}
+                {"Sid": "Objects", "Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject"], "Resource": "arn:aws:s3:::loyal-pgbackrest-v2-026852303320/*"},
+                {"Sid": "LatestSymlinkOnly", "Effect": "Allow", "Action": "s3:DeleteObject", "Resource": "arn:aws:s3:::loyal-pgbackrest-v2-026852303320/loyal/backup/loyal/latest"}
             ]
         }}))
 elif svc == "iam" and op == "put-role-policy":
@@ -502,10 +519,22 @@ import json, sys
 events = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
 ops = [e["op"] for e in events]
 assert ops == ["put-role-policy", "send-command"], f"expected union then send-command only, got {ops}"
+def assert_append_only_doc(doc, expected_sids):
+    stmts = {s["Sid"]: s for s in doc["Statement"]}
+    assert set(stmts) == expected_sids, f"unexpected SIDs: {set(stmts)} != {expected_sids}"
+    for s in doc["Statement"]:
+        acts = [s["Action"]] if isinstance(s["Action"], str) else list(s["Action"])
+        res = [s["Resource"]] if isinstance(s["Resource"], str) else list(s["Resource"])
+        assert "s3:DeleteObjectVersion" not in acts and "s3:DeleteObjects" not in acts, s
+        if "s3:DeleteObject" in acts:
+            assert s["Sid"] == "LatestSymlinkOnly", s
+            assert acts == ["s3:DeleteObject"], s
+            assert res == ["arn:aws:s3:::loyal-pgbackrest-v2-026852303320/loyal/backup/loyal/latest"], s
+
+assert_append_only_doc(events[0]["doc"], {"ListBucket", "Objects", "LatestSymlinkOnly", "LegacyListBucket", "LegacyObjects"})
 doc_str = json.dumps(events[0]["doc"])
 assert "loyal-pgbackrest-026852303320" in doc_str, "union policy must keep v1 bucket"
 assert "loyal-pgbackrest-v2-026852303320" in doc_str, "union policy must add v2 bucket"
-assert "s3:DeleteObject" not in doc_str, "union policy must not grant DeleteObject"
 PY
 
 # 1(c2-e): Live v1 -> v2 migration when remote SUCCEEDS: union BEFORE send-command, narrowed to v2-only AFTER send-command!
@@ -516,12 +545,25 @@ import json, sys
 events = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
 ops = [e["op"] for e in events]
 assert ops == ["put-role-policy", "send-command", "put-role-policy"], f"expected union -> send-command -> narrow, got {ops}"
+def assert_append_only_doc(doc, expected_sids):
+    stmts = {s["Sid"]: s for s in doc["Statement"]}
+    assert set(stmts) == expected_sids, f"unexpected SIDs: {set(stmts)} != {expected_sids}"
+    for s in doc["Statement"]:
+        acts = [s["Action"]] if isinstance(s["Action"], str) else list(s["Action"])
+        res = [s["Resource"]] if isinstance(s["Resource"], str) else list(s["Resource"])
+        assert "s3:DeleteObjectVersion" not in acts and "s3:DeleteObjects" not in acts, s
+        if "s3:DeleteObject" in acts:
+            assert s["Sid"] == "LatestSymlinkOnly", s
+            assert acts == ["s3:DeleteObject"], s
+            assert res == ["arn:aws:s3:::loyal-pgbackrest-v2-026852303320/loyal/backup/loyal/latest"], s
+
+assert_append_only_doc(events[0]["doc"], {"ListBucket", "Objects", "LatestSymlinkOnly", "LegacyListBucket", "LegacyObjects"})
+assert_append_only_doc(events[2]["doc"], {"ListBucket", "Objects", "LatestSymlinkOnly"})
 first = json.dumps(events[0]["doc"])
 second = json.dumps(events[2]["doc"])
 assert "loyal-pgbackrest-026852303320" in first and "loyal-pgbackrest-v2-026852303320" in first, "first put must be union"
 assert "loyal-pgbackrest-026852303320" not in second, "second put must narrow away v1 bucket"
 assert "loyal-pgbackrest-v2-026852303320" in second, "second put must keep v2 bucket"
-assert "s3:DeleteObject" not in first and "s3:DeleteObject" not in second, "no DeleteObject in append-only mode"
 PY
 
 # 1(c2-f): Execute captured remote script in a sandboxed fake host to verify:

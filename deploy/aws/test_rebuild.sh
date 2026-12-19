@@ -1082,4 +1082,47 @@ GOT_LEGACY=$(grep -o -E "$PREFLIGHT_RE" "$PIN_UNITS/legacy-clickstack.service" |
 [[ $GOT_LEGACY == "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ]] || fail "s4 preflight pin reader failed on legacy-clickstack.service: got '$GOT_LEGACY'"
 echo "ok (l): loyal-images.sh pin() and s4-services-preflight.sh handle terminal and legacy --service image pins cleanly"
 
+# (m) loyal-images.sh build/prove emit valid bash scripts to `sudo -n bash -s` (no raw data line before script)
+IMG_STUB_BIN="$TMP_ROOT/img-stub-bin"
+IMG_CAPTURED="$TMP_ROOT/img-captured"
+mkdir -p "$IMG_STUB_BIN" "$IMG_CAPTURED"
+cat >"$IMG_STUB_BIN/git" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  diff) exit 0 ;;
+  rev-parse) echo "59dd8fdc54cd" ;;
+  *) echo "unexpected git call: $*" >&2; exit 99 ;;
+esac
+EOF
+cat >"$IMG_STUB_BIN/ssh" <<EOF
+#!/usr/bin/env bash
+cmd=\${*: -1}
+case "\$cmd" in
+  "systemctl is-active docker || true") echo "active" ;;
+  *"docker image inspect -f \"{{.Id}}\""*)
+    read -r tag
+    case "\$tag" in
+      *relay*) echo "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" ;;
+      *) echo "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ;;
+    esac
+    ;;
+  *"docker image inspect"*) cat >/dev/null ;;
+  "sudo -n bash -s")
+    out="$IMG_CAPTURED/script-\$(ls -1 "$IMG_CAPTURED" | wc -l | tr -d ' ').sh"
+    cat >"\$out"
+    bash -n "\$out"
+    ;;
+  *) : ;;
+esac
+EOF
+chmod +x "$IMG_STUB_BIN/git" "$IMG_STUB_BIN/ssh"
+PATH="$IMG_STUB_BIN:$PATH" bash "$HERE/loyal-images.sh" build >/dev/null
+PATH="$IMG_STUB_BIN:$PATH" bash "$HERE/loyal-images.sh" prove >/dev/null
+[[ -s "$IMG_CAPTURED/script-0.sh" && -s "$IMG_CAPTURED/script-1.sh" ]] || fail "expected two captured bash -s scripts"
+assert_contains "$(head -n 1 "$IMG_CAPTURED/script-0.sh")" "cs_id=sha256:aaaa" "loyal-images.sh build stdin header"
+assert_contains "$(head -n 1 "$IMG_CAPTURED/script-0.sh")" "relay_id=sha256:bbbb" "loyal-images.sh build stdin header"
+assert_contains "$(head -n 1 "$IMG_CAPTURED/script-1.sh")" "cs_id=sha256:aaaa" "loyal-images.sh prove stdin header"
+assert_contains "$(head -n 1 "$IMG_CAPTURED/script-1.sh")" "relay_id=sha256:bbbb" "loyal-images.sh prove stdin header"
+echo "ok (m): loyal-images.sh build/prove pipe valid bash -s scripts with variable assignments first"
+
 echo "test_rebuild: ALL PASS"

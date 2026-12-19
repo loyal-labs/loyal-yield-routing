@@ -48,10 +48,9 @@ if [[ $mode == build ]]; then
   cs_id=$(printf '%s\n' "$CS" | ssh "$BOX" 'read -r tag; sudo -n docker image inspect -f "{{.Id}}" "$tag"')
   relay_id=$(printf '%s\n' "$RELAY" | ssh "$BOX" 'read -r tag; sudo -n docker image inspect -f "{{.Id}}" "$tag"')
   {
-    printf '%s\t%s\n' "$cs_id" "$relay_id"
+    printf 'cs_id=%q relay_id=%q\n' "$cs_id" "$relay_id"
     cat <<'EOF'
 set -euo pipefail
-IFS=$'\t' read -r cs_id relay_id
 changed=0
 pin() {
   local unit=${SYSTEMD_DIR:-/etc/systemd/system}/$1 id=$2 tmp
@@ -79,10 +78,9 @@ fi
 cs_id=$(printf '%s\n' "$CS" | ssh "$BOX" 'read -r tag; sudo -n docker image inspect -f "{{.Id}}" "$tag"')
 relay_id=$(printf '%s\n' "$RELAY" | ssh "$BOX" 'read -r tag; sudo -n docker image inspect -f "{{.Id}}" "$tag"')
 {
-  printf '%s\t%s\n' "$cs_id" "$relay_id"
+  printf 'cs_id=%q relay_id=%q\n' "$cs_id" "$relay_id"
   cat <<'EOF'
 set -uo pipefail
-IFS=$'\t' read -r cs_id relay_id
 name_cs=loyal-clickstack-smoke name_relay=loyal-clickstack-relay-smoke
 docker rm -fv "$name_cs" "$name_relay" >/dev/null 2>&1
 fail=0
