@@ -9,9 +9,9 @@ usage() {
   cat >&2 <<EOF
 usage: $0 <box> [--dry-run]
 boxes: $(for f in "$HERE"/boxes/*.conf; do basename "$f" .conf; done | paste -sd' ' -)
-Ensures, each step found again by its Name tag: optional key pair (required unless SSH_OPEN=false), security group
+Ensures, each step found again by its Name tag: optional key pair (required unless SSH_OPEN=false; PUBKEY=none skips static key import and ignores BOX_PUBKEY), security group
 (tcp 22 in when SSH_OPEN=true, plus the conf's INGRESS CIDR rules and SG_INGRESS sg-to-sg rules),
-instance (Ubuntu 24.04 from Canonical's SSM parameter, IMDSv2 required, termination protection on, optional SUBNET_ID and --no-associate-public-ip-address when PUBLIC_IP=false),
+instance (Ubuntu 24.04 from Canonical's SSM parameter, cloud-init first-boot hostname user-data, IMDSv2 required, termination protection on, optional SUBNET_ID / BOX_SUBNET_ID — required with NAT or SSM VPC Interface Endpoints when PUBLIC_IP=false and SSM_ENABLED=true — and --no-associate-public-ip-address when PUBLIC_IP=false),
 SSM IAM role/instance profile (AmazonSSMManagedInstanceCore when SSM_ENABLED=true, default when SSH_OPEN=false),
 gp3 volumes attached and tagged, and one Elastic IP associated when PUBLIC_IP=true. Never deletes or terminates; stops an instance only to change its type, and only with BOX_RESIZE=1.
 Prints "changed:" lines and ends "<box>: <n> change(s)". --dry-run prints each aws command it would run.
@@ -43,7 +43,7 @@ SSH_OPEN=true PUBLIC_IP=true SUBNET_ID='' VPC_ID='' SSM_ENABLED=''
 source "$HERE/boxes/$BOX.conf"
 PROFILE=${PROFILE:-${AWS_PROFILE:-}}
 REGION=${REGION:-${AWS_REGION:-}}
-PUBKEY=${PUBKEY:-${BOX_PUBKEY:-}}
+SUBNET_ID=${SUBNET_ID:-${BOX_SUBNET_ID:-}}
 [[ -n $PROFILE ]] || die "no AWS profile: set PROFILE in boxes/$BOX.conf or AWS_PROFILE"
 [[ -n $REGION ]] || die "no region: set REGION in boxes/$BOX.conf or AWS_REGION"
 [[ -n $INSTANCE_TYPE ]] || die "INSTANCE_TYPE missing in boxes/$BOX.conf"
@@ -67,11 +67,20 @@ case $SSM_ENABLED in
   true | false) ;;
   *) die "SSM_ENABLED in boxes/$BOX.conf must be true or false" ;;
 esac
+if [[ $PUBLIC_IP == false && $SSM_ENABLED == true && -z $SUBNET_ID ]]; then
+  die "PUBLIC_IP=false with SSM_ENABLED=true requires SUBNET_ID (set in boxes/$BOX.conf or BOX_SUBNET_ID) in a private subnet with NAT egress or VPC Interface Endpoints (ssm, ssmmessages, ec2messages)"
+fi
 if [[ -n $SUBNET_ID ]]; then
   [[ $SUBNET_ID =~ ^subnet-[a-z0-9]+$ ]] || die "SUBNET_ID '$SUBNET_ID' must be subnet-..."
 fi
 if [[ -n $VPC_ID ]]; then
   [[ $VPC_ID =~ ^vpc-[a-z0-9]+$ ]] || die "VPC_ID '$VPC_ID' must be vpc-..."
+fi
+if [[ $PUBKEY == none ]]; then
+  [[ $SSH_OPEN == false ]] || die "PUBKEY=none cannot be used when SSH_OPEN=true"
+  PUBKEY=''
+else
+  PUBKEY=${PUBKEY:-${BOX_PUBKEY:-}}
 fi
 if [[ -n $PUBKEY ]]; then
   PUBKEY=${PUBKEY/#\~/$HOME}
@@ -244,11 +253,20 @@ else
   SG_RULES_JSON='[]'
 fi
 extra=$(jq --argjson rules "$RULES_JSON" --argjson sgrules "$SG_RULES_JSON" '
-  [.[] | select((
-    ((.IpRanges | length)==1 and (.Ipv6Ranges | length)==0 and (.UserIdGroupPairs | length)==0 and (.PrefixListIds | length)==0 and (. as $x | any($rules[]; .p==$x.IpProtocol and .port==$x.FromPort and .port==$x.ToPort and .c==$x.IpRanges[0].CidrIp)))
-    or
-    ((.IpRanges | length)==0 and (.Ipv6Ranges | length)==0 and (.UserIdGroupPairs | length)==1 and (.PrefixListIds | length)==0 and (. as $x | any($sgrules[]; .p==$x.IpProtocol and .port==$x.FromPort and .port==$x.ToPort and .sg==$x.UserIdGroupPairs[0].GroupId)))
-  ) | not)] | length
+  [
+    .[] as $x |
+    (
+      ($x.IpRanges[]? | {kind: "cidr", p: $x.IpProtocol, from: $x.FromPort, to: $x.ToPort, v: .CidrIp}),
+      ($x.UserIdGroupPairs[]? | {kind: "sg", p: $x.IpProtocol, from: $x.FromPort, to: $x.ToPort, v: .GroupId}),
+      ($x.Ipv6Ranges[]? | {kind: "ipv6", p: $x.IpProtocol, from: $x.FromPort, to: $x.ToPort, v: .CidrIpv6}),
+      ($x.PrefixListIds[]? | {kind: "pl", p: $x.IpProtocol, from: $x.FromPort, to: $x.ToPort, v: .PrefixListId})
+    )
+    | select((
+        (.kind == "cidr" and (. as $e | any($rules[]; .p == $e.p and .port == $e.from and .port == $e.to and .c == $e.v)))
+        or
+        (.kind == "sg" and (. as $e | any($sgrules[]; .p == $e.p and .port == $e.from and .port == $e.to and .sg == $e.v)))
+      ) | not)
+  ] | length
 ' <<<"$SGPERMS")
 if ((extra > 0)); then warn "security group $SGNAME has $extra inbound rule(s) besides the conf's; left as is, remove by hand"; fi
 
@@ -261,11 +279,52 @@ AZ=$(pick '.Reservations[0].Instances[0].Placement.AvailabilityZone')
 PRIV_IP=$(pick '.Reservations[0].Instances[0].PrivateIpAddress')
 PUB_IP=$(pick '.Reservations[0].Instances[0].PublicIpAddress')
 if [[ -z $IID ]]; then
+  if [[ $PUBLIC_IP == false && $SSM_ENABLED == true ]] && ((!OFFLINE)); then
+    rd ec2 describe-route-tables --filters "Name=association.subnet-id,Values=$SUBNET_ID" --output json
+    if [[ $(pick '.RouteTables | length') == 0 ]]; then
+      rd ec2 describe-route-tables --filters "Name=vpc-id,Values=$VPC" "Name=association.main,Values=true" --output json
+    fi
+    has_nat=$(jq '
+      [
+        .RouteTables[]?.Routes[]?
+        | select(
+            (.State == "active")
+            and (.DestinationCidrBlock == "0.0.0.0/0")
+            and (
+              ((.NatGatewayId // "") | startswith("nat-"))
+              or ((.TransitGatewayId // "") | startswith("tgw-"))
+              or ((.NetworkInterfaceId // "") | startswith("eni-"))
+              or ((.InstanceId // "") | startswith("i-"))
+            )
+          )
+      ] | length
+    ' <<<"${OUT:-null}")
+    if ((has_nat == 0)); then
+      rd ec2 describe-vpc-endpoints --filters "Name=vpc-id,Values=$VPC" "Name=vpc-endpoint-type,Values=Interface" --output json
+      has_vpce=$(jq --arg r "$REGION" '
+        [
+          .VpcEndpoints[]?
+          | select(((.State // "") | ascii_downcase) == "available")
+          | .ServiceName
+        ] as $svcs
+        | ["com.amazonaws.\($r).ssm", "com.amazonaws.\($r).ssmmessages", "com.amazonaws.\($r).ec2messages"]
+        | all(. as $need | $svcs | index($need) != null)
+      ' <<<"${OUT:-null}")
+      if [[ $has_vpce != true ]]; then
+        die "subnet $SUBNET_ID in VPC $VPC has neither an active NAT route (0.0.0.0/0 -> nat-/tgw-/eni-/i-) nor available VPC Interface Endpoints for ssm, ssmmessages, and ec2messages; refusing to launch an unreachable private SSM box"
+      fi
+    fi
+  fi
   SSMPARAM=/aws/service/canonical/ubuntu/server/24.04/stable/current/$CANON_ARCH/hvm/ebs-gp3/ami-id
   rd ssm get-parameter --name "$SSMPARAM" --output json
   AMI=$(pick .Parameter.Value)
   [[ -n $AMI ]] || { if ((OFFLINE)); then AMI=ami-from-ssm-parameter; else die "ssm parameter $SSMPARAM returned no AMI"; fi; }
   parse_vol "$ROOT_SPEC"
+  USER_DATA="#cloud-config
+hostname: $BOX
+preserve_hostname: false
+manage_etc_hosts: true
+"
   change "instance $BOX ($INSTANCE_TYPE, $AMI)"
   run_args=(ec2 run-instances --image-id "$AMI" --instance-type "$INSTANCE_TYPE" --count 1)
   if [[ -n $KEY ]]; then run_args+=(--key-name "$KEY"); fi
@@ -273,6 +332,7 @@ if [[ -z $IID ]]; then
   if [[ -n $SUBNET_ID ]]; then run_args+=(--subnet-id "$SUBNET_ID"); fi
   if [[ $PUBLIC_IP == false ]]; then run_args+=(--no-associate-public-ip-address); fi
   run_args+=(
+    --user-data "$USER_DATA"
     --block-device-mappings "$(root_mapping)"
     --metadata-options "HttpTokens=required,HttpEndpoint=enabled,HttpPutResponseHopLimit=1"
     --disable-api-termination

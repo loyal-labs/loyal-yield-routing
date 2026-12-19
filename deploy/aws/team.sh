@@ -149,7 +149,13 @@ admit() {
     --ssh-public-key "file://$PUB" --query Success --output text >/dev/null || die "the box refused the public key $PUB"
 }
 
+require_ssm_plugin() {
+  command -v session-manager-plugin >/dev/null ||
+    die "session-manager-plugin not found. Install: brew install --cask session-manager-plugin"
+}
+
 cmd_ssh() {
+  require_ssm_plugin
   admit
   exec ssh \
     -i "${PUB%.pub}" \
@@ -174,6 +180,7 @@ cleanup_deploy_dir() {
 # connection opened inside that window. Every other host keeps the user's own ssh config.
 cmd_deploy() {
   local real_ssh real_scp status=0
+  require_ssm_plugin
   # dir stays global: the EXIT trap runs after this function has returned.
   admit
   dir=$(mktemp -d "${TMPDIR:-/tmp}/loyal-deploy-ssh.XXXXXX")
