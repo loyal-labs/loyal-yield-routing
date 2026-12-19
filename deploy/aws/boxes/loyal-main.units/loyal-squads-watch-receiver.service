@@ -1,0 +1,34 @@
+# Audited Squads watch recovery receiver unit for loyal-main (single-box loopback 127.0.0.1).
+#
+# OPERATOR-FILLED (snapshot-audited before cutover):
+#   1. Populate /etc/loyal-squads-watch/policy.json and /opt/loyal-squads-watch-recovery-v2/PINS.json
+#      with fresh loopback (127.0.0.1) certificate hashes and verified transport pins.
+#   2. Verify snapshot-audited alertmanager chat_id and Squads policy thresholds before enabling.
+[Unit]
+Description=Loyal Squads watch receiver (loopback only)
+Documentation=https://github.com/loyal-labs/loyal-yield-routing/tree/main/deploy/aws
+Wants=network-online.target loyal-observer-private-receiver.service
+After=network-online.target loyal-observer-private-receiver.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/opt/loyal-squads-watch-recovery-v2
+ExecStart=/usr/bin/python3 -I /opt/loyal-squads-watch-recovery-v2/receiver.py --policy /etc/loyal-squads-watch/policy.json
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadOnlyPaths=/etc/loyal-squads-watch /opt/loyal-squads-watch-recovery-v2 /etc/loyal-observer-monitor
+ReadWritePaths=/var/lib/loyal-squads-watch
+UMask=0077
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

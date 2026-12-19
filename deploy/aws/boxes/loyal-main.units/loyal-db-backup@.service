@@ -1,0 +1,23 @@
+# Audited pgBackRest backup template unit for loyal-main (stanza loyal, Object-Lock S3 v2).
+[Unit]
+Description=Loyal off-host PostgreSQL %i backup (stanza loyal, S3)
+Requires=postgresql@18-main.service
+After=postgresql@18-main.service
+
+[Service]
+Type=oneshot
+User=postgres
+Group=postgres
+ExecStart=/usr/bin/pgbackrest --stanza=loyal --type=%i backup
+MemoryMax=4G
+CPUQuota=200%
+CPUWeight=10
+IOWeight=10
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+TimeoutStartSec=12h
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true

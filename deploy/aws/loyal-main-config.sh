@@ -10,7 +10,27 @@
 # artifact dir a gh run download of that sha's Production rollout artifact, referral-harvest of its Earn MAX referral
 # harvest artifact), LAUNCHER (arm64 loyal-env-launcher built from the reviewed source), NEW (default loyal-main).
 # db-host writes only loyal-main's database identity and the checks that read it, and needs neither ARTIFACTS nor LAUNCHER.
+# DEPRECATED: copying secrets/config from retired Hetzner hosts is disabled by default; use deploy/aws/loyal-main-rebuild.sh.
 set -euo pipefail
+
+LEGACY_OVERRIDE=0
+ARGS=()
+for arg in "$@"; do
+  case "$arg" in
+    --legacy-hetzner-override) LEGACY_OVERRIDE=1 ;;
+    *) ARGS+=("$arg") ;;
+  esac
+done
+if ((LEGACY_OVERRIDE == 0)); then
+  cat >&2 <<'EOF'
+loyal-main-config.sh: REFUSED — box-to-box secret/config copying from retired Hetzner hosts is deprecated.
+Use the git + 1Password clean-room rebuild kit instead:
+  deploy/aws/loyal-main-rebuild.sh configs|secrets|pitr-restore|binaries|verify-staged [--dry-run]
+Pass --legacy-hetzner-override ONLY for emergency forensics against a retired host.
+EOF
+  exit 1
+fi
+set -- "${ARGS[@]+"${ARGS[@]}"}"
 
 DIR=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$DIR/../.." && pwd)

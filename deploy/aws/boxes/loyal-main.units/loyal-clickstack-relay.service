@@ -1,0 +1,49 @@
+# Audited ClickStack Telegram alert relay container unit for loyal-main.
+# Runs on the internal loyal-observability Docker network only (no public port).
+#
+# OPERATOR-FILLED (snapshot-audited before cutover):
+#   1. Run `deploy/aws/loyal-images.sh build` on loyal-main to replace the placeholder
+#      sha256:0000... arm64 image ID below with the built local image ID.
+#   2. Seal rotated TELEGRAM_BOT_TOKEN, CLICKSTACK_WEBHOOK_SECRET, SLACK_WEBHOOK_URL,
+#      and snapshot-audited TELEGRAM_CHAT_ID (and alertmanager chat_id) into
+#      /etc/credstore.encrypted/loyal-clickstack-relay/values.json via
+#      `deploy/aws/loyal-main-rebuild.sh secrets`.
+[Unit]
+Description=Loyal ClickStack Telegram alert relay
+Documentation=https://github.com/loyal-labs/loyal-yield-routing/tree/main/web/observability/telegram-relay
+Requires=docker.service
+After=network-online.target docker.service loyal-clickstack.service
+Wants=network-online.target loyal-clickstack.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=30s
+
+LoadCredentialEncrypted=values.json:/etc/credstore.encrypted/loyal-clickstack-relay/values.json
+RuntimeDirectory=loyal-clickstack-relay
+RuntimeDirectoryMode=0700
+ExecStartPre=-/usr/bin/docker rm -f loyal-clickstack-relay
+ExecStartPre=+/usr/bin/install -m 0400 -o root -g root %d/values.json /run/loyal-clickstack-relay/envelope.json
+BindReadOnlyPaths=-/run/loyal-clickstack-relay/envelope.json:/run/loyal-credential.json
+ExecStart=/opt/loyal/bin/loyal-env-launcher \
+  --service loyal-clickstack-relay --deployment loyal-clickstack-relay \
+  --keys CLICKSTACK_WEBHOOK_SECRET,TELEGRAM_BOT_TOKEN,TELEGRAM_CHAT_ID,SLACK_WEBHOOK_URL \
+  -- /usr/bin/docker run --rm --name loyal-clickstack-relay \
+  --network loyal-observability \
+  --memory 512m --pids-limit 512 \
+  -p 127.0.0.1:10099:10000 \
+  -e HOST=0.0.0.0 \
+  -e PORT=10000 \
+  -e CLICKSTACK_WEBHOOK_SECRET \
+  -e TELEGRAM_BOT_TOKEN \
+  -e TELEGRAM_CHAT_ID \
+  -e SLACK_WEBHOOK_URL \
+  -e DAILY_RECAP_ENABLED=false \
+  sha256:0000000000000000000000000000000000000000000000000000000000000000
+ExecStop=/usr/bin/docker stop -t 15 loyal-clickstack-relay
+
+[Install]
+WantedBy=multi-user.target

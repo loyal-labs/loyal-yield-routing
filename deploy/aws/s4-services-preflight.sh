@@ -32,7 +32,7 @@ ids=/opt/loyal/ops/arm64-images
 want_cs=$(sed -n 's/^clickstack=//p' $ids 2>/dev/null); want_relay=$(sed -n 's/^relay=//p' $ids 2>/dev/null)
 echo "ids_file ${want_cs:-none} ${want_relay:-none}"
 for u in loyal-clickstack loyal-clickstack-relay; do
-  pin=$(grep -o -E ' sha256:[0-9a-f]{64} --service' /etc/systemd/system/$u.service 2>/dev/null | awk '{ print $1 }')
+  pin=$(grep -o -E ' sha256:[0-9a-f]{64}( --service| *$)' /etc/systemd/system/$u.service 2>/dev/null | awk '{ print $1 }')
   echo "pin $u ${pin:-none}"
 done
 for id in $want_cs $want_relay; do
