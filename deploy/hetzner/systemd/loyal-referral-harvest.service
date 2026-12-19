@@ -1,7 +1,8 @@
 [Unit]
 Description=Harvest eligible Earn MAX admin fees
 Wants=network-online.target
-After=network-online.target
+Wants=loyal-pgbouncer.service
+After=network-online.target postgresql@18-main.service loyal-pgbouncer.service
 
 [Service]
 Type=oneshot

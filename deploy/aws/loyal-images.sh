@@ -30,10 +30,11 @@ fi
 
 build_one() {
   local tag=$1 treeish=$2
-  if ssh "$BOX" "sudo -n docker image inspect $tag >/dev/null 2>&1"; then
+  if printf '%s\n' "$tag" | ssh "$BOX" 'read -r tag; sudo -n docker image inspect "$tag" >/dev/null 2>&1'; then
     echo "$tag: present"
     return
   fi
+  # shellcheck disable=SC2029 # $tag is an immutable local image tag expanded intentionally into the remote buildx command while stdin carries the tar stream.
   git archive --format=tar "$treeish" |
     ssh "$BOX" "d=\$(mktemp -d) && tar -C \$d -xf - && cd \$d && nice -n 19 sudo -n docker buildx build --platform linux/arm64 --load --pull=false --provenance=false --sbom=false -t $tag . ; s=\$?; cd /; rm -r \$d; exit \$s"
   echo "$tag: built"
@@ -44,61 +45,70 @@ if [[ $mode == build ]]; then
   ssh "$BOX" 'sudo -n docker network inspect loyal-observability >/dev/null 2>&1 || sudo -n docker network create loyal-observability >/dev/null'
   build_one "$CS" HEAD:web/observability
   build_one "$RELAY" HEAD:web/observability/telegram-relay
-  cs_id=$(ssh "$BOX" "sudo -n docker image inspect -f '{{.Id}}' $CS")
-  relay_id=$(ssh "$BOX" "sudo -n docker image inspect -f '{{.Id}}' $RELAY")
-  ssh "$BOX" "sudo -n bash -s" <<EOF
+  cs_id=$(printf '%s\n' "$CS" | ssh "$BOX" 'read -r tag; sudo -n docker image inspect -f "{{.Id}}" "$tag"')
+  relay_id=$(printf '%s\n' "$RELAY" | ssh "$BOX" 'read -r tag; sudo -n docker image inspect -f "{{.Id}}" "$tag"')
+  {
+    printf 'cs_id=%q relay_id=%q\n' "$cs_id" "$relay_id"
+    cat <<'EOF'
 set -euo pipefail
 changed=0
 pin() {
-  local unit=/etc/systemd/system/\$1 id=\$2
-  grep -Eq ' sha256:[0-9a-f]{64} --service ' "\$unit" || { echo "\$1: no image id before --service" >&2; exit 1; }
-  if grep -q " \$id --service " "\$unit"; then echo "\$1: already \$id"; return; fi
-  sed -i -E "s| sha256:[0-9a-f]{64} --service | \$id --service |" "\$unit"
-  echo "\$1: now \$id"
+  local unit=${SYSTEMD_DIR:-/etc/systemd/system}/$1 id=$2 tmp
+  grep -Eq ' sha256:[0-9a-f]{64}( --service | *$)' "$unit" || { echo "$1: no image id pin found" >&2; exit 1; }
+  if grep -Eq " $id( --service | *\$)" "$unit"; then echo "$1: already $id"; return; fi
+  tmp=$(mktemp "${unit}.XXXXXX")
+  sed -E "s~( )sha256:[0-9a-f]{64}( --service | *\$)~\1$id\2~" "$unit" >"$tmp"
+  chmod 0644 "$tmp"
+  mv -f "$tmp" "$unit"
+  echo "$1: now $id"
   changed=1
 }
 ids=/opt/loyal/ops/arm64-images
-want=\$(printf 'clickstack=%s\\nrelay=%s\\n' $cs_id $relay_id)
-[ "\$(cat \$ids 2>/dev/null)" = "\$want" ] || { install -d -m 0755 /opt/loyal/ops; printf '%s\\n' "\$want" >\$ids; chmod 0644 \$ids; echo "\$ids: written"; }
-pin loyal-clickstack.service $cs_id
-pin loyal-clickstack-relay.service $relay_id
-[ \$changed = 0 ] || systemctl daemon-reload
+want=$(printf 'clickstack=%s\nrelay=%s\n' "$cs_id" "$relay_id")
+[ "$(cat "$ids" 2>/dev/null || true)" = "$want" ] || { install -d -m 0755 /opt/loyal/ops; printf '%s\n' "$want" >"$ids"; chmod 0644 "$ids"; echo "$ids: written"; }
+pin loyal-clickstack.service "$cs_id"
+pin loyal-clickstack-relay.service "$relay_id"
+[ "$changed" = 0 ] || systemctl daemon-reload
 EOF
+  } | ssh "$BOX" 'sudo -n bash -s'
   echo "build: done"
   exit 0
 fi
 
-cs_id=$(ssh "$BOX" "sudo -n docker image inspect -f '{{.Id}}' $CS")
-relay_id=$(ssh "$BOX" "sudo -n docker image inspect -f '{{.Id}}' $RELAY")
-ssh "$BOX" 'sudo -n bash -s' <<EOF
+cs_id=$(printf '%s\n' "$CS" | ssh "$BOX" 'read -r tag; sudo -n docker image inspect -f "{{.Id}}" "$tag"')
+relay_id=$(printf '%s\n' "$RELAY" | ssh "$BOX" 'read -r tag; sudo -n docker image inspect -f "{{.Id}}" "$tag"')
+{
+  printf 'cs_id=%q relay_id=%q\n' "$cs_id" "$relay_id"
+  cat <<'EOF'
 set -uo pipefail
 name_cs=loyal-clickstack-smoke name_relay=loyal-clickstack-relay-smoke
-docker rm -fv \$name_cs \$name_relay >/dev/null 2>&1
+docker rm -fv "$name_cs" "$name_relay" >/dev/null 2>&1
 fail=0
 
-echo "clickstack $cs_id arch \$(docker image inspect -f '{{.Architecture}}' $cs_id)"
-docker run -d --name \$name_cs --network none --cpus 2 --memory 4g --pids-limit 2048 \
-  -e EXPRESS_SESSION_SECRET=smoke-\$RANDOM\$RANDOM\$RANDOM -e INGESTION_API_KEY=smoke-\$RANDOM\$RANDOM\$RANDOM \
-  -e FRONTEND_URL=http://localhost:8080 $cs_id >/dev/null
-end=\$((SECONDS+300))
-until [ "\$(docker inspect -f '{{.State.Health.Status}}' \$name_cs)" = healthy ] || [ \$SECONDS -ge \$end ]; do sleep 5; done
-status=\$(docker inspect -f '{{.State.Health.Status}}' \$name_cs)
-echo "clickstack health after \$((SECONDS))s of shell time: \$status"
-[ "\$status" = healthy ] || { fail=1; docker inspect -f '{{range .State.Health.Log}}{{.ExitCode}} {{.Output}}{{end}}' \$name_cs | tail -c 600; }
-docker rm -fv \$name_cs >/dev/null
+echo "clickstack $cs_id arch $(docker image inspect -f '{{.Architecture}}' "$cs_id")"
+docker run -d --name "$name_cs" --network none --cpus 2 --memory 4g --pids-limit 2048 \
+  -e EXPRESS_SESSION_SECRET=smoke-$RANDOM$RANDOM$RANDOM -e INGESTION_API_KEY=smoke-$RANDOM$RANDOM$RANDOM \
+  -e FRONTEND_URL=http://localhost:8080 "$cs_id" >/dev/null
+end=$((SECONDS+300))
+until [ "$(docker inspect -f '{{.State.Health.Status}}' "$name_cs")" = healthy ] || [ "$SECONDS" -ge "$end" ]; do sleep 5; done
+status=$(docker inspect -f '{{.State.Health.Status}}' "$name_cs")
+echo "clickstack health after $((SECONDS))s of shell time: $status"
+[ "$status" = healthy ] || { fail=1; docker inspect -f '{{range .State.Health.Log}}{{.ExitCode}} {{.Output}}{{end}}' "$name_cs" | tail -c 600; }
+docker rm -fv "$name_cs" >/dev/null
 
-echo "relay $relay_id arch \$(docker image inspect -f '{{.Architecture}}' $relay_id)"
-docker run -d --name \$name_relay --network none --memory 512m --pids-limit 512 \
+echo "relay $relay_id arch $(docker image inspect -f '{{.Architecture}}' "$relay_id")"
+docker run -d --name "$name_relay" --network none --memory 512m --pids-limit 512 \
   -e HOST=0.0.0.0 -e PORT=10000 -e CLICKSTACK_WEBHOOK_SECRET=smoke -e TELEGRAM_BOT_TOKEN=smoke -e TELEGRAM_CHAT_ID=1 \
-  -e SLACK_WEBHOOK_URL=https://smoke.invalid/x -e DAILY_RECAP_ENABLED=false $relay_id >/dev/null
+  -e SLACK_WEBHOOK_URL=https://smoke.invalid/x -e DAILY_RECAP_ENABLED=false "$relay_id" >/dev/null
 sleep 3
-if docker exec \$name_relay bun -e 'const r = await fetch("http://127.0.0.1:10000/healthz"); console.log(r.status, await r.text()); process.exit(r.ok ? 0 : 1)'; then
+if docker exec "$name_relay" bun -e 'const r = await fetch("http://127.0.0.1:10000/healthz"); console.log(r.status, await r.text()); process.exit(r.ok ? 0 : 1)'; then
   echo "relay /healthz ok"
 else
-  fail=1; docker logs --tail 5 \$name_relay 2>&1 | cut -c1-200
+  fail=1; docker logs --tail 5 "$name_relay" 2>&1 | cut -c1-200
 fi
-docker rm -fv \$name_relay >/dev/null
+docker rm -fv "$name_relay" >/dev/null
 
-echo "leftover smoke containers: \$(docker ps -aq --filter name=-smoke | wc -l)"
-exit \$fail
+echo "leftover smoke containers: $(docker ps -aq --filter name=-smoke | wc -l)"
+exit "$fail"
 EOF
+} | ssh "$BOX" 'sudo -n bash -s'

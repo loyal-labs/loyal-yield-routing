@@ -69,7 +69,7 @@ class HealthTest(unittest.TestCase):
         optional = {'AUTH_JWT_RS256_PUBLIC_KEY', 'AUTH_JWT_RS256_PRIVATE_KEY', 'EARN_MAX_INVITE_CODE_HASHES',
                     'PUSH_DEBUG_SECRET', 'MIXPANEL_COHORT_WEBHOOK_SECRET', 'SOLANA_WEEK_NOTIFY_SECRET',
                     'LIBRARY_UPLOAD_TOKEN', 'STATS_SLACK_WEBHOOK_URL', 'RESEND_API_KEY',
-                    'MESSAGE_ENCRYPTION_KEY_PREV'}
+                    'LOYAL_ADMIN_SOLANA_RPC_URL', 'MESSAGE_ENCRYPTION_KEY_PREV'}
         declared = set(' '.join([*health.CREDENTIALS.values(), *health.CRONS.values()]).split()) | optional
         reads = set()
         for directory in ('engine', 'observer', 'telegram', 'web', 'admin', 'stats'):

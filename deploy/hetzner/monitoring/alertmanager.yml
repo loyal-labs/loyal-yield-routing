@@ -1,6 +1,5 @@
-# Alertmanager with its native Telegram receiver. The bot token and the
-# heartbeat URL are systemd credentials (alertmanager.service.d/); the chat
-# id below is a placeholder the operator replaces at install time.
+# Alertmanager with its native Telegram receiver. Bot tokens and optional
+# heartbeat URL are systemd credentials (alertmanager.service.d/).
 route:
   receiver: telegram
   # Keep distinct causes/resources in separate bounded Telegram messages.
@@ -59,7 +58,7 @@ receivers:
   - name: telegram
     telegram_configs:
       - bot_token_file: /run/credentials/prometheus-alertmanager.service/telegram_bot_token
-        chat_id: -1000000000000 # placeholder: the alerts chat id
+        chat_id: -1004343837447
         parse_mode: HTML
         send_resolved: true
         message: |-
@@ -80,9 +79,13 @@ receivers:
   #       send_resolved: false
   # and the heartbeat_url line in alertmanager.service.d/telegram.conf.
   - name: heartbeat
-  # Empty until the owner names a private chat for xstock alerts. They stay
-  # visible in Alertmanager meanwhile.
+  # Dedicated private Telegram chat for xstock alerts (kept out of Loyal alerts).
   - name: xstock
+    telegram_configs:
+      - bot_token_file: /run/credentials/prometheus-alertmanager.service/xstock_telegram_bot_token
+        chat_id: 714862471
+        parse_mode: HTML
+        send_resolved: true
 
   # No notification channel: diagnostic warnings remain queryable.
   - name: diagnostics

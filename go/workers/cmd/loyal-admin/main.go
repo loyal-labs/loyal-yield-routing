@@ -146,6 +146,13 @@ func config(ctx context.Context) (admin.Config, func(), error) {
 	if cfg.Deps.R2 == nil {
 		slog.Warn("loyal-admin family disabled", "family", "library upload")
 	}
+	if solanaRPC, err := engine.OptionalCredential("LOYAL_ADMIN_SOLANA_RPC_URL"); err != nil {
+		return cfg, closeAll, err
+	} else if solanaRPC != "" && strings.TrimSpace(os.Getenv("LOYAL_ADMIN_SOLANA_RPC_URL")) == "" {
+		if err := os.Setenv("LOYAL_ADMIN_SOLANA_RPC_URL", solanaRPC); err != nil {
+			return cfg, closeAll, err
+		}
+	}
 	resendKey, err := engine.OptionalCredential("RESEND_API_KEY")
 	if err != nil {
 		return cfg, closeAll, err

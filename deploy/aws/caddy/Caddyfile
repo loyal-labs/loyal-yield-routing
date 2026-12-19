@@ -1,0 +1,32 @@
+# Audited Caddyfile for loyal-main (public TCP/80 for ACME HTTP-01 and TCP/443 for TLS).
+# Public surface is strictly limited to realtime.askloyal.com (SSE -> 127.0.0.1:10000).
+# Internal dashboards are routed exclusively through Cloudflare Tunnel + Access
+# (see deploy/hetzner/cloudflared/config.yml), never on public port 443.
+{
+	admin 127.0.0.1:2019
+	servers {
+		protocols h1 h2
+	}
+}
+
+realtime.askloyal.com {
+	tls {
+		issuer acme {
+			disable_tlsalpn_challenge
+		}
+	}
+	@realtime path /events /readyz /healthz
+	handle @realtime {
+		reverse_proxy 127.0.0.1:10000 {
+			flush_interval -1
+			transport http {
+				versions 1.1
+				compression off
+				dial_timeout 3s
+			}
+		}
+	}
+	handle {
+		respond 404
+	}
+}

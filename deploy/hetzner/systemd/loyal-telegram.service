@@ -10,7 +10,8 @@
 Description=Loyal Telegram bot (Go)
 Documentation=https://github.com/loyal-labs/loyal-yield-routing/tree/main/deploy/hetzner
 Wants=network-online.target
-After=network-online.target
+Wants=loyal-pgbouncer.service
+After=network-online.target postgresql@18-main.service loyal-pgbouncer.service
 StartLimitIntervalSec=0
 
 [Service]

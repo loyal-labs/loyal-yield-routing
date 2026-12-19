@@ -1,0 +1,11 @@
+[Unit]
+Description=Loyal daily differential PostgreSQL backup (stanza loyal)
+
+[Timer]
+OnCalendar=Mon..Sat *-*-* 03:00:00 UTC
+Persistent=true
+RandomizedDelaySec=15m
+Unit=loyal-db-backup@diff.service
+
+[Install]
+WantedBy=timers.target

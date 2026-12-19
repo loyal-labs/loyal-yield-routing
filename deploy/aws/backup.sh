@@ -237,8 +237,8 @@ fi
 # role, inline policy, managed SSM policy, instance profile
 TRUST=$(jq -n -c '{Version:"2012-10-17",Statement:[{Effect:"Allow",Principal:{Service:"ec2.amazonaws.com"},Action:"sts:AssumeRole"}]}')
 if ((APPEND_ONLY)); then
-  ROLE_POLICY=$(jq -n -c --arg b "$B" '{Version:"2012-10-17",Statement:[{Sid:"ListBucket",Effect:"Allow",Action:"s3:ListBucket",Resource:"arn:aws:s3:::\($b)"},{Sid:"Objects",Effect:"Allow",Action:["s3:GetObject","s3:PutObject"],Resource:"arn:aws:s3:::\($b)/*"}]}')
-  role_policy_desc="list on $B, get/put only on its objects"
+  ROLE_POLICY=$(jq -n -c --arg b "$B" '{Version:"2012-10-17",Statement:[{Sid:"ListBucket",Effect:"Allow",Action:"s3:ListBucket",Resource:"arn:aws:s3:::\($b)"},{Sid:"Objects",Effect:"Allow",Action:["s3:GetObject","s3:PutObject"],Resource:"arn:aws:s3:::\($b)/*"},{Sid:"LatestSymlinkOnly",Effect:"Allow",Action:"s3:DeleteObject",Resource:"arn:aws:s3:::\($b)/loyal/backup/loyal/latest"}]}')
+  role_policy_desc="list on $B, get/put on its objects, delete only on /loyal/backup/loyal/latest"
   role_desc="$BOX pgBackRest (append-only S3) + SSM role for s3://$B"
   EXPIRE_AUTO=n
   RESUME_OPT=y

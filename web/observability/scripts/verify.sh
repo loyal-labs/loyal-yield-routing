@@ -65,7 +65,7 @@ rg --quiet 'healthCheckPath: /healthz' "$blueprint" \
 pass "Telegram relay pins single instance, non-reserved port, and no health check"
 
 require_literal '2.31.0@sha256:b01cc48cb5aaf30d630865a88217c826ab86fb9828374201f6cd7c539d5beed1' "$project_dir/Dockerfile"
-require_literal 'nginx=1.30.4-r0' "$project_dir/Dockerfile"
+require_literal 'nginx=1.30.9-r0' "$project_dir/Dockerfile"
 require_literal 'tini=0.19.0-r3' "$project_dir/Dockerfile"
 require_literal 'HYPERDX_APP_PORT=8081' "$project_dir/Dockerfile"
 require_literal 'HYPERDX_APP_LISTEN_HOSTNAME=127.0.0.1' "$project_dir/Dockerfile"

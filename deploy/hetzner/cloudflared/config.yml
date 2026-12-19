@@ -8,9 +8,16 @@
 # httpHostHeader on admin: its CSRF check compares Origin with Host.
 # The credentials file is the one `cloudflared tunnel create` wrote; it lives
 # only on the host (deploy/hetzner/README.md, "Web (loyal-web)").
-tunnel: 6db5af77-f25b-40de-85aa-89ff2151a053
+# Phase 0.5 rotated tunnel UUID (loyal-workers-v2); seal its credentials JSON
+# at /etc/credstore.encrypted/cloudflared/loyal-workers.json (0600).
+tunnel: 4c89bcef-c5e3-4825-b402-4c0e401f92f4
 credentials-file: /etc/cloudflared/loyal-workers.json
 ingress:
+  # ClickStack observability UI & API on loopback; MUST be protected by a
+  # Cloudflare Access Zero Trust application policy on observability.askloyal.com.
+  # Never expose ClickStack on public Caddy port 443.
+  - hostname: observability.askloyal.com
+    service: http://127.0.0.1:18080
   - hostname: tgbot.askloyal.com
     path: ^/api/telegram/webhook$
     service: http://127.0.0.1:10083

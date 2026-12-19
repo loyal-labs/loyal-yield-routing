@@ -1,0 +1,55 @@
+# Audited ClickStack observability container unit for loyal-main.
+# Serves UI/API on loopback 127.0.0.1:18080 ONLY (fronted by Cloudflare Tunnel +
+# Cloudflare Access Zero Trust at https://observability.askloyal.com; NEVER on Caddy :443).
+#
+# OPERATOR-FILLED (snapshot-audited before cutover):
+#   1. Run `deploy/aws/loyal-images.sh build` on loyal-main to replace the placeholder
+#      sha256:0000... arm64 image ID below with the built local image ID.
+#   2. Seal rotated EXPRESS_SESSION_SECRET / INGESTION_API_KEY / Mongo / ClickHouse
+#      envelope into /etc/credstore.encrypted/loyal-clickstack/values.json via
+#      `deploy/aws/loyal-main-rebuild.sh secrets`.
+#   3. Verify Alertmanager / ClickStack Telegram chat_id values against snapshot audit
+#      before enabling cutover alerts.
+[Unit]
+Description=Loyal ClickStack observability stack (loopback only, behind Cloudflare Access)
+Documentation=https://github.com/loyal-labs/loyal-yield-routing/tree/main/web/observability
+Requires=docker.service
+After=network-online.target docker.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=60s
+
+LoadCredentialEncrypted=values.json:/etc/credstore.encrypted/loyal-clickstack/values.json
+RuntimeDirectory=loyal-clickstack
+RuntimeDirectoryMode=0700
+ExecStartPre=-/usr/bin/docker rm -f loyal-clickstack
+ExecStartPre=+/usr/bin/install -m 0400 -o root -g root %d/values.json /run/loyal-clickstack/envelope.json
+BindReadOnlyPaths=-/run/loyal-clickstack/envelope.json:/run/loyal-credential.json
+ExecStart=/opt/loyal/bin/loyal-env-launcher \
+  --service loyal-clickstack --deployment loyal-clickstack \
+  --keys EXPRESS_SESSION_SECRET,INGESTION_API_KEY \
+  -- /usr/bin/docker run --rm --name loyal-clickstack \
+  --network loyal-observability \
+  --cpus 4 --memory 8g --pids-limit 2048 \
+  -p 127.0.0.1:18080:8080 \
+  -p 127.0.0.1:4318:4318 \
+  -e PORT=8080 \
+  -e HYPERDX_APP_PORT=8081 \
+  -e HYPERDX_APP_LISTEN_HOSTNAME=127.0.0.1 \
+  -e CLICKSTACK_INTERNAL_SMOKE_ENABLED=true \
+  -e USAGE_STATS_ENABLED=false \
+  -e FRONTEND_URL=https://observability.askloyal.com \
+  -e EXPRESS_SESSION_SECRET \
+  -e INGESTION_API_KEY \
+  -v /srv/loyal-clickstack:/var/lib/clickhouse \
+  -v /etc/loyal-clickstack/system-log-ttl.xml:/etc/clickhouse-server/config.d/zz-loyal-system-log-ttl.xml:ro \
+  sha256:0000000000000000000000000000000000000000000000000000000000000000
+ExecStop=/usr/bin/docker stop -t 30 loyal-clickstack
+
+[Install]
+WantedBy=multi-user.target

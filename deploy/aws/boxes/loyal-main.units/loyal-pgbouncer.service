@@ -1,0 +1,31 @@
+# Audited PgBouncer systemd unit for loyal-main (/etc/systemd/system/loyal-pgbouncer.service).
+# Fronts local PostgreSQL 18 on 127.0.0.1:5432, listening on 127.0.0.1:6432 and
+# loyal-main's private VPC IP:6432 (TLS required, SG-scoped to loyal-agent-mcp only).
+[Unit]
+Description=Loyal PgBouncer connection pooler
+Documentation=https://github.com/loyal-labs/loyal-yield-routing/tree/main/deploy/aws
+Requires=postgresql@18-main.service
+After=network-online.target postgresql@18-main.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+User=postgres
+Group=postgres
+ExecStart=/usr/sbin/pgbouncer /etc/pgbouncer/loyal.ini
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=30s
+LimitNOFILE=65536
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/run/postgresql /var/log/postgresql
+ReadOnlyPaths=/etc/pgbouncer /etc/loyal-db/tls
+
+[Install]
+WantedBy=multi-user.target

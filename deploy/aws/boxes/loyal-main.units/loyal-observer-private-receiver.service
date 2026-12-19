@@ -1,0 +1,37 @@
+# Audited private observer TLS receiver unit for loyal-main (single-box loopback 127.0.0.1).
+#
+# OPERATOR-FILLED (snapshot-audited before cutover):
+#   1. Provision fresh loopback CA/server TLS cert at /etc/loyal-observer-monitor/
+#      (monitor-ca.pem, monitor-server.pem, private-tls.json) pinned to 127.0.0.1.
+#   2. Seal rotated TLS private key into /etc/credstore.encrypted/loyal-observer-tls-key
+#      via `deploy/aws/loyal-main-rebuild.sh secrets`.
+#   3. Verify any snapshot-audited alertmanager chat_id / escalation targets before enabling.
+[Unit]
+Description=Loyal observer private TLS receiver (loopback only)
+Documentation=https://github.com/loyal-labs/loyal-yield-routing/tree/main/deploy/aws
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=root
+Group=root
+LoadCredentialEncrypted=observer-tls-key:/etc/credstore.encrypted/loyal-observer-tls-key
+WorkingDirectory=/opt/loyal-observer-monitor
+ExecStart=/usr/bin/python3 -I -B /opt/loyal-observer-monitor/observer-monitor/push/private-tls/server.py
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadOnlyPaths=/etc/loyal-observer-monitor /opt/loyal-observer-monitor
+ReadWritePaths=/var/lib/loyal-observer-monitor
+UMask=0077
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

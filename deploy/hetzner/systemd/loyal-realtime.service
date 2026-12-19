@@ -6,7 +6,8 @@
 Description=Loyal realtime SSE (Rust)
 Documentation=https://github.com/loyal-labs/loyal-yield-routing/tree/main/deploy/hetzner
 Wants=network-online.target
-After=network-online.target
+Wants=loyal-pgbouncer.service
+After=network-online.target postgresql@18-main.service loyal-pgbouncer.service
 # Never give up restarting; restart loops are an alert, not a stop.
 StartLimitIntervalSec=0
 
