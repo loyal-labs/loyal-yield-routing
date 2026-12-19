@@ -7,21 +7,23 @@ export AWS_PAGER='' AWS_EC2_METADATA_DISABLED=true
 
 usage() {
   cat >&2 <<EOF
-usage: $0 <box> [--dry-run] [--full]
+usage: $0 <box> [--dry-run] [--full] [--escrow-confirmed]
 boxes: $(for f in "$HERE"/boxes/*.conf; do if grep -q '^BACKUP_BUCKET=.' "$f"; then basename "$f" .conf; fi; done | paste -sd' ' -)
 Ensures, each step found again by name: the S3 bucket BACKUP_BUCKET from the conf in the box's account and region (all public
-access blocked, SSE-S3 default encryption, versioning on, bucket-owner-enforced ownership, a policy denying non-TLS requests,
-a lifecycle rule expiring noncurrent versions after 30 days and aborting incomplete multipart uploads after 7), the IAM role
-<box>-pgbackrest with one inline policy (list on the bucket, get, put and delete on its objects), the instance profile of the
-same name holding that role, and the profile attached to the instance (found by its Name tag).
-Never deletes a bucket, object, role or policy and sets no object lock or retention. Prints "changed:" lines and ends
-"<box>: <n> change(s)". --dry-run prints each aws command it would run. Reads need a live session; a dry run without one lists
-every step as missing and says so.
-Then, over ssh to BOX_SSH, for a conf that lists STANZAS: the pgBackRest config (S3 repo from the instance role, no key on disk),
-a cipher passphrase generated on the box once and kept root:postgres 0640 in /etc/pgbackrest/conf.d/cipher.conf, the stanza,
-archive_command of the cluster (reload only; a box whose archive_mode is off is reported and left alone), pgbackrest check, the
-backup unit files left disabled, and with --full the first full as a transient niced, CPU- and read-capped unit that saves
-subscription lag before, during and after. Never restarts Postgres, enables or starts a timer, or prints the passphrase.
+access blocked, SSE-S3 default encryption, versioning on, optional Object Lock default retention from OBJECT_LOCK,
+bucket-owner-enforced ownership, a policy denying non-TLS requests, a lifecycle rule expiring noncurrent versions after 30 days
+and aborting incomplete multipart uploads after 7), the IAM role <box>-pgbackrest with one inline policy (list on the bucket,
+get and put only on its objects) plus AmazonSSMManagedInstanceCore attached, the instance profile of the same name holding that
+role, and the profile attached to the instance (found by its Name tag).
+Never deletes a bucket, object, role or policy. Prints "changed:" lines and ends "<box>: <n> change(s)". --dry-run prints each
+aws command it would run. Reads need a live session; a dry run without one lists every step as missing and says so.
+Then, over ssh to BOX_SSH, for a conf that lists STANZAS: the pgBackRest config (S3 repo from the instance role, no key on disk,
+expire-auto=n so backups succeed without object delete permission), a cipher passphrase generated on the box once and kept
+root:postgres 0640 in /etc/pgbackrest/conf.d/cipher.conf (creating a new cipher.conf requires --escrow-confirmed or
+PGBACKREST_CIPHER_ESCROW_CONFIRMED=1 so it is escrowed into the 1Password Prod vault), the stanza, archive_command of the cluster
+(reload only; a box whose archive_mode is off is reported and left alone), pgbackrest check, the backup unit files left disabled,
+and with --full the first full as a transient niced, CPU- and read-capped unit that saves subscription lag before, during and
+after. Never restarts Postgres, enables or starts a timer, or prints the passphrase.
 EOF
   exit 2
 }
@@ -29,11 +31,13 @@ EOF
 BOX=${1:-}
 [[ -n $BOX ]] || usage
 shift
-DRY=0 FULL=0
+DRY=0 FULL=0 ESCROW_CONFIRMED=0
+if [[ ${PGBACKREST_CIPHER_ESCROW_CONFIRMED:-0} == 1 ]]; then ESCROW_CONFIRMED=1; fi
 for a in "$@"; do
   case $a in
     --dry-run) DRY=1 ;;
     --full) FULL=1 ;;
+    --escrow-confirmed) ESCROW_CONFIRMED=1 ;;
     *) usage ;;
   esac
 done
@@ -43,7 +47,7 @@ die() { echo "backup.sh: $*" >&2; exit 1; }
 command -v aws >/dev/null || die "aws CLI not found"
 command -v jq >/dev/null || die "jq not found"
 
-PROFILE='' ACCOUNT='' REGION='' BACKUP_BUCKET='' BOX_SSH='' PG_MAJOR=18
+PROFILE='' ACCOUNT='' REGION='' BACKUP_BUCKET='' OBJECT_LOCK='' BOX_SSH='' PG_MAJOR=18
 STANZAS=() UNITS=() VERIFY_UNITS=()
 RETENTION_FULL=2 RETENTION_FULL_TYPE=count RETENTION_DIFF=7 BACKUP_PROCESS_MAX=2 BACKUP_READ_MBPS=60
 # shellcheck source=/dev/null
@@ -56,11 +60,21 @@ REGION=${REGION:-${AWS_REGION:-}}
 [[ -n $BACKUP_BUCKET ]] || die "BACKUP_BUCKET missing in boxes/$BOX.conf"
 [[ $BACKUP_BUCKET =~ ^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$ ]] || die "BACKUP_BUCKET '$BACKUP_BUCKET' is not a valid bucket name"
 [[ $BACKUP_BUCKET == *"$ACCOUNT"* ]] || die "BACKUP_BUCKET '$BACKUP_BUCKET' must carry the account id $ACCOUNT"
+OL_MODE='' OL_DAYS=''
+if [[ -n $OBJECT_LOCK ]]; then
+  [[ $OBJECT_LOCK =~ ^(governance|compliance|GOVERNANCE|COMPLIANCE):([1-9][0-9]*)d$ ]] || die "OBJECT_LOCK '$OBJECT_LOCK' must be governance:<days>d or compliance:<days>d"
+  case ${BASH_REMATCH[1]} in
+    governance | GOVERNANCE) OL_MODE=GOVERNANCE ;;
+    compliance | COMPLIANCE) OL_MODE=COMPLIANCE ;;
+  esac
+  OL_DAYS=${BASH_REMATCH[2]}
+fi
 
 B=$BACKUP_BUCKET
 ROLE=$BOX-pgbackrest
 IPROFILE=$BOX-pgbackrest
 POLICY=pgbackrest-s3
+SSM_POLICY_ARN=arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
 
 A() { aws --profile "$PROFILE" --region "$REGION" "$@"; }
 
@@ -123,9 +137,11 @@ else
 fi
 if ((head_rc)); then
   grep -q -E '\(404\)|NoSuchBucket|Not Found' <<<"$head_out" || die "bucket $B is not reachable in account $ACCOUNT: $(grep -m1 . <<<"$head_out")"
-  create=(s3api create-bucket --bucket "$B" --object-ownership BucketOwnerEnforced --output json)
+  create=(s3api create-bucket --bucket "$B" --object-ownership BucketOwnerEnforced)
+  if [[ -n $OL_MODE ]]; then create+=(--object-lock-enabled-for-bucket); fi
   if [[ $REGION != us-east-1 ]]; then create+=(--create-bucket-configuration "LocationConstraint=$REGION"); fi
-  change "bucket $B created (ownership BucketOwnerEnforced)"
+  create+=(--output json)
+  change "bucket $B created (ownership BucketOwnerEnforced${OL_MODE:+, Object Lock enabled})"
   mut "${create[@]}"
   FRESH=1
 fi
@@ -148,6 +164,18 @@ sub 'NoSuchBucket' s3api get-bucket-versioning --bucket "$B" --output json
 if [[ $(pick .Status) != Enabled ]]; then
   change "bucket $B versioning on"
   mut s3api put-bucket-versioning --bucket "$B" --versioning-configuration Status=Enabled
+fi
+
+if [[ -n $OL_MODE ]]; then
+  sub 'ObjectLockConfigurationNotFoundError' s3api get-object-lock-configuration --bucket "$B" --output json
+  have_ol_en=$(pick '.ObjectLockConfiguration.ObjectLockEnabled')
+  have_ol_mode=$(pick '.ObjectLockConfiguration.Rule.DefaultRetention.Mode')
+  have_ol_days=$(pick '.ObjectLockConfiguration.Rule.DefaultRetention.Days')
+  if [[ $have_ol_en != Enabled || $have_ol_mode != "$OL_MODE" || $have_ol_days != "$OL_DAYS" ]]; then
+    ol_cfg=$(jq -n -c --arg m "$OL_MODE" --argjson d "$OL_DAYS" '{ObjectLockEnabled:"Enabled",Rule:{DefaultRetention:{Mode:$m,Days:$d}}}')
+    change "bucket $B Object Lock default retention $OL_MODE ${OL_DAYS}d"
+    mut s3api put-object-lock-configuration --bucket "$B" --object-lock-configuration "$ol_cfg"
+  fi
 fi
 
 sub 'OwnershipControlsNotFoundError' s3api get-bucket-ownership-controls --bucket "$B" --output json
@@ -180,15 +208,15 @@ if [[ $have_rule != "$want_rule" ]]; then
   mut s3api put-bucket-lifecycle-configuration --bucket "$B" --lifecycle-configuration "$lifecycle"
 fi
 
-# role, inline policy, instance profile
+# role, inline policy, managed SSM policy, instance profile
 TRUST=$(jq -n -c '{Version:"2012-10-17",Statement:[{Effect:"Allow",Principal:{Service:"ec2.amazonaws.com"},Action:"sts:AssumeRole"}]}')
-ROLE_POLICY=$(jq -n -c --arg b "$B" '{Version:"2012-10-17",Statement:[{Sid:"ListBucket",Effect:"Allow",Action:"s3:ListBucket",Resource:"arn:aws:s3:::\($b)"},{Sid:"Objects",Effect:"Allow",Action:["s3:GetObject","s3:PutObject","s3:DeleteObject"],Resource:"arn:aws:s3:::\($b)/*"}]}')
+ROLE_POLICY=$(jq -n -c --arg b "$B" '{Version:"2012-10-17",Statement:[{Sid:"ListBucket",Effect:"Allow",Action:"s3:ListBucket",Resource:"arn:aws:s3:::\($b)"},{Sid:"Objects",Effect:"Allow",Action:["s3:GetObject","s3:PutObject"],Resource:"arn:aws:s3:::\($b)/*"}]}')
 
 get 'NoSuchEntity' iam get-role --role-name "$ROLE" --output json
 if [[ -z $OUT ]]; then
   change "role $ROLE created (trusted by ec2.amazonaws.com)"
   mut iam create-role --role-name "$ROLE" --assume-role-policy-document "$TRUST" \
-    --description "$BOX pgBackRest access to s3://$B only" --output json
+    --description "$BOX pgBackRest (append-only S3) + SSM role for s3://$B" --output json
   ROLE_FRESH=1
 else
   ROLE_FRESH=0
@@ -200,16 +228,24 @@ fi
 
 if ((ROLE_FRESH)); then OUT=''; else get 'NoSuchEntity' iam get-role-policy --role-name "$ROLE" --policy-name "$POLICY" --output json; fi
 if [[ $(canon "$(pick .PolicyDocument)") != "$(canon "$ROLE_POLICY")" ]]; then
-  change "role $ROLE inline policy $POLICY: list on $B, get/put/delete on its objects"
+  change "role $ROLE inline policy $POLICY: list on $B, get/put only on its objects"
   mut iam put-role-policy --role-name "$ROLE" --policy-name "$POLICY" --policy-document "$ROLE_POLICY"
 fi
+
+if ((ROLE_FRESH)); then OUT=''; else get 'NoSuchEntity' iam list-attached-role-policies --role-name "$ROLE" --output json; fi
+have_ssm=$(jq --arg arn "$SSM_POLICY_ARN" '[.AttachedPolicies[]? | select(.PolicyArn == $arn)] | length' <<<"${OUT:-null}")
+if ((have_ssm == 0)); then
+  change "role $ROLE attaches managed policy AmazonSSMManagedInstanceCore"
+  mut iam attach-role-policy --role-name "$ROLE" --policy-arn "$SSM_POLICY_ARN"
+fi
+
 if ((!ROLE_FRESH)); then
   get 'NoSuchEntity' iam list-role-policies --role-name "$ROLE" --output json
   others=$(pick "[.PolicyNames[] | select(. != \"$POLICY\")] | length")
   if ((${others:-0} > 0)); then warn "role $ROLE has $others other inline policy(ies); left as is, remove by hand"; fi
   get 'NoSuchEntity' iam list-attached-role-policies --role-name "$ROLE" --output json
-  attached=$(pick '.AttachedPolicies | length')
-  if ((${attached:-0} > 0)); then warn "role $ROLE has $attached managed policy(ies) attached; left as is, remove by hand"; fi
+  attached=$(jq --arg arn "$SSM_POLICY_ARN" '[.AttachedPolicies[]? | select(.PolicyArn != $arn)] | length' <<<"${OUT:-null}")
+  if ((${attached:-0} > 0)); then warn "role $ROLE has $attached other managed policy(ies) attached; left as is, remove by hand"; fi
 fi
 
 get 'NoSuchEntity' iam get-instance-profile --instance-profile-name "$IPROFILE" --output json
@@ -269,10 +305,55 @@ if ((${#STANZAS[@]} > 0)); then
   stanza_lines=$(printf '%s\n' "${STANZAS[@]}")
   verify_lines=$(printf '%s\n' ${VERIFY_UNITS[@]+"${VERIFY_UNITS[@]}"})
   unit_lines=$(printf '%s\n' ${UNITS[@]+"${UNITS[@]}"})
+  pgbackrest_conf="[global]
+repo1-type=s3
+repo1-s3-bucket=$B
+repo1-s3-endpoint=s3.$REGION.amazonaws.com
+repo1-s3-region=$REGION
+repo1-s3-key-type=auto
+repo1-cipher-type=aes-256-cbc
+repo1-retention-full-type=$RETENTION_FULL_TYPE
+repo1-retention-full=$RETENTION_FULL
+repo1-retention-diff=$RETENTION_DIFF
+expire-auto=n
+process-max=$BACKUP_PROCESS_MAX
+compress-type=zst
+compress-level=3
+start-fast=y
+resume=n
+archive-timeout=120
+archive-async=y
+spool-path=/var/spool/pgbackrest
+log-path=/var/log/pgbackrest
+log-level-console=warn
+log-level-file=info
+
+[global:archive-push]
+process-max=2"
+  while IFS='|' read -r st rpath _ port pgdata sock; do
+    [[ -n $st ]] || continue
+    pgbackrest_conf+="
+
+[$st]
+repo1-path=$rpath
+pg1-path=$pgdata
+pg1-port=$port
+pg1-socket-path=$sock"
+  done <<<"$stanza_lines"
+
+  if ((DRY && OFFLINE)); then
+    change "/etc/pgbackrest/pgbackrest.conf: S3 repo $B, instance-role credentials, expire-auto=n, retention full=$RETENTION_FULL ($RETENTION_FULL_TYPE) diff=$RETENTION_DIFF"
+    printf '%s\n' "$pgbackrest_conf" | sed 's/^/  /'
+    if ((!ESCROW_CONFIRMED)); then
+      echo "note: creating a new /etc/pgbackrest/conf.d/cipher.conf requires --escrow-confirmed or PGBACKREST_CIPHER_ESCROW_CONFIRMED=1 (escrow into 1Password Prod vault; never printed)"
+    fi
+    echo "dry run offline: skipped ssh to $BOX_SSH; rendered /etc/pgbackrest/pgbackrest.conf preview above"
+  else
   remote_vars=$(
-    printf '%s=%q\n' DRY "$DRY" FULL "$FULL" BUCKET "$B" REGION "$REGION" PG_MAJOR "$PG_MAJOR" \
+    printf '%s=%q\n' DRY "$DRY" FULL "$FULL" ESCROW_CONFIRMED "$ESCROW_CONFIRMED" BOX "$BOX" BUCKET "$B" REGION "$REGION" PG_MAJOR "$PG_MAJOR" \
       RET_FULL "$RETENTION_FULL" RET_TYPE "$RETENTION_FULL_TYPE" RET_DIFF "$RETENTION_DIFF" \
       PROCESS_MAX "$BACKUP_PROCESS_MAX" READ_MBPS "$BACKUP_READ_MBPS" \
+      PGBACKREST_CONF "$pgbackrest_conf" \
       STANZA_LINES "$stanza_lines" UNIT_BLOBS "$blobs" UNIT_LINES "$unit_lines" VERIFY_LINES "$verify_lines"
   )
   read -r -d '' remote_body <<'REMOTE' || true
@@ -306,52 +387,37 @@ ensure_dir /etc/pgbackrest 0750 root:postgres
 ensure_dir /etc/pgbackrest/conf.d 0750 root:postgres
 for d in /var/lib/pgbackrest /var/log/pgbackrest /var/spool/pgbackrest; do ensure_dir "$d" 0750 postgres:postgres; done
 
-conf="[global]
-repo1-type=s3
-repo1-s3-bucket=$BUCKET
-repo1-s3-endpoint=s3.$REGION.amazonaws.com
-repo1-s3-region=$REGION
-repo1-s3-key-type=auto
-repo1-cipher-type=aes-256-cbc
-repo1-retention-full-type=$RET_TYPE
-repo1-retention-full=$RET_FULL
-repo1-retention-diff=$RET_DIFF
-process-max=$PROCESS_MAX
-compress-type=zst
-compress-level=3
-start-fast=y
-resume=n
-archive-timeout=120
-archive-async=y
-spool-path=/var/spool/pgbackrest
-log-path=/var/log/pgbackrest
-log-level-console=warn
-log-level-file=info
-
-[global:archive-push]
-process-max=2"
-while IFS='|' read -r st rpath cluster port pgdata sock; do
-  [[ -n $st ]] || continue
-  conf+="
-
-[$st]
-repo1-path=$rpath
-pg1-path=$pgdata
-pg1-port=$port
-pg1-socket-path=$sock"
-done <<<"$STANZA_LINES"
-put_text /etc/pgbackrest/pgbackrest.conf 0640 root:postgres "$conf" "/etc/pgbackrest/pgbackrest.conf: S3 repo $BUCKET, instance-role credentials, retention full=$RET_FULL ($RET_TYPE) diff=$RET_DIFF"
+put_text /etc/pgbackrest/pgbackrest.conf 0640 root:postgres "$PGBACKREST_CONF" "/etc/pgbackrest/pgbackrest.conf: S3 repo $BUCKET, instance-role credentials, expire-auto=n, retention full=$RET_FULL ($RET_TYPE) diff=$RET_DIFF"
 
 CIPHER=/etc/pgbackrest/conf.d/cipher.conf
 if ! grep -q '^repo1-cipher-pass=.' "$CIPHER" 2>/dev/null; then
-  change "$CIPHER: new cipher passphrase generated here, root:postgres 0640, never printed"
-  if ((!DRY)); then
-    umask 077
-    tmp=$(mktemp /etc/pgbackrest/conf.d/.cipher.XXXXXX)
-    { printf '[global]\nrepo1-cipher-pass='; openssl rand -base64 48 | tr -d '\n'; printf '\n'; } >"$tmp"
-    chown root:postgres "$tmp"
-    chmod 0640 "$tmp"
-    mv -f "$tmp" "$CIPHER"
+  if ((!ESCROW_CONFIRMED)); then
+    cat >&2 <<ESCROW
+backup.sh: creating a new $CIPHER requires cipher escrow confirmation.
+Before generating a new pgBackRest repo cipher passphrase for $BOX ($BUCKET):
+  1. Prepare an item in the 1Password Prod vault (e.g. "pgBackRest cipher - $BOX ($BUCKET)").
+  2. Rerun backup.sh with --escrow-confirmed or PGBACKREST_CIPHER_ESCROW_CONFIRMED=1.
+  3. Immediately escrow $CIPHER into the 1Password Prod vault via root over SSM without printing the passphrase to terminal logs.
+ESCROW
+    if ((DRY)); then
+      change "$CIPHER: new cipher passphrase would be generated once --escrow-confirmed is set (root:postgres 0640, never printed)"
+    else
+      exit 1
+    fi
+  else
+    change "$CIPHER: new cipher passphrase generated here, root:postgres 0640, never printed"
+    if ((!DRY)); then
+      umask 077
+      tmp=$(mktemp /etc/pgbackrest/conf.d/.cipher.XXXXXX)
+      { printf '[global]\nrepo1-cipher-pass='; openssl rand -base64 48 | tr -d '\n'; printf '\n'; } >"$tmp"
+      chown root:postgres "$tmp"
+      chmod 0640 "$tmp"
+      mv -f "$tmp" "$CIPHER"
+      cat <<ESCROW
+IMPORTANT: $CIPHER was created for $BOX ($BUCKET). Its passphrase was never printed.
+Escrow $CIPHER into the 1Password Prod vault immediately (e.g. item "pgBackRest cipher - $BOX ($BUCKET)") via root over SSM without printing it to terminal logs.
+ESCROW
+    fi
   fi
 fi
 if [[ -f $CIPHER && $(stat -c '%a %U:%G' "$CIPHER") != "640 root:postgres" ]]; then warn "$CIPHER is not root:postgres 0640"; bad=1; fi
@@ -498,6 +564,7 @@ REMOTE
     else
       die "box part on $BOX_SSH exited $rc"
     fi
+  fi
   fi
 fi
 

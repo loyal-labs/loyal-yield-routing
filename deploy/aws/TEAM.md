@@ -20,8 +20,9 @@ The first line reads `loyal-main is LIVE`.
 | Sign-in user | `main@askloyal.com`, shared by the team |
 | Role | `loyal-team-admin`, AdministratorAccess in the `loyal` account only |
 | Sign-in page | https://ssoins-7223c74d180d2e32.portal.us-east-1.app.aws |
-| Box | `loyal-main`, r7g.2xlarge, arm64, Ubuntu 24.04, public address `100.57.84.125` |
-| Backups | S3 bucket `loyal-pgbackrest-026852303320` |
+| Box (`loyal-main`) | `loyal-main`, r7g.2xlarge, arm64, Ubuntu 24.04, public address `100.57.84.125` (no public TCP/22; SSM-only admin/SSH) |
+| Box (`loyal-agent-mcp`) | `loyal-agent-mcp`, t4g.small, arm64, Ubuntu 24.04, private-only (zero public IP, zero EIP, zero inbound SG rules; SSM-only) |
+| Backups | S3 bucket `loyal-pgbackrest-v2-026852303320` (Object Lock Governance 30d, append-only role with zero `s3:DeleteObject`) |
 | Audit log | CloudTrail trail `loyal-audit`, bucket `loyal-cloudtrail-026852303320` |
 
 The role does not reach the `main` account, which holds robinX and mnemonic, or the management account. The owner holds the Hetzner project (the retired boxes), the Cloudflare DNS zone, and the 1Password Environments. Ask the owner for the `main@askloyal.com` password.
@@ -32,7 +33,7 @@ Every action you take with the role is recorded in `loyal-audit` under the share
 
 ## Sign in from your terminal
 
-You need AWS CLI version 2 (`brew install awscli`) and `python3`.
+You need AWS CLI version 2 (`brew install awscli`), the Session Manager plugin (`brew install --cask session-manager-plugin`), and `python3`.
 
 1. Set the region for a new profile named `loyal-team`.
 
@@ -48,27 +49,33 @@ You need AWS CLI version 2 (`brew install awscli`) and `python3`.
 
 	The check prints four `ok` lines and exits 0. When the session is missing or points at another account, the error names the command to run.
 
-`team.sh` uses the profile `loyal-team`. Set `LOYAL_AWS_PROFILE` to use a profile with another name.
+`team.sh` defaults to `loyal-main` and the profile `loyal-team`. Pass `--box <name>` before the subcommand to target another box (for example `deploy/aws/team.sh --box loyal-agent-mcp check`), and set `LOYAL_AWS_PROFILE` to use a profile with another name.
 
 ## Reach the box
 
-Run one command as root. This route goes through AWS Session Manager, so it needs no ssh key and no open port.
+All admin access (`run`, `ssh`, `deploy`) runs over AWS Session Manager. Neither `loyal-main` nor `loyal-agent-mcp` exposes public TCP/22, and `team.sh` never requires a public IP address.
+
+Run one command as root through Session Manager (needs no ssh key and no open port):
 
 	deploy/aws/team.sh run 'systemctl is-active postgresql@18-main'
 
-Open a shell as `ubuntu`. The `ubuntu` user has `sudo` without a password.
+Open a shell as `ubuntu` over SSM ProxyCommand (`AWS-StartSSHSession`). The `ubuntu` user has `sudo` without a password.
 
 	deploy/aws/team.sh ssh
 
-Run one command over ssh.
+Target the private MCP box with `--box loyal-agent-mcp`:
+
+	deploy/aws/team.sh --box loyal-agent-mcp ssh
+
+Run one command over ssh:
 
 	deploy/aws/team.sh ssh 'sudo journalctl -u loyal-web -n 50 --no-pager'
 
 `team.sh ssh` uses your key at `~/.ssh/id_ed25519.pub`. Set `LOYAL_SSH_PUBKEY` to use another key. On each call the script does three things:
 
-- It reads the box's host key through Session Manager and pins that key in `~/.ssh/known_hosts.loyal-main`.
+- It reads the box's host key through Session Manager and pins that key under the instance id in `~/.ssh/known_hosts.<box>`.
 - It sends your public key to the box with EC2 Instance Connect. The box accepts the key for 60 seconds.
-- It connects.
+- It connects to `ubuntu@<instance-id>` using `ProxyCommand aws ssm start-session --target %h --document-name AWS-StartSSHSession --parameters 'portNumber=%p'`.
 
 No key of yours stays on the box, so there is no key list to maintain when someone joins or leaves.
 
@@ -90,7 +97,7 @@ With your AWS sign-in, run it through `team.sh`:
 
 	deploy/aws/team.sh deploy <service> [sha] [--migrations-applied] [--stopped]
 
-`team.sh deploy` lets your key in with EC2 Instance Connect and opens one ssh connection to the box as `ubuntu`. Then it runs `scripts/deploy-workers.sh` (`bun run deploy`) over that connection. The connection is closed when the deploy ends. The `sha` defaults to the head of `main`.
+`team.sh deploy` lets your key in with EC2 Instance Connect and opens one multiplexed SSM-tunneled ssh connection (`HostName <instance-id>`, `ProxyCommand aws ssm start-session ...`, `ControlMaster auto`, `ControlPersist yes`) to the box as `ubuntu`. Then it runs `scripts/deploy-workers.sh` (`bun run deploy`) over that connection. The connection is closed when the deploy ends. The `sha` defaults to the head of `main`.
 
 If your machine has an ssh alias `loyal-main` that logs in to the box, run `bun run deploy <service> [sha] [flags]` directly. The script reads the alias name from `deploy/aws/boxes/loyal-main.conf`. To use another alias, set `LOYAL_WORKERS_SSH`.
 
