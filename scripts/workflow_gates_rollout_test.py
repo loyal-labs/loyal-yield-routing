@@ -65,6 +65,49 @@ class WorkflowGates(unittest.TestCase):
                     self.assertNotEqual(run_step('rollout-result', needs), 0)
                     needs[prerequisite]['result'] = 'success'
 
+    def test_production_ssh_deploy_never_uses_root(self):
+        workflow = (ROOT / '.github/workflows/production.yml').read_text()
+        self.assertNotIn('User root', workflow)
+        self.assertIn('loyal-main-rebuild.sh', workflow)
+        ssh_steps = [
+            step for step in JOBS['deploy']['steps']
+            if step.get('name') == 'Configure the production SSH identity'
+        ]
+        self.assertEqual(len(ssh_steps), 1)
+        ssh_step = ssh_steps[0]
+        self.assertEqual(
+            ssh_step.get('env', {}).get('DEPLOY_USER'),
+            "${{ vars.LOYAL_WORKERS_SSH_USER || 'ubuntu' }}",
+        )
+        self.assertIn('User %s', ssh_step['run'])
+        self.assertIn('"$DEPLOY_USER"', ssh_step['run'])
+        self.assertIn('ubuntu | loyal-ci', ssh_step['run'])
+        self.assertNotIn('User root', ssh_step['run'])
+        for bad_user in ('root', 'ec2-user', '', 'ubuntu\nUser root'):
+            with self.subTest(bad_user=bad_user):
+                res = subprocess.run(
+                    ['bash', '-c', ssh_step['run']],
+                    cwd=ROOT,
+                    env=dict(
+                        os.environ,
+                        DEPLOY_KEY='dummy-key',
+                        KNOWN_HOSTS='loyal.example ssh-ed25519 AAAA',
+                        DEPLOY_HOST='loyal.example',
+                        DEPLOY_USER=bad_user,
+                    ),
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn('Refusing unsupported deploy SSH user', res.stderr)
+
+    def test_contracts_runs_verify_loyal_host_test(self):
+        contract_runs = [step.get('run', '') for step in JOBS['contracts']['steps']]
+        self.assertTrue(
+            any('scripts/verify_loyal_host_test.py' in run for run in contract_runs),
+            f'contracts job missing scripts/verify_loyal_host_test.py: {contract_runs}',
+        )
+
 
 if __name__ == '__main__':
     unittest.main()

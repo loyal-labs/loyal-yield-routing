@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import shlex
 from pathlib import Path
 import subprocess
 import tempfile
@@ -709,6 +710,158 @@ class PipelineTest(unittest.TestCase):
                             rollout.rollout(NEW, services=services)
                         self.assertFalse(deployed)
                         rollback.assert_not_called()
+
+    def exercise_ssh_user(self, remote_user, services, *, fail_watch=None, env_override=None):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        directory = Path(temp.name)
+        for binary in {rollout.BINARY[family] for family in services}:
+            (directory / binary).write_text('artifact')
+        realtime_digest = hashlib.sha256(b'artifact').hexdigest()
+        ssh_calls = []
+        deployed = set()
+        watch_calls = 0
+
+        def fake_run(*args, **kwargs):
+            nonlocal watch_calls
+            if args[:3] == ('git', 'rev-parse', 'HEAD') or args[:3] == ('git', 'rev-parse', 'origin/main'):
+                return NEW
+            if args[:2] == ('git', 'diff'):
+                return 'A\tmigrations/yield/0153_example_fix.sql'
+            if args[:2] == ('bash', 'scripts/deploy-workers.sh'):
+                deployed.add(args[2])
+                return ''
+            if args[:2] == ('bash', '-c'):
+                return 'amd64'
+            if args[0] == 'ssh':
+                tokens = shlex.split(args[-1])
+                ssh_calls.append((tokens, kwargs.get('input')))
+                if tokens == ['id', '-un']:
+                    return remote_user
+                if tokens == ['uname', '-m']:
+                    return 'x86_64'
+                if tokens[:2] == ['mktemp', '-d']:
+                    return '/tmp/loyal-stage.TEST' if 'loyal-stage' in tokens[2] else '/tmp/loyal-rollout.TEST'
+                if 'rollout-health.py' in ' '.join(tokens):
+                    if 'migrations' in tokens:
+                        return json.dumps({
+                            'yield': {'153': {'name': 'example_fix', 'checksum': hashlib.sha256(b'SQL').hexdigest()}},
+                            'timescale': {},
+                            'app': [],
+                        })
+                    if 'snapshot' in tokens:
+                        family = tokens[tokens.index('snapshot') + 1]
+                        restoring = fail_watch == family and watch_calls > 0
+                        data = sample(OLD if restoring else (NEW if family in deployed else OLD))
+                        data['family'] = family
+                        data['binary_sha256'] = realtime_digest if family == 'realtime' else data['binary_sha256']
+                        return json.dumps(data)
+                    if 'watch' in tokens:
+                        watch_calls += 1
+                        family = tokens[tokens.index('watch') + 1]
+                        if family == fail_watch:
+                            raise RuntimeError('watch failed')
+                        return ''
+                if 'activate-realtime' in tokens or any('activate-realtime.sh' in tok for tok in tokens):
+                    if NEW in tokens:
+                        deployed.add('realtime')
+                    elif OLD in tokens:
+                        deployed.discard('realtime')
+                    return ''
+                if 'activate' in tokens or any('/activate.sh' in tok for tok in tokens):
+                    if OLD in tokens:
+                        deployed.discard(services[0])
+                    return ''
+                return ''
+            return ''
+
+        env = {'LOYAL_DEPLOY_ARTIFACT_DIR': str(directory)}
+        if env_override:
+            env.update(env_override)
+        with patch.object(rollout, 'run', side_effect=fake_run), \
+             patch.object(rollout, 'git_show_bytes', return_value=b'SQL'), \
+             patch.object(rollout, 'summary'), \
+             patch.dict(os.environ, env):
+            try:
+                rollout.rollout(NEW, services=services)
+                error = None
+            except RuntimeError as caught:
+                error = caught
+        return ssh_calls, realtime_digest, error
+
+    def test_loyal_ci_routes_all_privileged_commands_through_ci_exec(self):
+        ssh_calls, realtime_digest, error = self.exercise_ssh_user('loyal-ci', ['backyard', 'realtime'])
+        self.assertIsNone(error)
+        tokens_list = [tokens for tokens, _ in ssh_calls]
+        ci_exec = '/usr/local/sbin/loyal-ci-exec'
+        forbidden_direct = {'systemd-run', 'python3', 'rm', 'tee', 'cp', 'mkdir'}
+        login_only = {'id', 'uname', 'mktemp', 'chmod'}
+        for tokens in tokens_list:
+            if tokens[0] in login_only:
+                continue
+            cmd = tokens[2:] if tokens[0] == 'env' else tokens
+            self.assertEqual(cmd[:2], ['sudo', '-n'], f'expected sudo -n wrapper, got {tokens}')
+            self.assertEqual(cmd[2], ci_exec, f'loyal-ci must only invoke loyal-ci-exec, got {tokens}')
+            self.assertNotIn(cmd[2], forbidden_direct)
+        self.assertIn(['sudo', '-n', ci_exec, 'rollout-health', '/tmp/loyal-rollout.TEST/rollout-health.py', 'migrations'], tokens_list)
+        self.assertIn(['sudo', '-n', ci_exec, 'rollout-health', '/tmp/loyal-rollout.TEST/rollout-health.py', 'snapshot', 'backyard'], tokens_list)
+        self.assertIn(['sudo', '-n', ci_exec, 'baseline-write', '/tmp/loyal-rollout.TEST/backyard.json'], tokens_list)
+        baseline_inputs = [payload for tokens, payload in ssh_calls if tokens == ['sudo', '-n', ci_exec, 'baseline-write', '/tmp/loyal-rollout.TEST/backyard.json']]
+        self.assertEqual(len(baseline_inputs), 1)
+        self.assertEqual(json.loads(baseline_inputs[0])['family'], 'backyard')
+        self.assertIn(['sudo', '-n', ci_exec, 'rollout-health', '/tmp/loyal-rollout.TEST/rollout-health.py', 'watch', 'backyard', '--sha', NEW, '--baseline', '/tmp/loyal-rollout.TEST/backyard.json'], tokens_list)
+        self.assertIn(['sudo', '-n', ci_exec, 'stage-dir', '/tmp/loyal-stage.TEST', 'realtime', NEW], tokens_list)
+        self.assertIn(['sudo', '-n', ci_exec, 'cleanup-stage', '/tmp/loyal-stage.TEST'], tokens_list)
+        self.assertIn(['env', f'LOYAL_DEPLOY_EXPECTED_RELEASE={OLD}', 'sudo', '-n', ci_exec, 'activate-realtime', '/tmp/loyal-rollout.TEST/activate-realtime.sh', NEW, realtime_digest], tokens_list)
+        self.assertIn(['sudo', '-n', ci_exec, 'cleanup-stage', '/tmp/loyal-rollout.TEST'], tokens_list)
+
+    def test_loyal_ci_rollback_uses_activate_and_activate_realtime_via_ci_exec(self):
+        ci_exec = '/usr/local/sbin/loyal-ci-exec'
+        for family in ('backyard', 'realtime'):
+            with self.subTest(family=family):
+                ssh_calls, realtime_digest, error = self.exercise_ssh_user('loyal-ci', [family], fail_watch=family)
+                self.assertIsNotNone(error)
+                tokens_list = [tokens for tokens, _ in ssh_calls]
+                if family == 'realtime':
+                    self.assertIn([
+                        'env', f'LOYAL_DEPLOY_EXPECTED_RELEASE={NEW}',
+                        'sudo', '-n', ci_exec, 'activate-realtime',
+                        '/tmp/loyal-rollout.TEST/activate-realtime.sh', OLD, realtime_digest,
+                    ], tokens_list)
+                else:
+                    self.assertIn([
+                        'env', f'LOYAL_DEPLOY_EXPECTED_RELEASE={NEW}',
+                        'sudo', '-n', ci_exec, 'activate',
+                        'backyard', OLD, 'c' * 64, 'running',
+                    ], tokens_list)
+                self.assertIn(['sudo', '-n', ci_exec, 'cleanup-stage', '/tmp/loyal-rollout.TEST'], tokens_list)
+
+    def test_loyal_ci_exec_env_override_and_sanitized_health_error(self):
+        ssh_calls, _, error = self.exercise_ssh_user('ubuntu', ['realtime'], env_override={'LOYAL_CI_EXEC': '1'})
+        self.assertIsNone(error)
+        self.assertTrue(any('/usr/local/sbin/loyal-ci-exec' in tokens for tokens, _ in ssh_calls))
+        err = subprocess.CalledProcessError(1, 'ssh', output='noise\nROLLOUT BLOCKED: loyal-web.service restarted\nnoise')
+        with patch.object(rollout, 'run', side_effect=err), self.assertRaises(RuntimeError) as caught:
+            rollout.ssh('host', '/usr/local/sbin/loyal-ci-exec', 'rollout-health', '/tmp/loyal-rollout.TEST/rollout-health.py', 'snapshot', 'web')
+        self.assertEqual(str(caught.exception), 'ROLLOUT BLOCKED: loyal-web.service restarted')
+
+    def test_ubuntu_and_root_preserve_direct_sudo_and_direct_execution(self):
+        for user, prefix in (('ubuntu', ['sudo', '-n']), ('root', [])):
+            with self.subTest(user=user):
+                ssh_calls, realtime_digest, error = self.exercise_ssh_user(user, ['realtime'], fail_watch='realtime')
+                self.assertIsNotNone(error)
+                tokens_list = [tokens for tokens, _ in ssh_calls]
+                self.assertFalse(any('/usr/local/sbin/loyal-ci-exec' in tokens for tokens in tokens_list))
+                self.assertIn([*prefix, 'python3', '/tmp/loyal-rollout.TEST/rollout-health.py', 'snapshot', 'realtime'], tokens_list)
+                self.assertIn([*prefix, 'tee', '/tmp/loyal-rollout.TEST/realtime.json'], tokens_list)
+                self.assertIn([*prefix, 'mkdir', '-p', '/opt/loyal/releases/realtime/' + NEW], tokens_list)
+                self.assertIn([*prefix, 'cp', '/tmp/loyal-rollout.TEST/loyal-yield-realtime', '/opt/loyal/releases/realtime/' + NEW + '/loyal-yield-realtime'], tokens_list)
+                self.assertIn([
+                    *prefix, 'systemd-run', '--quiet', '--wait', '--pipe', '--collect',
+                    f'--setenv=LOYAL_DEPLOY_EXPECTED_RELEASE={OLD}',
+                    '/bin/bash', '/tmp/loyal-rollout.TEST/activate-realtime.sh', NEW, realtime_digest,
+                ], tokens_list)
+                self.assertIn([*prefix, 'rm', '-rf', '--', '/tmp/loyal-rollout.TEST'], tokens_list)
 
 
 if __name__ == '__main__':
