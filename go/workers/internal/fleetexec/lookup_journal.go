@@ -16,10 +16,11 @@ import (
 )
 
 type lookupSignedContext struct {
-	SignedTransaction  string `json:"signedTransaction"`
-	SigningContextSlot int64  `json:"signingContextSlot"`
-	BroadcastCount     int    `json:"broadcastCount"`
-	Reclaimed          uint64 `json:"signedExpectedReclaimedRentLamports"`
+	SignedTransaction        string  `json:"signedTransaction"`
+	SigningContextSlot       int64   `json:"signingContextSlot"`
+	BroadcastCount           int     `json:"broadcastCount"`
+	Reclaimed                uint64  `json:"signedExpectedReclaimedRentLamports"`
+	ExpectedDeactivationSlot *uint64 `json:"expectedDeactivationSlot,omitempty"`
 }
 
 func lookupAttemptOf(op LookupOperation) (LookupAttempt, error) {
@@ -49,6 +50,7 @@ func lookupAttemptOf(op LookupOperation) (LookupAttempt, error) {
 
 type lookupLockedSource struct {
 	state, familyState, familyKind, tableState string
+	frozen                                     bool
 	context                                    json.RawMessage
 }
 
@@ -59,15 +61,17 @@ func lookupSourceState(ctx context.Context, tx pgx.Tx, i LookupIntent, lease Loo
 	if err != nil {
 		return out, err
 	}
-	if cluster != i.Cluster || authority != i.Authority || payer != i.Payer {
-		return out, errors.New("lookup source family identity changed")
-	}
 	var family, epoch int64
 	var address, tableAuthority, tablePayer, tableCluster string
 	var generation int32
-	err = tx.QueryRow(ctx, `SELECT family_id,cluster,table_address,authority,payer,generation,mutation_epoch,desired_state FROM loyal_yield.route_lookup_tables WHERE id=$1`, i.TableID).Scan(&family, &tableCluster, &address, &tableAuthority, &tablePayer, &generation, &epoch, &out.tableState)
+	var frozen bool
+	err = tx.QueryRow(ctx, `SELECT family_id,cluster,table_address,authority,payer,generation,mutation_epoch,desired_state,frozen_retired_authority FROM loyal_yield.route_lookup_tables WHERE id=$1`, i.TableID).Scan(&family, &tableCluster, &address, &tableAuthority, &tablePayer, &generation, &epoch, &out.tableState, &frozen)
 	if err != nil {
 		return out, err
+	}
+	out.frozen = frozen || isRetiredLookupAuthority(tableAuthority) || isRetiredLookupAuthority(tablePayer)
+	if cluster != i.Cluster || (!frozen && (authority != i.Authority || payer != i.Payer)) {
+		return out, errors.New("lookup source family identity changed")
 	}
 	if family != i.FamilyID || tableCluster != i.Cluster || address != i.TableAddress || tableAuthority != i.Authority || tablePayer != i.Payer || generation != i.Generation || epoch != i.MutationEpoch {
 		return out, errors.New("lookup physical identity/epoch changed")
@@ -125,7 +129,7 @@ func (s *Store) PersistLookupPrepared(ctx context.Context, operation LookupOpera
 	if err := proveLookupWire(i, prepared.Wire); err != nil {
 		return prepared, err
 	}
-	signed, err := json.Marshal(lookupSignedContext{SignedTransaction: base64.StdEncoding.EncodeToString(prepared.Wire.SignedTransaction), SigningContextSlot: prepared.SigningContextSlot, Reclaimed: prepared.EstimatedReclaimedLamports})
+	signed, err := json.Marshal(lookupSignedContext{SignedTransaction: base64.StdEncoding.EncodeToString(prepared.Wire.SignedTransaction), SigningContextSlot: prepared.SigningContextSlot, Reclaimed: prepared.EstimatedReclaimedLamports, ExpectedDeactivationSlot: i.ExpectedDeactivationSlot})
 	if err != nil {
 		return prepared, err
 	}
@@ -141,7 +145,7 @@ func (s *Store) PersistLookupPrepared(ctx context.Context, operation LookupOpera
 		if err != nil {
 			return err
 		}
-		if locked.state != "leased" || paused || !lookupFamilyAllows(locked.familyState, i.Kind) {
+		if locked.state != "leased" || paused || locked.frozen || !lookupFamilyAllows(locked.familyState, i.Kind) {
 			return errors.New("lookup source controls do not permit new signing")
 		}
 		if err = lookupSourceMembership(ctx, tx, i); err != nil {

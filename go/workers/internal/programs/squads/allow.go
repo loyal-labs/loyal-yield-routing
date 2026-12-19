@@ -157,6 +157,9 @@ func (p PolicyApply) Instruction() (Instruction, error) {
 		{PublicKey: ProgramID},
 		{PublicKey: p.Signer, IsSigner: true},
 	}
+	// Squads SBF returns InstructionError::UnbalancedInstruction when
+	// PolicyRemove precedes PolicyCreate in executeSettingsTransactionSync;
+	// always emit PolicyCreate (and its policy account meta) before PolicyRemove.
 	if creates == 1 {
 		policy, err := p.Policy()
 		if err != nil {

@@ -24,6 +24,9 @@ func (s *Store) RecordLookupSend(ctx context.Context, operation LookupOperation,
 		if err != nil {
 			return err
 		}
+		if source.frozen || isRetiredLookupAuthority(attempt.Intent.Authority) || isRetiredLookupAuthority(attempt.Intent.Payer) {
+			return errRetiredLookupAuthority
+		}
 		if source.state != "signed" && source.state != "submitted" && source.state != "needs_reconcile" {
 			return errors.New("lookup source operation is not a known signed packet")
 		}

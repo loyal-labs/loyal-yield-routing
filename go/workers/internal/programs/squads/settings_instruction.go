@@ -112,7 +112,7 @@ func decodeSettingsActions(settings, authority solana.PublicKey, hint *solana.Pu
 				return nil, err
 			}
 			account := solana.PublicKey{}
-			if hint != nil {
+			if count == 1 && hint != nil {
 				account = *hint
 			} else if account, _, err = PolicyAddress(settings, seed); err != nil {
 				return nil, err

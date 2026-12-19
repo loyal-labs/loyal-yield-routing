@@ -2,15 +2,19 @@ package webapp
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
+	"time"
 
 	"github.com/solana-foundation/solana-go/v2"
 	"github.com/solana-foundation/solana-go/v2/rpc"
 
+	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/chain"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/earnprep"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/programs/squads"
 )
@@ -99,7 +103,49 @@ func dprepAssertTokenProgram(generation dprepGeneration, tokenProgram solana.Pub
 	return nil
 }
 
+const (
+	retiredPolicyScanTimeout         = 10 * time.Second
+	retiredPolicyScanMaxSeeds uint64 = 1000
+	maxScannablePolicySeed    uint64 = min(depositMaxPolicySeed, retiredPolicyScanMaxSeeds)
+)
+
+func policyUsesRetiredSigner(decoded squads.DecodedPolicy) bool {
+	for _, signer := range decoded.Signers {
+		if isCompromisedPolicySigner(signer) {
+			return true
+		}
+	}
+	return false
+}
+
+func policyAccountRetiredSigners(decoded squads.PolicyAccount) []solana.PublicKey {
+	var out []solana.PublicKey
+	for _, signer := range decoded.Signers {
+		if isCompromisedPolicySigner(signer.Key) && !slices.Contains(out, signer.Key) {
+			out = append(out, signer.Key)
+		}
+	}
+	return out
+}
+
+func policyAccountUsesRetiredSigner(decoded squads.PolicyAccount) bool {
+	return len(policyAccountRetiredSigners(decoded)) > 0
+}
+
+func policyAccountIsEarnVault(decoded squads.PolicyAccount) bool {
+	return decoded.Kind == squads.PolicyProgramInteraction &&
+		decoded.AccountIndex != nil &&
+		*decoded.AccountIndex == earnprep.EarnVaultIndex
+}
+
+func earnPolicyRotationRequiredError(message string) error {
+	return earnError(http.StatusConflict, "earn_policy_rotation_required", message)
+}
+
 func (h dprepRoutes) assertCanonical(account EarnAccount, address solana.PublicKey, decoded squads.DecodedPolicy, want squads.Policy, label string, seed uint64) error {
+	if err := h.requireActivePolicySigner(); err != nil {
+		return err
+	}
 	if seed > depositMaxPolicySeed {
 		return fmt.Errorf("%s seed is too large for this client.", label)
 	}
@@ -118,6 +164,8 @@ func (h dprepRoutes) assertCanonical(account EarnAccount, address solana.PublicK
 		return fmt.Errorf("%s threshold is not canonical.", label)
 	case decoded.TimeLock != 0:
 		return fmt.Errorf("%s timelock is not canonical.", label)
+	case policyUsesRetiredSigner(decoded):
+		return earnPolicyRotationRequiredError(fmt.Sprintf("%s uses retired compromised router signer and must be rotated.", label))
 	case len(decoded.Signers) != 1:
 		return fmt.Errorf("%s signer set is not canonical.", label)
 	case decoded.Signers[0] != h.PolicySigner:
@@ -161,6 +209,9 @@ func dprepCurrentSeed(settings squads.Settings) uint64 {
 }
 
 func (h dprepRoutes) resolvePolicy(ctx context.Context, account EarnAccount, tokenProgram solana.PublicKey, known *dprepKnownRoute) (dprepResolvedPolicy, error) {
+	if err := h.requireActivePolicySigner(); err != nil {
+		return dprepResolvedPolicy{}, err
+	}
 	shapes, err := dprepShapesFor(account)
 	if err != nil {
 		return dprepResolvedPolicy{}, err
@@ -180,9 +231,12 @@ func (h dprepRoutes) resolveKnownPolicy(ctx context.Context, account EarnAccount
 	if err != nil {
 		return dprepResolvedPolicy{}, err
 	}
-	settings, err := depositSettingsFor(ctx, h.Chain, account.Settings)
+	settings, retired, _, err := h.scanRetiredPoliciesWithAccounts(ctx, account.Settings)
 	if err != nil {
 		return dprepResolvedPolicy{}, err
+	}
+	if len(retired) > 0 {
+		return dprepResolvedPolicy{}, earnPolicyRotationRequiredError("This Earn account has active policies signed by a retired router key and must be rotated before depositing.")
 	}
 	route, err := h.policyAt(ctx, known.account, "Earn route policy")
 	if err != nil {
@@ -194,6 +248,12 @@ func (h dprepRoutes) resolveKnownPolicy(ctx context.Context, account EarnAccount
 	}
 	if route == nil {
 		return h.scanPolicies(ctx, account, tokenProgram, shapes)
+	}
+	if policyUsesRetiredSigner(*route) {
+		return dprepResolvedPolicy{}, earnPolicyRotationRequiredError("Earn route policy uses a retired router signer and must be rotated before depositing.")
+	}
+	if setup != nil && policyUsesRetiredSigner(*setup) {
+		return dprepResolvedPolicy{}, earnPolicyRotationRequiredError("Earn setup policy uses a retired router signer and must be rotated before depositing.")
 	}
 	generation := shapes.generation(*route)
 	if generation == dprepGenerationNone {
@@ -234,9 +294,12 @@ type dprepScannedRoute struct {
 }
 
 func (h dprepRoutes) scanPolicies(ctx context.Context, account EarnAccount, tokenProgram solana.PublicKey, shapes dprepPolicyShapes) (dprepResolvedPolicy, error) {
-	settings, err := depositSettingsFor(ctx, h.Chain, account.Settings)
+	settings, retired, _, err := h.scanRetiredPoliciesWithAccounts(ctx, account.Settings)
 	if err != nil {
 		return dprepResolvedPolicy{}, err
+	}
+	if len(retired) > 0 {
+		return dprepResolvedPolicy{}, earnPolicyRotationRequiredError("This Earn account has active policies signed by a retired router key and must be rotated before depositing.")
 	}
 	installed, err := h.installedPolicies(ctx, account.Settings, settings)
 	if err != nil {
@@ -249,6 +312,9 @@ func (h dprepRoutes) scanPolicies(ctx context.Context, account EarnAccount, toke
 		decoded := entry.decoded
 		if decoded.VaultIndex != earnprep.EarnVaultIndex || len(decoded.Constraints) == 0 {
 			continue
+		}
+		if policyUsesRetiredSigner(decoded) {
+			return dprepResolvedPolicy{}, earnPolicyRotationRequiredError("This Earn account has active policies signed by a retired router key and must be rotated before depositing.")
 		}
 		if !dprepAllKLend(decoded.Constraints) {
 			continue
@@ -282,11 +348,10 @@ func (h dprepRoutes) scanPolicies(ctx context.Context, account EarnAccount, toke
 		}
 		return 1
 	})
-	var newest *dprepScannedRoute
 	for i := range routes {
 		route := routes[i]
 		setupSeed := route.decoded.Seed + 1
-		if setupSeed > depositMaxPolicySeed {
+		if setupSeed > maxScannablePolicySeed {
 			return dprepResolvedPolicy{}, errors.New("Earn setup policy seed is too large for this client.")
 		}
 		if setupAddress, ok := setups[setupSeed]; ok {
@@ -295,6 +360,12 @@ func (h dprepRoutes) scanPolicies(ctx context.Context, account EarnAccount, toke
 			}
 			return dprepResolvedPolicy{account: route.address, seed: route.decoded.Seed, setupAccount: &setupAddress, setupSeed: setupSeed}, nil
 		}
+	}
+	var newest *dprepScannedRoute
+	var occupiedErr error
+	for i := range routes {
+		route := routes[i]
+		setupSeed := route.decoded.Seed + 1
 		setupAddress, err := dprepPolicyAddress(account.Settings, setupSeed)
 		if err != nil {
 			return dprepResolvedPolicy{}, err
@@ -304,10 +375,14 @@ func (h dprepRoutes) scanPolicies(ctx context.Context, account EarnAccount, toke
 			return dprepResolvedPolicy{}, err
 		}
 		if occupied != nil {
-			return dprepResolvedPolicy{}, fmt.Errorf("Policy seed %d is occupied by an incompatible Earn setup account.", setupSeed)
+			if occupiedErr == nil {
+				occupiedErr = fmt.Errorf("Policy seed %d is occupied by an incompatible Earn setup account.", setupSeed)
+			}
+			continue
 		}
 		if newest == nil {
 			newest = &routes[i]
+			break
 		}
 	}
 
@@ -320,12 +395,15 @@ func (h dprepRoutes) scanPolicies(ctx context.Context, account EarnAccount, toke
 		}
 		return h.createSetupOnly(ctx, account, newest.decoded.Seed)
 	}
+	if occupiedErr != nil {
+		return dprepResolvedPolicy{}, occupiedErr
+	}
 	if len(setups) > 0 {
 		return dprepResolvedPolicy{}, errors.New("Earn setup policy exists without its canonical route policy. Refresh policy state before depositing.")
 	}
 
 	nextSeed := squads.NextPolicySeed(settings)
-	if nextSeed+1 > depositMaxPolicySeed {
+	if nextSeed > maxScannablePolicySeed || nextSeed+1 > maxScannablePolicySeed {
 		return dprepResolvedPolicy{}, errors.New("Earn setup policy seed is too large for this client.")
 	}
 	for _, candidate := range []struct {
@@ -453,4 +531,541 @@ func (h dprepRoutes) createSetupOnly(ctx context.Context, account EarnAccount, s
 		finalize:     created.finalize,
 		rent:         created.rent[1:],
 	}, nil
+}
+
+type retiredPolicyAccount struct {
+	address        solana.PublicKey
+	seed           uint64
+	lamports       uint64
+	kind           squads.PolicyKind
+	retiredSigners []solana.PublicKey
+}
+
+func (h earnRoutes) scanRetiredPoliciesWithAccounts(ctx context.Context, settingsKey solana.PublicKey) (squads.Settings, []retiredPolicyAccount, []*chain.Account, error) {
+	scanCtx, cancel := context.WithTimeout(ctx, retiredPolicyScanTimeout)
+	defer cancel()
+	settings, err := depositSettingsFor(scanCtx, h.Chain, settingsKey)
+	if err != nil {
+		return squads.Settings{}, nil, nil, err
+	}
+	current := dprepCurrentSeed(settings)
+	if current == 0 {
+		return settings, nil, nil, nil
+	}
+	if current > retiredPolicyScanMaxSeeds {
+		return squads.Settings{}, nil, nil, fmt.Errorf("Settings policy seed %d exceeds scan limit %d.", current, retiredPolicyScanMaxSeeds)
+	}
+	addresses := make([]solana.PublicKey, 0, current)
+	for seed := uint64(1); seed <= current; seed++ {
+		address, err := dprepPolicyAddress(settingsKey, seed)
+		if err != nil {
+			return squads.Settings{}, nil, nil, err
+		}
+		addresses = append(addresses, address)
+	}
+	_, accounts, err := h.Chain.Accounts(scanCtx, addresses, rpc.CommitmentConfirmed, 0)
+	if err != nil {
+		return squads.Settings{}, nil, nil, err
+	}
+	var retired []retiredPolicyAccount
+	for _, account := range accounts {
+		if account == nil || account.Owner != squads.ProgramID {
+			continue
+		}
+		decoded, err := squads.DecodePolicyAccount(account)
+		if err != nil || decoded.Settings != settingsKey || !policyAccountIsEarnVault(decoded) {
+			continue
+		}
+		if signers := policyAccountRetiredSigners(decoded); len(signers) > 0 {
+			retired = append(retired, retiredPolicyAccount{
+				address:        account.Key,
+				seed:           decoded.Seed,
+				lamports:       account.Lamports,
+				kind:           decoded.Kind,
+				retiredSigners: signers,
+			})
+		}
+	}
+	return settings, retired, accounts, nil
+}
+
+func hasCompromisedSignerString(signers []string) bool {
+	for _, raw := range signers {
+		if pk, err := solana.PublicKeyFromBase58(raw); err == nil && isCompromisedPolicySigner(pk) {
+			return true
+		}
+	}
+	return false
+}
+
+func (h earnRoutes) detectRetiredPolicyAddresses(ctx context.Context, account EarnAccount, pair *RoutePolicyPair) []string {
+	if h.Chain != nil {
+		_, retired, _, err := h.scanRetiredPoliciesWithAccounts(ctx, account.Settings)
+		if err == nil {
+			if len(retired) == 0 {
+				return nil
+			}
+			out := make([]string, 0, len(retired))
+			for _, entry := range retired {
+				out = append(out, entry.address.String())
+			}
+			return out
+		}
+		slog.Warn("earn-state failed to scan on-chain policies for retired signer; falling back to database policy pair",
+			"settings", account.Settings.String(), "error", err)
+	}
+	if pair == nil {
+		return nil
+	}
+	var out []string
+	if hasCompromisedSignerString(pair.Route.DelegatedSigners) {
+		out = append(out, pair.Route.PolicyAccount)
+	}
+	if pair.Setup != nil && hasCompromisedSignerString(pair.Setup.DelegatedSigners) && !slices.Contains(out, pair.Setup.PolicyAccount) {
+		out = append(out, pair.Setup.PolicyAccount)
+	}
+	return out
+}
+
+type EarnPolicyRotateTransaction struct {
+	Operation             DepositWirePreparedOperation `json:"operation"`
+	SerializedBytes       int                          `json:"serializedBytes"`
+	RemovedPolicyAccounts []string                     `json:"removedPolicyAccounts"`
+	CreatedPolicyAccount  *string                      `json:"createdPolicyAccount,omitempty"`
+	CreatedPolicySeed     *string                      `json:"createdPolicySeed,omitempty"`
+	Stage                 string                       `json:"stage"`
+}
+
+type EarnPolicyRotatePrepareResponse struct {
+	SettingsPda             string                         `json:"settingsPda"`
+	VaultIndex              uint8                          `json:"vaultIndex"`
+	VaultPubkey             string                         `json:"vaultPubkey"`
+	RetiredSigner           string                         `json:"retiredSigner"`
+	RetiredSigners          []string                       `json:"retiredSigners,omitempty"`
+	NewPolicySigner         string                         `json:"newPolicySigner"`
+	RetiredPolicyAddresses  []string                       `json:"retiredPolicyAddresses"`
+	EstimatedRefundLamports uint64                         `json:"estimatedRefundLamports"`
+	AtomicSingleTx          bool                           `json:"atomicSingleTx"`
+	Prepared                DepositWirePreparedOperation   `json:"prepared"`
+	FinalizePrepared        *DepositWirePreparedOperation  `json:"finalizePrepared,omitempty"`
+	AdditionalRemovals      []DepositWirePreparedOperation `json:"additionalRemovals,omitempty"`
+	Transactions            []EarnPolicyRotateTransaction  `json:"transactions"`
+	Persistence             *EarnPolicyPersistence         `json:"persistence,omitempty"`
+}
+
+func (h earnRoutes) prepareEarnPolicyRotation(ctx context.Context, account EarnAccount) (*EarnPolicyRotatePrepareResponse, error) {
+	if err := h.requireActivePolicySigner(); err != nil {
+		return nil, err
+	}
+	settings, retired, accounts, err := h.scanRetiredPoliciesWithAccounts(ctx, account.Settings)
+	if err != nil {
+		return nil, err
+	}
+
+	shapes, err := dprepShapesFor(account)
+	if err != nil {
+		return nil, err
+	}
+	validator := dprepRoutes{earnRoutes: h}
+	var canonicalRoutes []dprepKnownRoute
+	canonicalSetups := map[uint64]solana.PublicKey{}
+	for _, raw := range accounts {
+		if raw == nil || raw.Owner != squads.ProgramID {
+			continue
+		}
+		decoded, decErr := squads.DecodeProgramInteractionPolicy(raw)
+		if decErr != nil || decoded.Settings != account.Settings || decoded.VaultIndex != earnprep.EarnVaultIndex {
+			continue
+		}
+		if validator.assertCanonical(account, raw.Key, decoded, shapes.route, "Earn route policy", decoded.Seed) == nil {
+			canonicalRoutes = append(canonicalRoutes, dprepKnownRoute{account: raw.Key, seed: decoded.Seed})
+		}
+		if validator.assertCanonical(account, raw.Key, decoded, shapes.setup, "Earn setup policy", decoded.Seed) == nil {
+			canonicalSetups[decoded.Seed] = raw.Key
+		}
+	}
+
+	// Pick reusable canonical state with strict seed-adjacency invariants:
+	//  1. Complete adjacent canonical pair (setup.Seed == route.Seed + 1), preferring highest route seed.
+	//  2. Resumable route-only when route.Seed == dprepCurrentSeed(settings) so nextSeed == route.Seed + 1
+	//     and setupSeed is unoccupied.
+	//  3. Otherwise allocate a fresh consecutive (nextSeed, nextSeed+1) pair.
+	var existingRoute, existingSetup *dprepKnownRoute
+	for _, r := range canonicalRoutes {
+		if setupAddr, ok := canonicalSetups[r.seed+1]; ok {
+			if existingRoute == nil || r.seed > existingRoute.seed {
+				routeCopy := r
+				setupCopy := dprepKnownRoute{account: setupAddr, seed: r.seed + 1}
+				existingRoute = &routeCopy
+				existingSetup = &setupCopy
+			}
+		}
+	}
+	if existingRoute == nil {
+		currentSeed := dprepCurrentSeed(settings)
+		for _, r := range canonicalRoutes {
+			if r.seed != currentSeed || r.seed+1 > maxScannablePolicySeed {
+				continue
+			}
+			// Verify seed+1 is not occupied on-chain by an incompatible account
+			// before treating route as a resumable incomplete pair.
+			setupAddr, addrErr := dprepPolicyAddress(account.Settings, r.seed+1)
+			if addrErr != nil {
+				return nil, addrErr
+			}
+			_, nextAccounts, readErr := h.Chain.Accounts(ctx, []solana.PublicKey{setupAddr}, rpc.CommitmentConfirmed, 0)
+			if readErr != nil {
+				return nil, readErr
+			}
+			if len(nextAccounts) > 0 && nextAccounts[0] != nil {
+				continue
+			}
+			routeCopy := r
+			existingRoute = &routeCopy
+			break
+		}
+	}
+
+	// If an incomplete canonical route exists without a complete adjacent pair
+	// (e.g., route at seed S while another vault occupies seed S+1), allocate a
+	// fresh consecutive (nextSeed, nextSeed+1) pair even when no retired
+	// policies remain so deposits are not left broken.
+	incompleteRotation := len(canonicalRoutes) > 0 && existingSetup == nil
+	if len(retired) == 0 && !incompleteRotation {
+		return nil, earnError(http.StatusConflict, "policy_rotation_not_required",
+			"No retired policies require rotation on this smart account.")
+	}
+
+	return buildEarnPolicyRotationResponse(account, settings, h.PolicySigner, retired, existingRoute, existingSetup, incompleteRotation)
+}
+
+func buildEarnPolicyRotationResponse(
+	account EarnAccount,
+	settings squads.Settings,
+	policySigner solana.PublicKey,
+	retired []retiredPolicyAccount,
+	existingRoute *dprepKnownRoute,
+	existingSetup *dprepKnownRoute,
+	incompleteRotation bool,
+) (*EarnPolicyRotatePrepareResponse, error) {
+	if isCompromisedPolicySigner(policySigner) || policySigner.IsZero() {
+		return nil, earnError(http.StatusServiceUnavailable, "policy_signer_compromised",
+			"Earn policy signer is configured to a retired compromised key and cannot serve requests.")
+	}
+
+	// Enforce adjacency invariant defensively in case callers pass non-adjacent pairs.
+	hasCanonicalRoute := false
+	hasCanonicalSetup := false
+	if existingRoute != nil && existingSetup != nil && existingSetup.seed == existingRoute.seed+1 {
+		hasCanonicalRoute = true
+		hasCanonicalSetup = true
+	} else if existingRoute != nil && existingSetup == nil && existingRoute.seed == dprepCurrentSeed(settings) {
+		hasCanonicalRoute = true
+	} else {
+		existingRoute = nil
+		existingSetup = nil
+	}
+
+	if len(retired) == 0 && (!hasCanonicalRoute || hasCanonicalSetup) && !incompleteRotation {
+		return nil, earnError(http.StatusConflict, "policy_rotation_not_required",
+			"No retired policies require rotation on this smart account.")
+	}
+
+	retiredKeys := make([]solana.PublicKey, 0, len(retired))
+	retiredAddresses := make([]string, 0, len(retired))
+	var retiredSigners []string
+	var estimatedRefund uint64
+	for _, entry := range retired {
+		retiredKeys = append(retiredKeys, entry.address)
+		retiredAddresses = append(retiredAddresses, entry.address.String())
+		estimatedRefund += entry.lamports
+		for _, pk := range entry.retiredSigners {
+			signerStr := pk.String()
+			if !slices.Contains(retiredSigners, signerStr) {
+				retiredSigners = append(retiredSigners, signerStr)
+			}
+		}
+	}
+	primaryRetiredSigner := ""
+	if len(retiredSigners) > 0 {
+		primaryRetiredSigner = retiredSigners[0]
+	}
+
+	remaining := retiredKeys
+	nextSeed := squads.NextPolicySeed(settings)
+	if !hasCanonicalRoute && !hasCanonicalSetup {
+		if nextSeed > maxScannablePolicySeed || nextSeed+1 > maxScannablePolicySeed {
+			return nil, earnError(http.StatusConflict, "policy_seed_limit_exceeded",
+				fmt.Sprintf("Earn policy rotation requires seeds %d-%d which exceed the scannable policy seed limit %d.", nextSeed, nextSeed+1, maxScannablePolicySeed))
+		}
+	} else if !hasCanonicalSetup {
+		if nextSeed > maxScannablePolicySeed {
+			return nil, earnError(http.StatusConflict, "policy_seed_limit_exceeded",
+				fmt.Sprintf("Earn policy rotation requires seed %d which exceeds the scannable policy seed limit %d.", nextSeed, maxScannablePolicySeed))
+		}
+	}
+	var (
+		txs                []EarnPolicyRotateTransaction
+		finalizeOp         *DepositWirePreparedOperation
+		additionalRemovals []DepositWirePreparedOperation
+		finalRoutePolicy   *solana.PublicKey
+		finalRouteSeed     uint64
+		finalSetupPolicy   *solana.PublicKey
+		finalSetupSeed     uint64
+	)
+	if hasCanonicalRoute {
+		routeAddr := existingRoute.account
+		finalRoutePolicy = &routeAddr
+		finalRouteSeed = existingRoute.seed
+	}
+	if hasCanonicalSetup {
+		setupAddr := existingSetup.account
+		finalSetupPolicy = &setupAddr
+		finalSetupSeed = existingSetup.seed
+	}
+
+	if !hasCanonicalRoute {
+		if nextSeed > maxScannablePolicySeed {
+			return nil, earnError(http.StatusConflict, "policy_seed_limit_exceeded",
+				fmt.Sprintf("Earn policy rotation requires seed %d which exceeds the scannable policy seed limit %d.", nextSeed, maxScannablePolicySeed))
+		}
+		routeConstraints, err := EarnRoutePayload(account.Cluster, account.Vault, nil)
+		if err != nil {
+			return nil, err
+		}
+		routeApply := squads.PolicyApply{
+			Settings:    account.Settings,
+			RentPayer:   account.Wallet,
+			Signer:      account.Wallet,
+			Delegate:    policySigner,
+			Seed:        nextSeed,
+			VaultIndex:  earnprep.EarnVaultIndex,
+			Constraints: routeConstraints,
+		}
+		routePolicy, err := routeApply.Policy()
+		if err != nil {
+			return nil, err
+		}
+		ix, packed, packetLen, err := packPolicyApplyWithRemovals(account.Wallet, routeApply, remaining)
+		if err != nil {
+			return nil, earnError(http.StatusInternalServerError, "prepare_failed", "Earn route policy rotation exceeds the Solana transaction size limit.")
+		}
+		removedSlice := remaining[:packed]
+		remaining = remaining[packed:]
+		op := depositWireOperation(depositExecuteSettingsOperation, account.Wallet, ix,
+			depositEarnPolicyCreateDiagnostics(routePolicy, nextSeed, depositPolicyStageRoute, account.Settings, ix))
+		policyStr := routePolicy.String()
+		seedStr := strconv.FormatUint(nextSeed, 10)
+		stage := "atomic_rotate"
+		if packed == 0 {
+			stage = "create_route"
+		}
+		txs = append(txs, EarnPolicyRotateTransaction{
+			Operation:             op,
+			SerializedBytes:       packetLen,
+			RemovedPolicyAccounts: depositKeyStrings(removedSlice),
+			CreatedPolicyAccount:  &policyStr,
+			CreatedPolicySeed:     &seedStr,
+			Stage:                 stage,
+		})
+		finalRoutePolicy = &routePolicy
+		finalRouteSeed = nextSeed
+		nextSeed++
+	}
+
+	if !hasCanonicalSetup {
+		if nextSeed > maxScannablePolicySeed {
+			return nil, earnError(http.StatusConflict, "policy_seed_limit_exceeded",
+				fmt.Sprintf("Earn policy rotation requires seed %d which exceeds the scannable policy seed limit %d.", nextSeed, maxScannablePolicySeed))
+		}
+		setupConstraints, err := EarnSetupPayload(account.Cluster, account.Vault)
+		if err != nil {
+			return nil, err
+		}
+		setupApply := squads.PolicyApply{
+			Settings:    account.Settings,
+			RentPayer:   account.Wallet,
+			Signer:      account.Wallet,
+			Delegate:    policySigner,
+			Seed:        nextSeed,
+			VaultIndex:  earnprep.EarnVaultIndex,
+			Constraints: setupConstraints,
+		}
+		setupPolicy, err := setupApply.Policy()
+		if err != nil {
+			return nil, err
+		}
+		ix, packed, packetLen, err := packPolicyApplyWithRemovals(account.Wallet, setupApply, remaining)
+		if err != nil {
+			return nil, earnError(http.StatusInternalServerError, "prepare_failed", "Earn setup policy rotation exceeds the Solana transaction size limit.")
+		}
+		removedSlice := remaining[:packed]
+		remaining = remaining[packed:]
+		op := depositWireOperation(depositExecuteSettingsOperation, account.Wallet, ix,
+			depositEarnPolicyCreateDiagnostics(setupPolicy, nextSeed, depositPolicyStageSetup, account.Settings, ix))
+		policyStr := setupPolicy.String()
+		seedStr := strconv.FormatUint(nextSeed, 10)
+		hadEarlierTx := len(txs) > 0
+		txs = append(txs, EarnPolicyRotateTransaction{
+			Operation:             op,
+			SerializedBytes:       packetLen,
+			RemovedPolicyAccounts: depositKeyStrings(removedSlice),
+			CreatedPolicyAccount:  &policyStr,
+			CreatedPolicySeed:     &seedStr,
+			Stage:                 "setup_finalize",
+		})
+		// Only populate FinalizePrepared when a separate primary tx precedes setup creation;
+		// when resuming route-only, Prepared IS already this setup tx.
+		if hadEarlierTx {
+			opCopy := op
+			finalizeOp = &opCopy
+		}
+		finalSetupPolicy = &setupPolicy
+		finalSetupSeed = nextSeed
+		nextSeed++
+	}
+
+	for len(remaining) > 0 {
+		ix, packed, packetLen, err := packRemoveOnlyChunk(account.Settings, account.Wallet, remaining)
+		if err != nil {
+			return nil, earnError(http.StatusInternalServerError, "prepare_failed", "Earn retired policy removal exceeds the Solana transaction size limit.")
+		}
+		removedSlice := remaining[:packed]
+		remaining = remaining[packed:]
+		op := depositWireOperationWithoutDiagnostics(depositExecuteSettingsOperation, account.Wallet, ix)
+		if len(txs) > 0 {
+			additionalRemovals = append(additionalRemovals, op)
+		}
+		txs = append(txs, EarnPolicyRotateTransaction{
+			Operation:             op,
+			SerializedBytes:       packetLen,
+			RemovedPolicyAccounts: depositKeyStrings(removedSlice),
+			Stage:                 "remove_retired",
+		})
+	}
+
+	pairComplete := finalRoutePolicy != nil && finalSetupPolicy != nil && finalSetupSeed == finalRouteSeed+1
+	var persistence *EarnPolicyPersistence
+	if pairComplete {
+		target, err := depositEarnTargetFor(account.Cluster)
+		if err != nil {
+			return nil, err
+		}
+		universe, err := depositEarnUniverseFor(account.Cluster)
+		if err != nil {
+			return nil, err
+		}
+		routeSeedText := strconv.FormatUint(finalRouteSeed, 10)
+		setupSeedText := strconv.FormatUint(finalSetupSeed, 10)
+		persistence = &EarnPolicyPersistence{
+			Cluster:              string(account.Cluster),
+			WalletAddress:        account.Wallet.String(),
+			DelegatedSigner:      policySigner.String(),
+			Settings:             account.Settings.String(),
+			VaultIndex:           earnprep.EarnVaultIndex,
+			VaultPubkey:          account.Vault.String(),
+			PolicyID:             routeSeedText,
+			PolicyAccount:        finalRoutePolicy.String(),
+			PolicySeed:           routeSeedText,
+			SetupPolicyID:        setupSeedText,
+			SetupPolicyAccount:   finalSetupPolicy.String(),
+			SetupPolicySeed:      setupSeedText,
+			TargetReserve:        target.Reserve.String(),
+			Market:               target.Market.String(),
+			LiquidityMint:        target.LiquidityMint.String(),
+			RiskProfile:          depositEarnRiskProfile,
+			UniversePreset:       depositEarnUniversePreset,
+			RouteModes:           []string{"same_mint_kamino"},
+			StableMints:          depositKeyStrings(universe.StableMints),
+			KaminoMarkets:        depositKeyStrings(universe.Markets),
+			KaminoLiquidityMints: depositKeyStrings(universe.StableMints),
+			SwapLanes:            []EarnPolicySwapLanePersistence{},
+			Threshold:            1,
+		}
+	}
+
+	allRetiredRemoved := len(txs) > 0 && len(txs[0].RemovedPolicyAccounts) == len(retiredKeys)
+	atomicSingleTx := len(txs) == 1 && allRetiredRemoved && pairComplete
+	return &EarnPolicyRotatePrepareResponse{
+		SettingsPda:             account.Settings.String(),
+		VaultIndex:              earnprep.EarnVaultIndex,
+		VaultPubkey:             account.Vault.String(),
+		RetiredSigner:           primaryRetiredSigner,
+		RetiredSigners:          retiredSigners,
+		NewPolicySigner:         policySigner.String(),
+		RetiredPolicyAddresses:  retiredAddresses,
+		EstimatedRefundLamports: estimatedRefund,
+		AtomicSingleTx:          atomicSingleTx,
+		Prepared:                txs[0].Operation,
+		FinalizePrepared:        finalizeOp,
+		AdditionalRemovals:      additionalRemovals,
+		Transactions:            txs,
+		Persistence:             persistence,
+	}, nil
+}
+
+// packPolicyApplyWithRemovals greedily packs the largest prefix of candidates
+// into apply.Replace whose compiled V0 Solana packet fits within 1232 bytes.
+func packPolicyApplyWithRemovals(wallet solana.PublicKey, apply squads.PolicyApply, candidates []solana.PublicKey) (squads.Instruction, int, int, error) {
+	// Cap search upper bound at 16 removals since each adds ~66 bytes on wire.
+	maxTry := min(len(candidates), 16)
+	for count := maxTry; count >= 0; count-- {
+		attempt := apply
+		attempt.Replace = candidates[:count]
+		ix, err := attempt.Instruction()
+		if err != nil {
+			return squads.Instruction{}, 0, 0, err
+		}
+		packetLen, err := depositPacketLength(wallet, ix)
+		if err != nil {
+			continue
+		}
+		if !depositPacketOverLimit(packetLen) {
+			return ix, count, packetLen, nil
+		}
+	}
+	return squads.Instruction{}, 0, 0, errDepositPacketUnserializable
+}
+
+// packRemoveOnlyChunk greedily packs the largest non-empty prefix of candidates
+// into earnprep.WithdrawPolicyRemoveSync within Solana's 1232-byte limit.
+func packRemoveOnlyChunk(settings, wallet solana.PublicKey, candidates []solana.PublicKey) (squads.Instruction, int, int, error) {
+	maxTry := min(len(candidates), 16)
+	for count := maxTry; count >= 1; count-- {
+		ix, err := earnprep.WithdrawPolicyRemoveSync(settings, wallet, wallet, candidates[:count])
+		if err != nil {
+			return squads.Instruction{}, 0, 0, err
+		}
+		packetLen, err := depositPacketLength(wallet, ix)
+		if err != nil {
+			continue
+		}
+		if !depositPacketOverLimit(packetLen) {
+			return ix, count, packetLen, nil
+		}
+	}
+	return squads.Instruction{}, 0, 0, errDepositPacketUnserializable
+}
+
+func depositWireOperationWithoutDiagnostics(operation string, payer solana.PublicKey, ix squads.Instruction) DepositWirePreparedOperation {
+	keys := make([]DepositWireAccountKey, 0, len(ix.Accounts))
+	for _, account := range ix.Accounts {
+		keys = append(keys, DepositWireAccountKey{
+			IsSigner:   account.IsSigner,
+			IsWritable: account.IsWritable,
+			Pubkey:     account.PublicKey.String(),
+		})
+	}
+	return DepositWirePreparedOperation{
+		Instructions: []DepositWireInstruction{{
+			DataBase64: base64.StdEncoding.EncodeToString(ix.Data),
+			Keys:       keys,
+			ProgramID:  ix.ProgramID.String(),
+		}},
+		LookupTableAccounts:  []DepositWireLookupTableAccount{},
+		Operation:            operation,
+		Payer:                payer.String(),
+		ProgramID:            squads.ProgramID.String(),
+		RequiresConfirmation: false,
+	}
 }

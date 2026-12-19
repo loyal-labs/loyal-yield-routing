@@ -7,7 +7,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/chain"
+	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/db"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/engine"
+	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/fleet"
 )
 
 const (
@@ -113,6 +115,13 @@ func (p *LookupPlanner) Tick(ctx context.Context) (worked bool, err error) {
 			p.nextCatalog = time.Now().Add(p.config.PollInterval)
 		}
 	}
+	if !p.config.ReconcileOnly {
+		retiredBindings, e := p.store.retireFrozenPreparingBindings(ctx, p.config.Cluster)
+		if e != nil {
+			return worked, e
+		}
+		worked = worked || retiredBindings
+	}
 	candidates, err := p.lookupActivationCandidates(ctx)
 	if err != nil {
 		return false, err
@@ -176,8 +185,36 @@ type lookupActivationCandidate struct {
 	table   string
 }
 
+func (s *Store) retireFrozenPreparingBindings(ctx context.Context, cluster string) (bool, error) {
+	retired := false
+	err := db.WithTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		const where = `FROM loyal_yield.lookup_table_vault_bindings b JOIN loyal_yield.lookup_table_families f ON f.id=b.family_id JOIN loyal_yield.route_lookup_tables t ON t.id=b.route_lookup_table_id WHERE f.cluster=$1 AND f.kind='vault_shards' AND f.desired_state='active' AND b.lifecycle_state IN ('preparing','warming') AND (t.frozen_retired_authority OR t.authority<>f.provisioning_authority OR t.payer<>f.payer OR t.authority=ANY($2) OR t.payer=ANY($2))`
+		bindingIDs, err := fleet.QueryLookupIDs(ctx, tx, `SELECT b.id `+where+` ORDER BY b.id LIMIT 256`, cluster, retiredLookupAuthorities)
+		if err != nil || len(bindingIDs) == 0 {
+			return err
+		}
+		tableIDs, err := fleet.QueryLookupIDs(ctx, tx, `SELECT DISTINCT b.route_lookup_table_id FROM loyal_yield.lookup_table_vault_bindings b WHERE b.id=ANY($1) ORDER BY b.route_lookup_table_id`, bindingIDs)
+		if err != nil {
+			return err
+		}
+		if err = fleet.LockLookupRows(ctx, tx, fleet.LookupLockPlan{
+			Bindings: fleet.LookupRows{IDs: bindingIDs},
+			Tables:   fleet.LookupRows{IDs: tableIDs},
+		}); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `UPDATE loyal_yield.lookup_table_vault_bindings b SET lifecycle_state='failed',deactivated_at=COALESCE(deactivated_at,clock_timestamp()),updated_at=clock_timestamp() FROM loyal_yield.lookup_table_families f,loyal_yield.route_lookup_tables t WHERE b.id=ANY($1) AND f.id=b.family_id AND t.id=b.route_lookup_table_id AND f.cluster=$2 AND f.kind='vault_shards' AND f.desired_state='active' AND b.lifecycle_state IN ('preparing','warming') AND (t.frozen_retired_authority OR t.authority<>f.provisioning_authority OR t.payer<>f.payer OR t.authority=ANY($3) OR t.payer=ANY($3))`, bindingIDs, cluster, retiredLookupAuthorities)
+		if err != nil {
+			return err
+		}
+		retired = tag.RowsAffected() > 0
+		return nil
+	})
+	return retired, err
+}
+
 func (p *LookupPlanner) lookupActivationCandidates(ctx context.Context) ([]lookupActivationCandidate, error) {
-	rows, err := p.store.pool.Query(ctx, `SELECT b.id,t.table_address FROM loyal_yield.lookup_table_vault_bindings b JOIN loyal_yield.lookup_table_families f ON f.id=b.family_id JOIN loyal_yield.route_lookup_tables t ON t.id=b.route_lookup_table_id JOIN loyal_yield.lookup_table_vault_desired_heads h ON h.family_id=b.family_id AND h.vault_id=b.vault_id AND h.binding_ordinal=b.binding_ordinal AND h.manifest_id=b.manifest_id AND h.desired_revision=b.desired_head_revision WHERE f.cluster=$1 AND f.kind='vault_shards' AND f.desired_state='active' AND b.lifecycle_state IN ('preparing','warming') AND t.generation=f.active_generation AND t.desired_state='active' AND t.status='usable' AND t.usable_address_count=t.address_count AND t.last_verified_slot IS NOT NULL AND NOT EXISTS(SELECT 1 FROM loyal_yield.lookup_table_operations WHERE route_lookup_table_id=t.id AND operation_state NOT IN ('complete','permanent_failure','cancelled')) AND NOT EXISTS(SELECT 1 FROM loyal_yield.lookup_table_manifest_addresses m WHERE m.manifest_id=b.manifest_id AND NOT EXISTS(SELECT 1 FROM loyal_yield.lookup_table_addresses a WHERE a.route_lookup_table_id=t.id AND a.address=m.address)) ORDER BY b.updated_at,b.id LIMIT $2`, p.config.Cluster, lookupActivationBatch)
+	rows, err := p.store.pool.Query(ctx, `SELECT b.id,t.table_address FROM loyal_yield.lookup_table_vault_bindings b JOIN loyal_yield.lookup_table_families f ON f.id=b.family_id JOIN loyal_yield.route_lookup_tables t ON t.id=b.route_lookup_table_id JOIN loyal_yield.lookup_table_vault_desired_heads h ON h.family_id=b.family_id AND h.vault_id=b.vault_id AND h.binding_ordinal=b.binding_ordinal AND h.manifest_id=b.manifest_id AND h.desired_revision=b.desired_head_revision WHERE f.cluster=$1 AND f.kind='vault_shards' AND f.desired_state='active' AND b.lifecycle_state IN ('preparing','warming') AND t.generation=f.active_generation AND t.desired_state='active' AND t.status='usable' AND NOT t.frozen_retired_authority AND t.authority=f.provisioning_authority AND t.payer=f.payer AND NOT (t.authority=ANY($3)) AND NOT (t.payer=ANY($3)) AND t.usable_address_count=t.address_count AND t.last_verified_slot IS NOT NULL AND NOT EXISTS(SELECT 1 FROM loyal_yield.lookup_table_operations WHERE route_lookup_table_id=t.id AND operation_state NOT IN ('complete','permanent_failure','cancelled')) AND NOT EXISTS(SELECT 1 FROM loyal_yield.lookup_table_manifest_addresses m WHERE m.manifest_id=b.manifest_id AND NOT EXISTS(SELECT 1 FROM loyal_yield.lookup_table_addresses a WHERE a.route_lookup_table_id=t.id AND a.address=m.address)) ORDER BY b.updated_at,b.id LIMIT $2`, p.config.Cluster, lookupActivationBatch, retiredLookupAuthorities)
 	if err != nil {
 		return nil, err
 	}

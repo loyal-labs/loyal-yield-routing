@@ -241,3 +241,63 @@ func TestAdmitsReadsEveryPredicate(t *testing.T) {
 		t.Fatal("an account data predicate admitted an account of unknown state")
 	}
 }
+
+func TestPolicyApplyOrdersCreateBeforeRemove(t *testing.T) {
+	settings := solana.MustPublicKeyFromBase58("5YQ78RwqukvCcykpmjmgRFmbEUeAgLpuVDxx1xNZnHD6")
+	payer := solana.MustPublicKeyFromBase58("J4dwgp9ahWd3Mm4zjo34hx3EkLUNZiH3av9aKEqKbDJV")
+	delegate := solana.MustPublicKeyFromBase58("9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin")
+	old1, _, err := PolicyAddress(settings, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old2, _, err := PolicyAddress(settings, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply := PolicyApply{
+		Settings:   settings,
+		RentPayer:  payer,
+		Signer:     payer,
+		Delegate:   delegate,
+		Seed:       3,
+		VaultIndex: 1,
+		Constraints: []InstructionConstraintView{
+			Allow(solana.SystemProgramID, []DataConstraintView{DataBytes(0, []byte{1, 2, 3, 4})}, []Slot{Pin(payer)}),
+		},
+		Replace: []solana.PublicKey{old1, old2},
+	}
+	newPolicy, err := apply.Policy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ix, err := apply.Instruction()
+	if err != nil {
+		t.Fatalf("Instruction: %v", err)
+	}
+	// Squads SBF returns UnbalancedInstruction if PolicyRemove precedes PolicyCreate;
+	// PolicyCreate (tag 7) and its policy account MUST precede PolicyRemove (tag 9).
+	if len(ix.Data) < 14 || ix.Data[13] != settingsActionPolicyCreate {
+		t.Fatalf("first action tag = %d, want PolicyCreate (%d)", ix.Data[13], settingsActionPolicyCreate)
+	}
+	if len(ix.Accounts) != 8 {
+		t.Fatalf("len(Accounts) = %d, want 8 (5 fixed + 1 created + 2 removed)", len(ix.Accounts))
+	}
+	if ix.Accounts[5].PublicKey != newPolicy || !ix.Accounts[5].IsWritable {
+		t.Fatalf("Accounts[5] = %+v, want created writable policy %s", ix.Accounts[5], newPolicy)
+	}
+	if ix.Accounts[6].PublicKey != old1 || !ix.Accounts[6].IsWritable || ix.Accounts[7].PublicKey != old2 || !ix.Accounts[7].IsWritable {
+		t.Fatalf("removed accounts = [%+v, %+v], want writable [%s, %s]", ix.Accounts[6], ix.Accounts[7], old1, old2)
+	}
+	tail := ix.Data[len(ix.Data)-1-2*33 : len(ix.Data)-1]
+	if tail[0] != settingsActionPolicyRemove || solana.PublicKeyFromBytes(tail[1:33]) != old1 ||
+		tail[33] != settingsActionPolicyRemove || solana.PublicKeyFromBytes(tail[34:66]) != old2 {
+		t.Fatal("PolicyRemove actions did not trail PolicyCreate in exact Replace order")
+	}
+	actions, err := DecodeSettingsActions(ix)
+	if err != nil {
+		t.Fatalf("DecodeSettingsActions: %v", err)
+	}
+	if len(actions) != 1 || actions[0].PolicySeed != 3 || actions[0].PolicyAccount != newPolicy {
+		t.Fatalf("decoded actions = %+v, want single seed=3 policy=%s", actions, newPolicy)
+	}
+}

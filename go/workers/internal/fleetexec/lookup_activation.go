@@ -81,7 +81,7 @@ func (s *Store) ActivateLookupCatalog(ctx context.Context, cluster string, famil
 		if err := fleet.LockLookupRows(ctx, tx, fleet.LookupLockPlan{Tables: fleet.LookupRows{IDs: tableIDs}}); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT id,table_address,authority,generation,shard_ordinal,desired_state,address_count,usable_address_count,address_hash,addresses,last_verified_slot FROM loyal_yield.route_lookup_tables WHERE family_id=$1 AND generation=ANY($2) AND allocation_kind='shared_market' ORDER BY id`, familyID, generations)
+		rows, err := tx.Query(ctx, `SELECT id,table_address,authority,generation,shard_ordinal,desired_state,address_count,usable_address_count,address_hash,addresses,last_verified_slot,frozen_retired_authority FROM loyal_yield.route_lookup_tables WHERE family_id=$1 AND generation=ANY($2) AND allocation_kind='shared_market' ORDER BY id`, familyID, generations)
 		if err != nil {
 			return err
 		}
@@ -95,7 +95,8 @@ func (s *Store) ActivateLookupCatalog(ctx context.Context, cluster string, famil
 			var addressCount, usable int
 			var data json.RawMessage
 			var verified *int64
-			if err = rows.Scan(&id, &address, &owner, &gen, &ordinal, &lifecycle, &addressCount, &usable, &hash, &data, &verified); err != nil {
+			var frozen bool
+			if err = rows.Scan(&id, &address, &owner, &gen, &ordinal, &lifecycle, &addressCount, &usable, &hash, &data, &verified, &frozen); err != nil {
 				rows.Close()
 				return err
 			}
@@ -114,7 +115,7 @@ func (s *Store) ActivateLookupCatalog(ctx context.Context, cluster string, famil
 				return errors.New("lookup catalog target ordered projection differs from manifest")
 			}
 			snapshot, exists := byAddress[address]
-			if !exists || snapshot.Absent || snapshot.Owner != lookupProgram || snapshot.Authority != owner || owner != authority || !lookupSameAddresses(snapshot.Addresses, projected) || snapshot.Slot < *verified || snapshot.Slot <= int64(snapshot.LastExtendedSlot) || snapshot.DeactivationSlot != math.MaxUint64 {
+			if !exists || snapshot.Absent || snapshot.Owner != lookupProgram || snapshot.Authority != owner || (!frozen && owner != authority) || !lookupSameAddresses(snapshot.Addresses, projected) || snapshot.Slot < *verified || snapshot.Slot <= int64(snapshot.LastExtendedSlot) || snapshot.DeactivationSlot != math.MaxUint64 {
 				rows.Close()
 				return errors.New("lookup catalog lacks exact actual mature shard account")
 			}

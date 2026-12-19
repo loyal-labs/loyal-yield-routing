@@ -13,14 +13,14 @@ import (
 )
 
 func (s *Store) lookupCatalogTables(ctx context.Context, c lookupCatalog, generation int32) ([]lookupCatalogPhysical, error) {
-	rows, err := s.pool.Query(ctx, `SELECT t.id,t.mutation_epoch,t.table_address,t.desired_state,t.shard_ordinal,COALESCE((SELECT array_agg(address ORDER BY ordinal) FROM loyal_yield.lookup_table_addresses WHERE route_lookup_table_id=t.id),'{}'::text[]),(SELECT count(*) FROM loyal_yield.lookup_table_operations WHERE route_lookup_table_id=t.id AND operation_state NOT IN ('complete','permanent_failure','cancelled')),t.last_verified_slot,t.last_extended_slot FROM loyal_yield.route_lookup_tables t WHERE family_id=$1 AND generation=$2 AND allocation_kind='shared_market' AND desired_state NOT IN ('closed','deactivated','failed') ORDER BY shard_ordinal,id LIMIT 17`, c.familyID, generation)
+	rows, err := s.pool.Query(ctx, `SELECT t.id,t.mutation_epoch,t.table_address,t.authority,t.desired_state,t.frozen_retired_authority,t.shard_ordinal,COALESCE((SELECT array_agg(address ORDER BY ordinal) FROM loyal_yield.lookup_table_addresses WHERE route_lookup_table_id=t.id),'{}'::text[]),(SELECT count(*) FROM loyal_yield.lookup_table_operations WHERE route_lookup_table_id=t.id AND operation_state NOT IN ('complete','permanent_failure','cancelled')),t.last_verified_slot,t.last_extended_slot FROM loyal_yield.route_lookup_tables t WHERE family_id=$1 AND generation=$2 AND allocation_kind='shared_market' AND desired_state NOT IN ('closed','deactivated','failed') ORDER BY shard_ordinal,id LIMIT 17`, c.familyID, generation)
 	if err != nil {
 		return nil, err
 	}
 	var tables []lookupCatalogPhysical
 	for rows.Next() {
 		var t lookupCatalogPhysical
-		if err = rows.Scan(&t.id, &t.epoch, &t.address, &t.state, &t.shard, &t.confirmed, &t.nonterminal, &t.verified, &t.lastExtended); err != nil {
+		if err = rows.Scan(&t.id, &t.epoch, &t.address, &t.authority, &t.state, &t.frozen, &t.shard, &t.confirmed, &t.nonterminal, &t.verified, &t.lastExtended); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -66,7 +66,8 @@ func (p *LookupPlanner) observeLookupCatalog(ctx context.Context, c lookupCatalo
 	for n, t := range tables {
 		o := observations[n]
 		s := o.snapshot
-		exact := o.reason == "" && !s.Absent && s.Authority == c.authority && s.DeactivationSlot == math.MaxUint64 && s.LastExtendedSlot < uint64(s.Slot) && t.lastExtended != nil && s.LastExtendedSlot == uint64(*t.lastExtended) && lookupSameAddresses(t.confirmed, s.Addresses) && t.shard >= 0 && int(t.shard) < len(shards) && lookupSameAddresses(t.confirmed, shards[t.shard])
+		expectedAuthority := expectedLookupShardAuthority(t, c.authority)
+		exact := o.reason == "" && !s.Absent && s.Authority == expectedAuthority && s.DeactivationSlot == math.MaxUint64 && s.LastExtendedSlot < uint64(s.Slot) && t.lastExtended != nil && s.LastExtendedSlot == uint64(*t.lastExtended) && lookupSameAddresses(t.confirmed, s.Addresses) && t.shard >= 0 && int(t.shard) < len(shards) && lookupSameAddresses(t.confirmed, shards[t.shard])
 		if reportDrift && !exact {
 			if t.nonterminal != 0 {
 				return false, bank, errors.New("lookup active catalog drift overlaps owned source mutation; reconcile first")
@@ -173,7 +174,8 @@ func (s *Store) reportLookupCatalogDrift(ctx context.Context, c lookupCatalog, t
 	if extended != nil {
 		observedExtended = strconv.FormatInt(*extended, 10)
 	}
-	values := []string{c.cluster, strconv.FormatInt(c.revisionID, 10), strconv.FormatInt(c.familyID, 10), strconv.FormatInt(t.id, 10), strconv.FormatInt(t.epoch, 10), t.address, c.authority, strconv.FormatInt(snapshot.Slot, 10), strconv.FormatBool(!snapshot.Absent), observedAuthority, strconv.FormatBool(active), observedExtended, strconv.FormatBool(warm), observedHash, o.reason, owner}
+	expectedAuthority := expectedLookupShardAuthority(t, c.authority)
+	values := []string{c.cluster, strconv.FormatInt(c.revisionID, 10), strconv.FormatInt(c.familyID, 10), strconv.FormatInt(t.id, 10), strconv.FormatInt(t.epoch, 10), t.address, expectedAuthority, strconv.FormatInt(snapshot.Slot, 10), strconv.FormatBool(!snapshot.Absent), observedAuthority, strconv.FormatBool(active), observedExtended, strconv.FormatBool(warm), observedHash, o.reason, owner}
 	values = append(values, observedAddresses...)
 	hash := lookupHashValues(values...)
 	addressesJSON, err := json.Marshal(observedAddresses)
@@ -199,7 +201,7 @@ func (s *Store) reportLookupCatalogDrift(ctx context.Context, c lookupCatalog, t
 			return err
 		}
 		var membership []string
-		err = tx.QueryRow(ctx, `SELECT cluster=$2 AND family_id=$3 AND table_address=$4 AND authority=$5 AND mutation_epoch=$6 AND generation=$7 AND last_verified_slot<=$8 AND last_extended_slot IS NOT DISTINCT FROM $9::bigint,COALESCE((SELECT array_agg(address ORDER BY ordinal) FROM loyal_yield.lookup_table_addresses WHERE route_lookup_table_id=t.id),'{}'::text[]) FROM loyal_yield.route_lookup_tables t WHERE id=$1 AND allocation_kind='shared_market'`, t.id, c.cluster, c.familyID, t.address, c.authority, t.epoch, c.active, snapshot.Slot, t.lastExtended).Scan(&exact, &membership)
+		err = tx.QueryRow(ctx, `SELECT cluster=$2 AND family_id=$3 AND table_address=$4 AND authority=$5 AND mutation_epoch=$6 AND generation=$7 AND last_verified_slot<=$8 AND last_extended_slot IS NOT DISTINCT FROM $9::bigint,COALESCE((SELECT array_agg(address ORDER BY ordinal) FROM loyal_yield.lookup_table_addresses WHERE route_lookup_table_id=t.id),'{}'::text[]) FROM loyal_yield.route_lookup_tables t WHERE id=$1 AND allocation_kind='shared_market'`, t.id, c.cluster, c.familyID, t.address, expectedAuthority, t.epoch, c.active, snapshot.Slot, t.lastExtended).Scan(&exact, &membership)
 		if err != nil {
 			return err
 		}
@@ -213,7 +215,7 @@ func (s *Store) reportLookupCatalogDrift(ctx context.Context, c lookupCatalog, t
 		if pending {
 			return errors.New("lookup drift overlaps unresolved source custody")
 		}
-		if _, err = tx.Exec(ctx, `INSERT INTO loyal_yield.lookup_table_shared_market_physical_drifts(evidence_hash,cluster,family_id,catalog_revision_id,route_lookup_table_id,expected_mutation_epoch,expected_table_address,expected_authority,observed_slot,observed_table_present,observed_authority,observed_active,observed_last_extended_slot,observed_warm,observed_address_hash,observed_addresses,reason,reported_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) ON CONFLICT(evidence_hash) DO NOTHING`, hash, c.cluster, c.familyID, c.revisionID, t.id, t.epoch, t.address, c.authority, snapshot.Slot, !snapshot.Absent, authority, active, extended, warm, observedHash, addressesJSON, o.reason, owner); err != nil {
+		if _, err = tx.Exec(ctx, `INSERT INTO loyal_yield.lookup_table_shared_market_physical_drifts(evidence_hash,cluster,family_id,catalog_revision_id,route_lookup_table_id,expected_mutation_epoch,expected_table_address,expected_authority,observed_slot,observed_table_present,observed_authority,observed_active,observed_last_extended_slot,observed_warm,observed_address_hash,observed_addresses,reason,reported_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) ON CONFLICT(evidence_hash) DO NOTHING`, hash, c.cluster, c.familyID, c.revisionID, t.id, t.epoch, t.address, expectedAuthority, snapshot.Slot, !snapshot.Absent, authority, active, extended, warm, observedHash, addressesJSON, o.reason, owner); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `UPDATE loyal_yield.lookup_table_shared_market_catalog_heads SET readiness_state='provisioning',activated_at=NULL,updated_at=clock_timestamp() WHERE family_id=$1 AND catalog_revision_id=$2`, c.familyID, c.revisionID)

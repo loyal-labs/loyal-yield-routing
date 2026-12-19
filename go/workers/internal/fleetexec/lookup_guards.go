@@ -46,6 +46,9 @@ func lookupControlState(ctx context.Context, tx pgx.Tx, i LookupIntent) (bool, e
 	return paused, nil
 }
 func lookupUnsignedGuards(ctx context.Context, tx pgx.Tx, i LookupIntent, source lookupLockedSource) error {
+	if i.Kind != LookupVerify && (isRetiredLookupAuthority(i.Authority) || isRetiredLookupAuthority(i.Payer)) {
+		return errRetiredLookupAuthority
+	}
 	var protected bool
 	err := tx.QueryRow(ctx, `SELECT
  EXISTS(SELECT 1 FROM loyal_yield.lookup_table_usage_leases WHERE route_lookup_table_id=$1 AND released_at IS NULL AND expires_at>clock_timestamp()) OR

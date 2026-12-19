@@ -57,15 +57,29 @@ func (s *Store) commitLookupProof(ctx context.Context, operation LookupOperation
 func (s *Store) expireLookupOperation(ctx context.Context, operation LookupOperation, attempt LookupAttempt) error {
 	const detail = "blockhash expired without the signature landing"
 	return db.WithTx(ctx, s.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `UPDATE loyal_yield.lookup_table_operations SET operation_state='retry_wait',next_attempt_at=clock_timestamp()+interval '5 seconds',error_code='expired_transaction_not_observed',error_detail=$5,
+		var retired bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(
+			SELECT 1 FROM loyal_yield.route_lookup_tables rt
+			WHERE rt.id=$1 AND (rt.frozen_retired_authority OR rt.authority=ANY($3) OR rt.payer=ANY($3))
+		) OR EXISTS(
+			SELECT 1 FROM loyal_yield.lookup_table_families f
+			WHERE f.id=$2 AND (f.provisioning_authority=ANY($3) OR f.payer=ANY($3))
+		)`, attempt.Intent.TableID, attempt.Intent.FamilyID, retiredLookupAuthorities).Scan(&retired); err != nil {
+			return err
+		}
+		nextState := "retry_wait"
+		if retired {
+			nextState = "cancelled"
+		}
+		tag, err := tx.Exec(ctx, `UPDATE loyal_yield.lookup_table_operations SET operation_state=$6,next_attempt_at=CASE WHEN $6='cancelled' THEN NULL ELSE clock_timestamp()+interval '5 seconds' END,error_code='expired_transaction_not_observed',error_detail=$5,
  operation_context=jsonb_set(operation_context,'{attempt_history}',COALESCE(operation_context->'attempt_history','[]'::jsonb)||jsonb_build_array(jsonb_strip_nulls(jsonb_build_object(
   'fencingToken',fencing_token,'transactionSignature',transaction_signature,'messageHash',message_hash,'recentBlockhash',recent_blockhash,'lastValidBlockHeight',last_valid_block_height,
   'estimatedFeeLamports',estimated_fee_lamports,'estimatedRentLamports',estimated_rent_lamports,'estimatedReclaimedRentLamports',operation_context->'signedExpectedReclaimedRentLamports',
   'submittedSlot',submitted_slot,'submittedAt',submitted_at,'confirmedSlot',confirmed_slot,'confirmedAt',confirmed_at,'finalizedSlot',finalized_slot,'finalizedAt',finalized_at,
-  'reconciledSlot',reconciled_slot,'reconciledAt',reconciled_at,'archivedAt',now()))),true) - 'signedExpectedReclaimedRentLamports' - 'signedTransaction' - 'signingContextSlot' - 'broadcastCount',
+  'reconciledSlot',reconciled_slot,'reconciledAt',reconciled_at,'archivedAt',now()))),true) - 'signedExpectedReclaimedRentLamports' - 'signedTransaction' - 'signingContextSlot' - 'broadcastCount' - 'expectedDeactivationSlot',
  transaction_signature=NULL,message_hash=NULL,recent_blockhash=NULL,last_valid_block_height=NULL,estimated_fee_lamports=NULL,estimated_rent_lamports=NULL,submitted_slot=NULL,submitted_at=NULL,
  confirmed_slot=NULL,confirmed_at=NULL,finalized_slot=NULL,finalized_at=NULL,reconciled_slot=NULL,reconciled_at=NULL,completed_at=NULL,lease_owner=NULL,lease_expires_at=NULL,updated_at=clock_timestamp()
- WHERE id=$1 AND transaction_signature=$2 AND lease_owner=$3 AND fencing_token=$4 AND lease_expires_at>clock_timestamp()`, attempt.Intent.OperationID, attempt.Wire.TransactionSignature, operation.Lease.Owner, operation.Lease.FencingToken, detail)
+ WHERE id=$1 AND transaction_signature=$2 AND lease_owner=$3 AND fencing_token=$4 AND lease_expires_at>clock_timestamp()`, attempt.Intent.OperationID, attempt.Wire.TransactionSignature, operation.Lease.Owner, operation.Lease.FencingToken, detail, nextState)
 		if err != nil {
 			return err
 		}

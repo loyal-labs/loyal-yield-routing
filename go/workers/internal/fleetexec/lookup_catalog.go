@@ -22,7 +22,9 @@ type lookupCatalog struct {
 }
 type lookupCatalogPhysical struct {
 	id, epoch              int64
-	address, state         string
+	address, authority     string
+	state                  string
+	frozen                 bool
 	shard                  int32
 	confirmed, pending     []string
 	nonterminal            int
@@ -82,14 +84,14 @@ func lookupCatalogGenerationTx(ctx context.Context, tx pgx.Tx, familyID int64, g
 	if err = fleet.LockLookupRows(ctx, tx, fleet.LookupLockPlan{Tables: fleet.LookupRows{IDs: generationIDs}}); err != nil {
 		return nil, 0, err
 	}
-	rows, err := tx.Query(ctx, `SELECT t.id,t.mutation_epoch,t.table_address,t.desired_state,t.shard_ordinal,COALESCE((SELECT array_agg(address ORDER BY ordinal) FROM loyal_yield.lookup_table_addresses WHERE route_lookup_table_id=t.id),'{}'::text[]),COALESCE((SELECT array_agg(a.address ORDER BY o.created_at,o.id,a.ordinal) FROM loyal_yield.lookup_table_operations o JOIN loyal_yield.lookup_table_operation_addresses a ON a.operation_id=o.id WHERE o.route_lookup_table_id=t.id AND o.operation_state NOT IN ('complete','permanent_failure','cancelled')),'{}'::text[]),(SELECT count(*) FROM loyal_yield.lookup_table_operations WHERE route_lookup_table_id=t.id AND operation_state NOT IN ('complete','permanent_failure','cancelled')),t.last_verified_slot,t.last_extended_slot FROM loyal_yield.route_lookup_tables t WHERE t.family_id=$1 AND t.generation=$2 AND allocation_kind='shared_market' AND desired_state NOT IN ('deactivated','closed','failed') ORDER BY t.id LIMIT 17`, familyID, generation)
+	rows, err := tx.Query(ctx, `SELECT t.id,t.mutation_epoch,t.table_address,t.authority,t.desired_state,t.frozen_retired_authority,t.shard_ordinal,COALESCE((SELECT array_agg(address ORDER BY ordinal) FROM loyal_yield.lookup_table_addresses WHERE route_lookup_table_id=t.id),'{}'::text[]),COALESCE((SELECT array_agg(a.address ORDER BY o.created_at,o.id,a.ordinal) FROM loyal_yield.lookup_table_operations o JOIN loyal_yield.lookup_table_operation_addresses a ON a.operation_id=o.id WHERE o.route_lookup_table_id=t.id AND o.operation_state NOT IN ('complete','permanent_failure','cancelled')),'{}'::text[]),(SELECT count(*) FROM loyal_yield.lookup_table_operations WHERE route_lookup_table_id=t.id AND operation_state NOT IN ('complete','permanent_failure','cancelled')),t.last_verified_slot,t.last_extended_slot FROM loyal_yield.route_lookup_tables t WHERE t.family_id=$1 AND t.generation=$2 AND allocation_kind='shared_market' AND desired_state NOT IN ('deactivated','closed','failed') ORDER BY t.id LIMIT 17`, familyID, generation)
 	if err != nil {
 		return nil, 0, err
 	}
 	var tables []lookupCatalogPhysical
 	for rows.Next() {
 		var t lookupCatalogPhysical
-		if err = rows.Scan(&t.id, &t.epoch, &t.address, &t.state, &t.shard, &t.confirmed, &t.pending, &t.nonterminal, &t.verified, &t.lastExtended); err != nil {
+		if err = rows.Scan(&t.id, &t.epoch, &t.address, &t.authority, &t.state, &t.frozen, &t.shard, &t.confirmed, &t.pending, &t.nonterminal, &t.verified, &t.lastExtended); err != nil {
 			rows.Close()
 			return nil, 0, err
 		}
@@ -106,7 +108,7 @@ func lookupCatalogGenerationTx(ctx context.Context, tx pgx.Tx, familyID int64, g
 	return tables, total, nil
 }
 
-func lookupCatalogCompatible(tables []lookupCatalogPhysical, total int, shards [][]string) bool {
+func lookupCatalogCompatible(tables []lookupCatalogPhysical, total int, shards [][]string, authority string) bool {
 	if total != len(tables) || len(tables) > len(shards) {
 		return false
 	}
@@ -124,12 +126,21 @@ func lookupCatalogCompatible(tables []lookupCatalogPhysical, total int, shards [
 		if len(combined) > len(desired) || !lookupSameAddresses(combined, desired[:min(len(combined), len(desired))]) {
 			return false
 		}
+		// Frozen or retired-authority shards stay usable read-only when already
+		// complete, but must roll over instead of being extended when new
+		// catalog addresses need to be appended.
+		if len(t.confirmed) < len(desired) && (t.frozen || isRetiredLookupAuthority(t.authority) || (authority != "" && t.authority != authority)) {
+			return false
+		}
 	}
 	return true
 }
 
 func (s *Store) planLookupCatalog(ctx context.Context, c lookupCatalog, bank lookupPlanningBank) (int32, bool, error) {
 	var target int32
+	if isRetiredLookupAuthority(c.authority) || isRetiredLookupAuthority(c.payer) {
+		return target, false, errRetiredLookupAuthority
+	}
 	changed := false
 	shards, err := lookupCatalogShards(c.addresses, c.capacity)
 	if err != nil {
@@ -182,14 +193,14 @@ func (s *Store) planLookupCatalog(ctx context.Context, c lookupCatalog, bank loo
 		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM loyal_yield.lookup_table_shared_market_physical_drifts d JOIN loyal_yield.route_lookup_tables t ON t.id=d.route_lookup_table_id WHERE d.family_id=$1 AND d.catalog_revision_id=$2 AND d.resolution_state='open' AND t.generation=$3)`, c.familyID, c.revisionID, target).Scan(&drift); err != nil {
 			return err
 		}
-		if drift || !lookupCatalogCompatible(tables, total, shards) {
+		if drift || !lookupCatalogCompatible(tables, total, shards, c.authority) {
 			reuse := false
 			if c.target != nil && *c.target != target {
 				candidate, n, e := lookupCatalogGenerationTx(ctx, tx, c.familyID, *c.target)
 				if e != nil {
 					return e
 				}
-				if lookupCatalogCompatible(candidate, n, shards) {
+				if lookupCatalogCompatible(candidate, n, shards, c.authority) {
 					target = *c.target
 					tables = candidate
 					reuse = true

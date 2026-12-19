@@ -41,6 +41,7 @@ type LookupOperation struct {
 	State                               string
 	Lease                               LookupLease
 	FamilyState, FamilyKind, TableState string
+	TableFrozen                         bool
 	ManifestID, BindingID               *int64
 	CatalogRevisionID                   *int64
 	Context                             json.RawMessage

@@ -610,3 +610,43 @@ groups:
         action: Immediately inspect the confirmed debt, repayment attempts and blocked safety action. Reconcile any in-flight
           signature before taking recovery action.
         recovery: Verify fresh evidence of zero debt or an on-chain renewed maturity. Missing telemetry is not repayment.
+
+  - name: loyal-security-retired-keys
+    rules:
+      - alert: LoyalRetiredKeyBalanceIncrease
+        expr: >-
+          max_over_time(loyal_retired_key_balance_lamports{pubkey=~"62JLkPeE4oG65LRB3W3m52RVicmYq3xFHdv7TecCsPj5|BAqgbERmvUViqDSx961xpRBHGt68SpACiWL4t9696qZZ"}[5m]) > 0
+        for: 0m
+        labels:
+          severity: page
+        annotations:
+          summary: "Retired compromised key {{ $labels.pubkey }} holds non-zero SOL balance"
+          trigger: "Observed lamports on retired compromised key {{ $labels.pubkey }} were above 0 within the last 5 minutes."
+          impact: "A compromised and permanently retired key holds a non-zero SOL balance, which can fund unauthorized transactions."
+          action: "Immediately inspect recent Solana transactions and current SOL balance on {{ $labels.pubkey }}, identify any funding source or remaining balance, verify no worker or script still references this key, and escalate to incident response."
+          recovery: "Confirm the balance on {{ $labels.pubkey }} is drained to 0, any inflow source is eliminated, and no unauthorized transaction executed under {{ $labels.pubkey }}."
+
+      - alert: LoyalRetiredKeyTransactionActivity
+        expr: >-
+          increase(loyal_retired_key_transactions_total{pubkey=~"62JLkPeE4oG65LRB3W3m52RVicmYq3xFHdv7TecCsPj5|BAqgbERmvUViqDSx961xpRBHGt68SpACiWL4t9696qZZ"}[10m]) > 0
+        for: 0m
+        labels:
+          severity: page
+        annotations:
+          summary: "Transaction activity observed on retired compromised key {{ $labels.pubkey }}"
+          trigger: "At least one Solana transaction involving retired compromised key {{ $labels.pubkey }} was recorded in the last 10 minutes."
+          impact: "An attacker or misconfigured service may be signing or submitting transactions using a compromised key."
+          action: "Immediately pull the transaction signature on {{ $labels.pubkey }}, inspect all affected Squads Settings and vaults, verify all active policies have been rotated off 62JLk, and revoke any remaining access."
+          recovery: "Verify the transaction was analyzed, all affected accounts are secured, and no further activity occurs on {{ $labels.pubkey }}."
+
+      - alert: LoyalLegacyPolicyUsersRemaining
+        expr: loyal_retail_legacy_policy_users_remaining > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ printf \"%.0f\" $value }} Earn accounts still have legacy 62JLk policies"
+          trigger: "loyal_retail_legacy_policy_users_remaining stayed above 0 for 15 minutes."
+          impact: "Remaining users with active 62JLk-delegated Squads policies cannot be rebalanced by the new router signer until they sign atomic policy rotation."
+          action: "Track rotation burn-down progress across the affected cohort, verify POST /api/smart-accounts/earn/policy/rotate/prepare is healthy, and continue user rotation outreach until the count reaches 0."
+          recovery: "Confirm loyal_retail_legacy_policy_users_remaining reaches 0 on a fresh on-chain scan."
