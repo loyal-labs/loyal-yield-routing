@@ -64,10 +64,12 @@ class HealthTest(unittest.TestCase):
             health.check_credentials('service', 'NEW')
 
     def test_production_credential_reads_require_an_explicit_requirement_or_fallback(self):
-        # These features deliberately proxy to the legacy app, use HS256, or stay off.
+        # These features deliberately proxy to the legacy app, use HS256, stay off,
+        # or are mounted only via a temporary drop-in during key-rotation windows.
         optional = {'AUTH_JWT_RS256_PUBLIC_KEY', 'AUTH_JWT_RS256_PRIVATE_KEY', 'EARN_MAX_INVITE_CODE_HASHES',
                     'PUSH_DEBUG_SECRET', 'MIXPANEL_COHORT_WEBHOOK_SECRET', 'SOLANA_WEEK_NOTIFY_SECRET',
-                    'LIBRARY_UPLOAD_TOKEN', 'STATS_SLACK_WEBHOOK_URL', 'RESEND_API_KEY'}
+                    'LIBRARY_UPLOAD_TOKEN', 'STATS_SLACK_WEBHOOK_URL', 'RESEND_API_KEY',
+                    'MESSAGE_ENCRYPTION_KEY_PREV'}
         declared = set(' '.join([*health.CREDENTIALS.values(), *health.CRONS.values()]).split()) | optional
         reads = set()
         for directory in ('engine', 'observer', 'telegram', 'web', 'admin', 'stats'):

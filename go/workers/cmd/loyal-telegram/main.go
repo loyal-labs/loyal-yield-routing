@@ -230,10 +230,14 @@ func loadMessageCipher() (*telegram.MessageCipher, error) {
 
 func parseReencryptFlags(args []string, errOut io.Writer) (batchSize int, dryRun bool, err error) {
 	flags := flag.NewFlagSet("reencrypt-messages", flag.ContinueOnError)
-	flags.SetOutput(errOut)
+	flags.SetOutput(io.Discard)
 	batch := flags.Int("batch-size", 500, "number of bot_messages rows per keyset batch")
 	dry := flags.Bool("dry-run", false, "scan and report without updating bot_messages")
 	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) && errOut != nil {
+			flags.SetOutput(errOut)
+			flags.Usage()
+		}
 		return 0, false, &cliUsageError{err: err}
 	}
 	if flags.NArg() != 0 {
@@ -243,6 +247,18 @@ func parseReencryptFlags(args []string, errOut io.Writer) (batchSize int, dryRun
 		return 0, false, &cliUsageError{err: fmt.Errorf("reencrypt-messages: --batch-size must be positive, got %d", *batch)}
 	}
 	return *batch, *dry, nil
+}
+
+func emitReencryptReport(out io.Writer, report telegram.ReencryptReport, runErr error) error {
+	if runErr == nil || errors.Is(runErr, telegram.ErrUndecryptableMessages) {
+		if writeErr := json.NewEncoder(out).Encode(report); writeErr != nil {
+			if runErr != nil {
+				return runErr
+			}
+			return writeErr
+		}
+	}
+	return runErr
 }
 
 func runReencrypt(ctx context.Context, args []string, out io.Writer) error {
@@ -265,15 +281,7 @@ func runReencrypt(ctx context.Context, args []string, out io.Writer) error {
 	defer pool.Close()
 
 	report, runErr := telegram.ReencryptBotMessages(ctx, pool, messageCipher, batchSize, dryRun)
-	if runErr == nil || report.Scanned > 0 {
-		if writeErr := json.NewEncoder(out).Encode(report); writeErr != nil {
-			if runErr != nil {
-				return runErr
-			}
-			return writeErr
-		}
-	}
-	return runErr
+	return emitReencryptReport(out, report, runErr)
 }
 
 func main() {

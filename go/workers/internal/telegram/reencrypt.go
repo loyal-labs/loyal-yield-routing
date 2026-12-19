@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
+
+// ErrUndecryptableMessages indicates the scan finished with one or more invalid or undecryptable rows.
+var ErrUndecryptableMessages = errors.New("undecryptable row(s)")
 
 // MessageDB captures the pgxpool.Pool methods needed to scan and CAS-update bot_messages.
 type MessageDB interface {
@@ -30,19 +32,12 @@ type ReencryptReport struct {
 	RemainingFallback int `json:"remaining_fallback"`
 }
 
-type messageCursor struct {
-	createdAt time.Time
-	id        string
-	valid     bool
-}
-
 type storedBotMessage struct {
-	id        string
-	createdAt time.Time
-	raw       []byte
+	id  string
+	raw []byte
 }
 
-// ReencryptBotMessages scans public.bot_messages in (created_at, id) keyset order,
+// ReencryptBotMessages scans public.bot_messages in primary-key UUID order,
 // leaves rows already readable by the primary key untouched, and re-seals fallback
 // rows under a compare-and-swap predicate while preserving extra JSONB fields.
 func ReencryptBotMessages(ctx context.Context, db MessageDB, cipher *MessageCipher, batchSize int, dryRun bool) (ReencryptReport, error) {
@@ -57,12 +52,12 @@ func ReencryptBotMessages(ctx context.Context, db MessageDB, cipher *MessageCiph
 		return report, fmt.Errorf("batchSize must be positive, got %d", batchSize)
 	}
 
-	var cursor messageCursor
+	var afterID string
 	for {
 		if err := ctx.Err(); err != nil {
 			return report, err
 		}
-		batch, err := fetchMessageBatch(ctx, db, cursor, batchSize)
+		batch, err := fetchMessageBatch(ctx, db, afterID, batchSize)
 		if err != nil {
 			return report, err
 		}
@@ -75,15 +70,14 @@ func ReencryptBotMessages(ctx context.Context, db MessageDB, cipher *MessageCiph
 				return report, err
 			}
 		}
-		last := batch[len(batch)-1]
-		cursor = messageCursor{createdAt: last.createdAt, id: last.id, valid: true}
+		afterID = batch[len(batch)-1].id
 		if len(batch) < batchSize {
 			break
 		}
 	}
 
 	if report.Failed > 0 {
-		return report, fmt.Errorf("reencrypt-messages: %d undecryptable row(s)", report.Failed)
+		return report, fmt.Errorf("reencrypt-messages: %d %w", report.Failed, ErrUndecryptableMessages)
 	}
 	return report, nil
 }
@@ -115,6 +109,7 @@ func processMessageRow(ctx context.Context, db MessageDB, cipher *MessageCipher,
 	fields["iv"] = reSealed.IV
 	updatedJSON, err := encodeJSONNoEscape(fields)
 	if err != nil {
+		report.RemainingFallback++
 		return fmt.Errorf("marshal bot_messages %s: %w", row.id, err)
 	}
 
@@ -124,6 +119,7 @@ func processMessageRow(ctx context.Context, db MessageDB, cipher *MessageCipher,
 		WHERE id = $1::uuid AND encrypted_content = $3::jsonb`,
 		row.id, string(updatedJSON), string(row.raw))
 	if err != nil {
+		report.RemainingFallback++
 		return fmt.Errorf("update bot_messages %s: %w", row.id, err)
 	}
 	if tag.RowsAffected() == 1 {
@@ -142,6 +138,7 @@ func classifyConflictedRow(ctx context.Context, db MessageDB, cipher *MessageCip
 		return nil
 	}
 	if err != nil {
+		report.RemainingFallback++
 		return fmt.Errorf("recheck conflicted bot_messages %s: %w", id, err)
 	}
 	_, box, err := parseEncryptedPayload(currentRaw)
@@ -162,24 +159,24 @@ func classifyConflictedRow(ctx context.Context, db MessageDB, cipher *MessageCip
 	return nil
 }
 
-func fetchMessageBatch(ctx context.Context, db MessageDB, cursor messageCursor, batchSize int) ([]storedBotMessage, error) {
+func fetchMessageBatch(ctx context.Context, db MessageDB, afterID string, batchSize int) ([]storedBotMessage, error) {
 	var (
 		rows pgx.Rows
 		err  error
 	)
-	if !cursor.valid {
+	if afterID == "" {
 		rows, err = db.Query(ctx, `
-			SELECT id::text, created_at, encrypted_content
+			SELECT id::text, encrypted_content
 			FROM public.bot_messages
-			ORDER BY created_at ASC, id ASC
+			ORDER BY id ASC
 			LIMIT $1`, batchSize)
 	} else {
 		rows, err = db.Query(ctx, `
-			SELECT id::text, created_at, encrypted_content
+			SELECT id::text, encrypted_content
 			FROM public.bot_messages
-			WHERE (created_at, id) > ($1, $2::uuid)
-			ORDER BY created_at ASC, id ASC
-			LIMIT $3`, cursor.createdAt, cursor.id, batchSize)
+			WHERE id > $1::uuid
+			ORDER BY id ASC
+			LIMIT $2`, afterID, batchSize)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("scan bot_messages: %w", err)
@@ -190,7 +187,7 @@ func fetchMessageBatch(ctx context.Context, db MessageDB, cursor messageCursor, 
 	for rows.Next() {
 		var msg storedBotMessage
 		var raw []byte
-		if err := rows.Scan(&msg.id, &msg.createdAt, &raw); err != nil {
+		if err := rows.Scan(&msg.id, &raw); err != nil {
 			return nil, fmt.Errorf("scan bot_messages row: %w", err)
 		}
 		msg.raw = bytes.Clone(raw)

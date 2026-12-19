@@ -11,35 +11,44 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type fakeBotMessageRow struct {
 	id               string
-	createdAt        time.Time
 	encryptedContent []byte
 }
 
 type fakeMessageDB struct {
 	mu          sync.Mutex
 	rows        []fakeBotMessageRow
+	queryCalls  int
 	updateCalls int
+	execErr     error
 	beforeExec  func(db *fakeMessageDB, id string)
 }
 
-func (db *fakeMessageDB) insert(id string, createdAt time.Time, payload any) {
+func canonicalUUID(id string) uuid.UUID {
+	parsed, err := uuid.Parse(id)
+	if err != nil {
+		panic(fmt.Sprintf("invalid test uuid %q: %v", id, err))
+	}
+	return parsed
+}
+
+func (db *fakeMessageDB) insert(id string, payload any) {
 	db.mu.Lock()
 	defer db.mu.Unlock()
+	canonical := canonicalUUID(id).String()
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		panic(err)
 	}
 	db.rows = append(db.rows, fakeBotMessageRow{
-		id:               id,
-		createdAt:        createdAt.UTC(),
+		id:               canonical,
 		encryptedContent: raw,
 	})
 }
@@ -47,11 +56,11 @@ func (db *fakeMessageDB) insert(id string, createdAt time.Time, payload any) {
 func (db *fakeMessageDB) get(id string) (fakeBotMessageRow, bool) {
 	db.mu.Lock()
 	defer db.mu.Unlock()
+	target := canonicalUUID(id).String()
 	for _, r := range db.rows {
-		if r.id == id {
+		if r.id == target {
 			return fakeBotMessageRow{
 				id:               r.id,
-				createdAt:        r.createdAt,
 				encryptedContent: bytes.Clone(r.encryptedContent),
 			}, true
 		}
@@ -62,28 +71,35 @@ func (db *fakeMessageDB) get(id string) (fakeBotMessageRow, bool) {
 func (db *fakeMessageDB) Query(_ context.Context, sql string, args ...any) (pgx.Rows, error) {
 	db.mu.Lock()
 	defer db.mu.Unlock()
+	db.queryCalls++
+
+	if strings.Contains(sql, "created_at") {
+		return nil, fmt.Errorf("unexpected created_at reference in SQL: %s", sql)
+	}
 
 	sorted := make([]fakeBotMessageRow, len(db.rows))
 	copy(sorted, db.rows)
 	sort.Slice(sorted, func(i, j int) bool {
-		if !sorted[i].createdAt.Equal(sorted[j].createdAt) {
-			return sorted[i].createdAt.Before(sorted[j].createdAt)
-		}
-		return sorted[i].id < sorted[j].id
+		a := canonicalUUID(sorted[i].id)
+		b := canonicalUUID(sorted[j].id)
+		return bytes.Compare(a[:], b[:]) < 0
 	})
 
 	var filtered []fakeBotMessageRow
 	var limit int
-	if strings.Contains(sql, "WHERE (created_at, id) > ($1, $2::uuid)") {
-		afterTime := args[0].(time.Time).UTC()
-		afterID := args[1].(string)
-		limit = args[2].(int)
+	if strings.Contains(sql, "WHERE id > $1::uuid") {
+		afterUUID := canonicalUUID(args[0].(string))
+		limit = args[1].(int)
 		for _, r := range sorted {
-			if r.createdAt.After(afterTime) || (r.createdAt.Equal(afterTime) && r.id > afterID) {
+			rowUUID := canonicalUUID(r.id)
+			if bytes.Compare(rowUUID[:], afterUUID[:]) > 0 {
 				filtered = append(filtered, r)
 			}
 		}
 	} else {
+		if !strings.Contains(sql, "ORDER BY id ASC") {
+			return nil, fmt.Errorf("unexpected SQL ordering: %s", sql)
+		}
 		limit = args[0].(int)
 		filtered = sorted
 	}
@@ -94,7 +110,6 @@ func (db *fakeMessageDB) Query(_ context.Context, sql string, args ...any) (pgx.
 	for i, r := range filtered {
 		out[i] = fakeBotMessageRow{
 			id:               r.id,
-			createdAt:        r.createdAt,
 			encryptedContent: bytes.Clone(r.encryptedContent),
 		}
 	}
@@ -124,6 +139,9 @@ func (db *fakeMessageDB) Exec(_ context.Context, sql string, args ...any) (pgcon
 
 	db.mu.Lock()
 	defer db.mu.Unlock()
+	if db.execErr != nil {
+		return pgconn.CommandTag{}, db.execErr
+	}
 	db.updateCalls++
 	for i := range db.rows {
 		if db.rows[i].id == id {
@@ -198,8 +216,7 @@ func (r *fakeRows) Scan(dest ...any) error {
 	}
 	cur := r.rows[r.idx]
 	*(dest[0].(*string)) = cur.id
-	*(dest[1].(*time.Time)) = cur.createdAt
-	*(dest[2].(*[]byte)) = bytes.Clone(cur.encryptedContent)
+	*(dest[1].(*[]byte)) = bytes.Clone(cur.encryptedContent)
 	return nil
 }
 
@@ -234,25 +251,23 @@ func TestReencryptBotMessagesIdempotentAndPreservesFields(t *testing.T) {
 	}
 
 	db := &fakeMessageDB{}
-	baseTime := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
 
-	// Two rows share baseTime to exercise (created_at, id) tie-breaker keyset pagination.
 	id1 := "00000000-0000-0000-0000-000000000001"
 	id2 := "00000000-0000-0000-0000-000000000002"
 	id3 := "00000000-0000-0000-0000-000000000003"
 	id4 := "00000000-0000-0000-0000-000000000004"
 	id5 := "00000000-0000-0000-0000-000000000005"
 
-	db.insert(id2, baseTime, sealPayloadMap(oldCipher, "image", `{"type":"image","text":"p2"}`, map[string]any{
+	db.insert(id2, sealPayloadMap(oldCipher, "image", `{"type":"image","text":"p2"}`, map[string]any{
 		"metadata": map[string]any{"fileName": "cat.png", "duration": json.Number("12")},
 		"version":  json.Number("2"),
 	}))
-	db.insert(id1, baseTime, sealPayloadMap(newCipher, "text", `{"type":"text","text":"already primary"}`, nil))
-	db.insert(id3, baseTime.Add(time.Second), sealPayloadMap(oldCipher, "text", `{"type":"text","text":"msg3"}`, nil))
-	db.insert(id4, baseTime.Add(2*time.Second), sealPayloadMap(oldCipher, "voice", `{"type":"voice","text":"msg4"}`, map[string]any{
+	db.insert(id1, sealPayloadMap(newCipher, "text", `{"type":"text","text":"already primary"}`, nil))
+	db.insert(id3, sealPayloadMap(oldCipher, "text", `{"type":"text","text":"msg3"}`, nil))
+	db.insert(id4, sealPayloadMap(oldCipher, "voice", `{"type":"voice","text":"msg4"}`, map[string]any{
 		"tag": "a&b<c>",
 	}))
-	db.insert(id5, baseTime.Add(3*time.Second), sealPayloadMap(oldCipher, "text", `{"type":"text","text":"msg5"}`, nil))
+	db.insert(id5, sealPayloadMap(oldCipher, "text", `{"type":"text","text":"msg5"}`, nil))
 
 	origRow1, _ := db.get(id1)
 
@@ -375,15 +390,14 @@ func TestReencryptBotMessagesCASConflict(t *testing.T) {
 	dualCipher, _ := NewMessageCipherWithFallbacks(newKey, oldKey)
 
 	db := &fakeMessageDB{}
-	t0 := time.Date(2026, 12, 18, 11, 0, 0, 0, time.UTC)
 
 	idPrimaryConflict := "00000000-0000-0000-0000-000000000011"
 	idFallbackConflict := "00000000-0000-0000-0000-000000000012"
 	idNormal := "00000000-0000-0000-0000-000000000013"
 
-	db.insert(idPrimaryConflict, t0, sealPayloadMap(oldCipher, "text", `{"type":"text","text":"r1"}`, nil))
-	db.insert(idFallbackConflict, t0.Add(time.Second), sealPayloadMap(oldCipher, "text", `{"type":"text","text":"r2"}`, nil))
-	db.insert(idNormal, t0.Add(2*time.Second), sealPayloadMap(oldCipher, "text", `{"type":"text","text":"r3"}`, nil))
+	db.insert(idPrimaryConflict, sealPayloadMap(oldCipher, "text", `{"type":"text","text":"r1"}`, nil))
+	db.insert(idFallbackConflict, sealPayloadMap(oldCipher, "text", `{"type":"text","text":"r2"}`, nil))
+	db.insert(idNormal, sealPayloadMap(oldCipher, "text", `{"type":"text","text":"r3"}`, nil))
 
 	concurrentPrimaryRaw, _ := json.Marshal(sealPayloadMap(newCipher, "text", `{"type":"text","text":"r1 concurrent primary"}`, nil))
 	concurrentFallbackRaw, _ := json.Marshal(sealPayloadMap(oldCipher, "text", `{"type":"text","text":"r2 concurrent fallback"}`, nil))
@@ -437,22 +451,21 @@ func TestReencryptBotMessagesFailsClosedOnUndecryptable(t *testing.T) {
 	dualCipher, _ := NewMessageCipherWithFallbacks(newKey, oldKey)
 
 	db := &fakeMessageDB{}
-	t0 := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 
 	idOK := "00000000-0000-0000-0000-000000000021"
 	idUnknownKey := "00000000-0000-0000-0000-000000000022"
 	idMalformed := "00000000-0000-0000-0000-000000000023"
 
-	db.insert(idOK, t0, sealPayloadMap(oldCipher, "text", `{"type":"text","text":"ok"}`, nil))
-	db.insert(idUnknownKey, t0.Add(time.Second), sealPayloadMap(unknownCipher, "text", `{"type":"text","text":"bad"}`, nil))
-	db.insert(idMalformed, t0.Add(2*time.Second), map[string]any{"type": "text", "ciphertext": "abc"})
+	db.insert(idOK, sealPayloadMap(oldCipher, "text", `{"type":"text","text":"ok"}`, nil))
+	db.insert(idUnknownKey, sealPayloadMap(unknownCipher, "text", `{"type":"text","text":"bad"}`, nil))
+	db.insert(idMalformed, map[string]any{"type": "text", "ciphertext": "abc"})
 
 	origUnknown, _ := db.get(idUnknownKey)
 	origMalformed, _ := db.get(idMalformed)
 
 	report, err := ReencryptBotMessages(context.Background(), db, dualCipher, 10, false)
-	if err == nil {
-		t.Fatal("expected error when undecryptable rows exist")
+	if !errors.Is(err, ErrUndecryptableMessages) {
+		t.Fatalf("expected ErrUndecryptableMessages, got %v", err)
 	}
 	want := ReencryptReport{
 		Scanned:           3,
@@ -472,5 +485,83 @@ func TestReencryptBotMessagesFailsClosedOnUndecryptable(t *testing.T) {
 	afterMalformed, _ := db.get(idMalformed)
 	if !bytes.Equal(origMalformed.encryptedContent, afterMalformed.encryptedContent) {
 		t.Fatal("malformed row was modified")
+	}
+}
+
+func TestReencryptBotMessagesUUIDPaginationBatchSizeOne(t *testing.T) {
+	oldKey := testKeyBase64(t)
+	newKey := testKeyBase64(t)
+
+	oldCipher, _ := NewMessageCipher(oldKey)
+	newCipher, _ := NewMessageCipher(newKey)
+	dualCipher, _ := NewMessageCipherWithFallbacks(newKey, oldKey)
+
+	db := &fakeMessageDB{}
+	// Insert out of UUID order, including mixed-case hex and boundary prefixes.
+	ids := []string{
+		"ffffffff-ffff-ffff-ffff-ffffffffffff",
+		"00000000-0000-0000-0000-00000000000B",
+		"80000000-0000-0000-0000-000000000001",
+		"00000000-0000-0000-0000-00000000000a",
+		"7fffffff-ffff-ffff-ffff-ffffffffffff",
+		"00000000-0000-0000-0000-000000000001",
+	}
+	for i, id := range ids {
+		db.insert(id, sealPayloadMap(oldCipher, "text", fmt.Sprintf(`{"type":"text","text":"row-%d"}`, i), nil))
+	}
+
+	report, err := ReencryptBotMessages(context.Background(), db, dualCipher, 1, false)
+	if err != nil {
+		t.Fatalf("batchSize=1 UUID pagination failed: %v", err)
+	}
+	want := ReencryptReport{
+		Scanned:           len(ids),
+		AlreadyPrimary:    0,
+		Reencrypted:       len(ids),
+		SkippedConflict:   0,
+		Failed:            0,
+		RemainingFallback: 0,
+	}
+	if report != want {
+		t.Fatalf("report = %+v, want %+v", report, want)
+	}
+	if db.queryCalls != len(ids)+1 {
+		t.Fatalf("expected %d keyset batch queries for batchSize=1, got %d", len(ids)+1, db.queryCalls)
+	}
+	for _, id := range ids {
+		row, ok := db.get(id)
+		if !ok {
+			t.Fatalf("missing row %s", id)
+		}
+		_, box, err := parseEncryptedPayload(row.encryptedContent)
+		if err != nil {
+			t.Fatalf("row %s parse: %v", id, err)
+		}
+		if _, err := newCipher.open(box); err != nil {
+			t.Fatalf("row %s not re-encrypted: %v", id, err)
+		}
+	}
+}
+
+func TestReencryptBotMessagesUpdateErrorAccountsRemainingFallback(t *testing.T) {
+	oldKey := testKeyBase64(t)
+	newKey := testKeyBase64(t)
+
+	oldCipher, _ := NewMessageCipher(oldKey)
+	newCipher, _ := NewMessageCipher(newKey)
+	dualCipher, _ := NewMessageCipherWithFallbacks(newKey, oldKey)
+
+	db := &fakeMessageDB{
+		execErr: errors.New("cannot execute UPDATE in a read-only transaction"),
+	}
+	db.insert("00000000-0000-0000-0000-000000000001", sealPayloadMap(newCipher, "text", `{"type":"text","text":"primary"}`, nil))
+	db.insert("00000000-0000-0000-0000-000000000002", sealPayloadMap(oldCipher, "text", `{"type":"text","text":"fallback"}`, nil))
+
+	report, err := ReencryptBotMessages(context.Background(), db, dualCipher, 10, false)
+	if err == nil {
+		t.Fatal("expected UPDATE error")
+	}
+	if report.RemainingFallback != 1 {
+		t.Fatalf("RemainingFallback = %d, want 1 when fallback UPDATE fails", report.RemainingFallback)
 	}
 }

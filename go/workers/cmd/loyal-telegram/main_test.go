@@ -4,9 +4,15 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
+	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/telegram"
 )
 
 func writeCredentialFile(t *testing.T, dir, name, value string) {
@@ -80,5 +86,40 @@ func TestParseReencryptFlags(t *testing.T) {
 	}
 	if _, _, err := parseReencryptFlags([]string{"extra-arg"}, &errOut); err == nil {
 		t.Fatal("expected error for unexpected positional arg")
+	}
+
+	errOut.Reset()
+	if _, _, err := parseReencryptFlags([]string{"--bogus"}, &errOut); err == nil {
+		t.Fatal("expected error for unknown flag")
+	} else if errOut.Len() != 0 {
+		t.Fatalf("expected parseReencryptFlags not to pre-print flag parse error (would duplicate main stderr), got %q", errOut.String())
+	}
+
+	errOut.Reset()
+	if _, _, err := parseReencryptFlags([]string{"--help"}, &errOut); !errors.Is(err, flag.ErrHelp) {
+		t.Fatalf("expected flag.ErrHelp, got %v", err)
+	} else if !strings.Contains(errOut.String(), "Usage of reencrypt-messages:") {
+		t.Fatalf("expected usage text once on --help, got %q", errOut.String())
+	}
+}
+
+func TestEmitReencryptReport(t *testing.T) {
+	var out bytes.Buffer
+	dbErr := errors.New("update bot_messages: read-only")
+	err := emitReencryptReport(&out, telegram.ReencryptReport{Scanned: 1, AlreadyPrimary: 1}, dbErr)
+	if !errors.Is(err, dbErr) {
+		t.Fatalf("got err %v, want %v", err, dbErr)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("expected no JSON summary on fatal DB error, got %q", out.String())
+	}
+
+	undecryptableErr := fmt.Errorf("reencrypt-messages: 1 %w", telegram.ErrUndecryptableMessages)
+	err = emitReencryptReport(&out, telegram.ReencryptReport{Scanned: 2, Reencrypted: 1, Failed: 1}, undecryptableErr)
+	if !errors.Is(err, telegram.ErrUndecryptableMessages) {
+		t.Fatalf("got err %v, want ErrUndecryptableMessages", err)
+	}
+	if !strings.Contains(out.String(), `"failed":1`) {
+		t.Fatalf("expected JSON summary on completed scan with undecryptable rows, got %q", out.String())
 	}
 }
