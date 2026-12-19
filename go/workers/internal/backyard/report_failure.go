@@ -153,11 +153,15 @@ func confirmedFailureReason(rawErr json.RawMessage, logs []string) string {
 }
 
 func (d *Database) recoverConfirmedFailure(ctx context.Context, rpc *chain.Client, operation PersistedOperation) error {
+	delegate, err := d.delegateKey()
+	if err != nil {
+		return err
+	}
 	receipt, err := readFailureReceipt(ctx, rpc, operation.TransactionSignature)
 	if err != nil {
 		return err
 	}
-	settled, err := d.settleFinalizedFailure(ctx, operation, receipt, confirmedFailureReason(receipt.Meta.Err, receipt.Meta.LogMessages), mustKey(backyardDelegate))
+	settled, err := d.settleFinalizedFailure(ctx, operation, receipt, confirmedFailureReason(receipt.Meta.Err, receipt.Meta.LogMessages), delegate)
 	if err != nil || settled {
 		return err
 	}

@@ -16,6 +16,23 @@ func buildSimulatePersist(ctx context.Context, database *Database, rpc *chain.Cl
 	if database == nil || rpc == nil || operationID == "" {
 		return fmt.Errorf("build runtime dependencies are required")
 	}
+	signer, err := credentials.signer()
+	if err != nil {
+		return err
+	}
+	if manifest.delegate == (publicKey{}) {
+		manifest, err = manifest.withDelegate(credentials.delegate)
+		if err != nil {
+			return err
+		}
+	} else if manifest.delegate != credentials.delegate {
+		return fmt.Errorf("manifest delegate does not match signing credentials")
+	}
+	if database.delegate == (publicKey{}) {
+		database.delegate = credentials.delegate
+	} else if database.delegate != credentials.delegate {
+		return fmt.Errorf("database delegate does not match signing credentials")
+	}
 	encoded, err := jsonMarshalExpectedEffects(effects)
 	if err != nil {
 		return err
@@ -89,11 +106,7 @@ func buildSimulatePersist(ctx context.Context, database *Database, rpc *chain.Cl
 			return staleHold("looping_fee_certificate_expired")
 		}
 	}
-	signer, err := credentials.signer()
-	if err != nil {
-		return err
-	}
-	signed, err := signMessage(signer, mustKey(backyardDelegate), message, blockhash, height)
+	signed, err := signMessage(signer, credentials.delegate, message, blockhash, height)
 	if err != nil {
 		return err
 	}
@@ -222,7 +235,7 @@ func (d *Database) reconcile(ctx context.Context, manifest RouteManifest, rpc *c
 	default:
 		return nil
 	}
-	expected, err := DecodeExpectedEffects(manifest.vault, operation.ExpectedEffects)
+	expected, err := decodeExpectedEffectsOnManifest(manifest, operation.ExpectedEffects)
 	if err != nil {
 		return d.MarkManualRecovery(ctx, operation.ID, operation.Status, "invalid_expected_effects")
 	}
@@ -253,7 +266,7 @@ func (d *Database) reconcile(ctx context.Context, manifest RouteManifest, rpc *c
 			return err
 		}
 	}
-	reconciliation, effects, err := ReconcileConfirmedTransaction(manifest.vault, expected, receipt)
+	reconciliation, effects, err := reconcileConfirmedTransactionOnManifest(manifest, expected, receipt)
 	if err != nil {
 		return d.MarkManualRecovery(ctx, operation.ID, operation.Status, "exact_effect_reconciliation_failed")
 	}

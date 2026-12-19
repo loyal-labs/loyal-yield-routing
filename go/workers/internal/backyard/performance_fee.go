@@ -4,14 +4,27 @@ import (
 	"fmt"
 	"math/big"
 	"time"
+
+	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/fleet"
+	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/programs/spl"
+	"github.com/solana-foundation/solana-go/v2"
 )
 
 const (
 	feeUnitsPerMicroUSDC     int64 = (10_000 / loopingPerformanceFeeBPS) << voltrHighWaterMarkFractionBits
 	loopingPerformanceFeeBPS       = 1000
 	loopingWeeklyFeeMaxRaw   int64 = 10_000_000_000
-	loopingTreasuryUSDC            = "8SoPTUZ4tcSXHJ3M4WMV6sMCAiAb26S2H51h34Pb24Ce"
 )
+
+// loopingTreasuryUSDC is derived canonically from backyardSettingsSigner (J4dw)
+// so treasury ownership and ATA address cannot drift across authority rotations.
+var loopingTreasuryUSDC = func() string {
+	ata, err := spl.AssociatedTokenAddress(solanaKey(backyardSettingsSigner), solanaKey(fleet.USDCMint), solana.TokenProgramID)
+	if err != nil {
+		panic("invalid looping treasury USDC ATA: " + err.Error())
+	}
+	return ata.String()
+}()
 
 // ActivationSlot is the finalized zero-fee cutover. Each later version is
 // installed only by reconciliation of the exact report that published it.

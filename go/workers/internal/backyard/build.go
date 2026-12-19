@@ -84,6 +84,9 @@ func signMessage(executor ed25519.PrivateKey, expectedDelegate publicKey, messag
 	if len(executor) != ed25519.PrivateKeySize || height <= 0 {
 		return SignedTransaction{}, fmt.Errorf("invalid signing material")
 	}
+	if err := validateDelegateKey(expectedDelegate); err != nil {
+		return SignedTransaction{}, err
+	}
 	if publicKeyFromBytes(executor.Public().(ed25519.PublicKey)) != expectedDelegate {
 		return SignedTransaction{}, fmt.Errorf("executor is not the pinned Squads delegate")
 	}
@@ -98,8 +101,7 @@ func signMessage(executor ed25519.PrivateKey, expectedDelegate publicKey, messag
 
 const (
 	backyardSettings       = "5YQ78RwqukvCcykpmjmgRFmbEUeAgLpuVDxx1xNZnHD6"
-	backyardSettingsSigner = "BAqgbERmvUViqDSx961xpRBHGt68SpACiWL4t9696qZZ"
-	backyardDelegate       = "62JLkPeE4oG65LRB3W3m52RVicmYq3xFHdv7TecCsPj5"
+	backyardSettingsSigner = BackyardSettingsSigner
 )
 
 var (
@@ -296,6 +298,9 @@ func sdkInstruction(ix *solana.GenericInstruction) compiledInstruction {
 }
 
 func wrapSquadsPolicyForDelegate(v *Vault, policy, executor, expectedDelegate publicKey, constraintIndexes []byte, inner []compiledInstruction) (compiledInstruction, error) {
+	if err := validateDelegateKey(expectedDelegate); err != nil {
+		return compiledInstruction{}, err
+	}
 	if executor != expectedDelegate {
 		return compiledInstruction{}, fmt.Errorf("unrecognized Squads bridge delegate")
 	}

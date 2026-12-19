@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/big"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -232,13 +233,17 @@ func (s *Store) applyFeeBatch(ctx context.Context, from, to uint64, previous, ob
 			return errors.New("actual mint does not reconcile with opening reserve and pending assessments")
 		}
 		if !dry {
+			harvestTreasury := e.treasury
+			if harvestTreasury.IsZero() {
+				harvestTreasury = treasury
+			}
 			_, err := tx.Exec(ctx, `INSERT INTO loyal_yield.referral_earn_max_fee_harvests(signature,slot,transaction_index,treasury_lp_account,amount_lp_raw)
-VALUES($1,$2,$3,$4,$5::text::numeric)`, e.Signature, e.Slot, e.Index, treasury.String(), strconv.FormatUint(e.minted, 10))
+VALUES($1,$2,$3,$4,$5::text::numeric)`, e.Signature, e.Slot, e.Index, harvestTreasury.String(), strconv.FormatUint(e.minted, 10))
 			if err != nil {
 				return err
 			}
 			for _, a := range pending {
-				n, held, err := realizeAssessment(ctx, tx, e, a, treasury)
+				n, held, err := realizeAssessment(ctx, tx, e, a, harvestTreasury)
 				if err != nil {
 					return err
 				}
@@ -459,6 +464,14 @@ func (s *Store) retryFeeWeights(ctx context.Context) (int, int, error) {
 		return 0, 0, err
 	}
 	defer tx.Rollback(ctx)
+	tried, n, err := retryFeeWeightsTx(ctx, tx)
+	if err != nil {
+		return 0, 0, err
+	}
+	return tried, n, tx.Commit(ctx)
+}
+
+func retryFeeWeightsTx(ctx context.Context, tx pgx.Tx) (int, int, error) {
 	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock_shared(hashtextextended('referral-identity-evidence', 0))"); err != nil {
 		return 0, 0, err
 	}
@@ -471,9 +484,10 @@ func (s *Store) retryFeeWeights(ctx context.Context) (int, int, error) {
 		block            []string
 		harvest          *string
 		harvested        *uint64
+		harvestTreasury  *string
 	}
 	rows, err := tx.Query(ctx, `SELECT a.signature,a.slot,a.transaction_index,a.block_time,a.fee_lp_raw::text,a.effective_supply_raw::text,a.block_signatures,
-w.referee_app_user_id::text,w.referrer_app_user_id::text,h.signature,h.slot FROM loyal_yield.referral_earn_max_fee_weights w
+w.referee_app_user_id::text,w.referrer_app_user_id::text,h.signature,h.slot,h.treasury_lp_account FROM loyal_yield.referral_earn_max_fee_weights w
 JOIN loyal_yield.referral_earn_max_fee_assessments a ON a.signature=w.assessment_signature
 LEFT JOIN loyal_yield.referral_earn_max_fee_harvests h ON h.signature=a.harvest_signature
 WHERE w.hold_reason IS NOT NULL ORDER BY w.last_attempt_at,a.slot,a.transaction_index,w.referee_app_user_id LIMIT 16`)
@@ -483,7 +497,7 @@ WHERE w.hold_reason IS NOT NULL ORDER BY w.last_attempt_at,a.slot,a.transaction_
 	items, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (retry, error) {
 		var r retry
 		var amt, sup string
-		err := row.Scan(&r.a.Signature, &r.a.Slot, &r.a.Index, &r.a.At, &amt, &sup, &r.block, &r.referee, &r.inviter, &r.harvest, &r.harvested)
+		err := row.Scan(&r.a.Signature, &r.a.Slot, &r.a.Index, &r.a.At, &amt, &sup, &r.block, &r.referee, &r.inviter, &r.harvest, &r.harvested, &r.harvestTreasury)
 		if err == nil {
 			r.a.Amount, err = strconv.ParseUint(amt, 10, 64)
 		}
@@ -492,10 +506,6 @@ WHERE w.hold_reason IS NOT NULL ORDER BY w.last_attempt_at,a.slot,a.transaction_
 		}
 		return r, err
 	})
-	if err != nil {
-		return 0, 0, err
-	}
-	treasury, err := feeTreasury()
 	if err != nil {
 		return 0, 0, err
 	}
@@ -531,13 +541,20 @@ AND $3::text::numeric + (SELECT COALESCE(sum(shares_raw),0) FROM loyal_yield.ref
 		if tag.RowsAffected() != 1 {
 			return 0, 0, errors.New("recovered participant weights exceed vault supply")
 		}
-		if r.harvest != nil && r.harvested != nil {
-			count, _, err := realizeWeight(ctx, tx, feeEvent{FeePoint: FeePoint{Signature: *r.harvest, Slot: *r.harvested}}, r.a, treasury, o)
+		if r.harvest != nil {
+			if r.harvested == nil || r.harvestTreasury == nil {
+				return 0, 0, errors.New("harvest missing slot or treasury account")
+			}
+			harvestTreasury, err := solana.PublicKeyFromBase58(strings.TrimSpace(*r.harvestTreasury))
+			if err != nil || harvestTreasury.IsZero() {
+				return 0, 0, errors.New("invalid harvest treasury account")
+			}
+			count, _, err := realizeWeight(ctx, tx, feeEvent{FeePoint: FeePoint{Signature: *r.harvest, Slot: *r.harvested}}, r.a, harvestTreasury, o)
 			if err != nil {
 				return 0, 0, err
 			}
 			n += count
 		}
 	}
-	return len(items), n, tx.Commit(ctx)
+	return len(items), n, nil
 }

@@ -195,7 +195,11 @@ func productionLeverageDownPricer(ctx context.Context, rpc *chain.Client, view *
 		if err != nil {
 			return leverageReduction{}, err
 		}
-		message, err := compileStepMessageForDelegate(m.vault, step.Request, mustKey(backyardDelegate))
+		delegate, err := m.delegateKey()
+		if err != nil {
+			return leverageReduction{}, err
+		}
+		message, err := compileStepMessageForDelegate(m.vault, step.Request, delegate)
 		if err != nil {
 			return leverageReduction{}, err
 		}

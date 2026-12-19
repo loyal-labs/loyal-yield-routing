@@ -50,6 +50,11 @@ func (m RouteManifest) validateRolloverEffects(e ExpectedEffects) error {
 // amounts and vault balance unchanged). The accounts, read later, must agree
 // unless the debt is gone; a payoff after the renewal is not its effect.
 func (m RouteManifest) reconcileKaminoTermRollover(e ExpectedEffects, receipt ConfirmedTransactionEvidence) (Reconciliation, []byte, error) {
+	delegate, err := m.delegateKey()
+	if err != nil {
+		return Reconciliation{}, nil, err
+	}
+	delegateAddress := encodeBase58(delegate[:])
 	if err := m.validateRolloverEffects(e); err != nil {
 		return Reconciliation{}, nil, err
 	}
@@ -70,7 +75,7 @@ func (m RouteManifest) reconcileKaminoTermRollover(e ExpectedEffects, receipt Co
 	for i := range keys {
 		before, after := n.PreBalances[i], n.PostBalances[i]
 		if i == 0 {
-			if encodeBase58(keys[0][:]) != backyardDelegate || before < after || before-after != n.FeeLamports {
+			if encodeBase58(keys[0][:]) != delegateAddress || before < after || before-after != n.FeeLamports {
 				return Reconciliation{}, nil, fmt.Errorf("term rollover network fee differs")
 			}
 		} else if before != after {

@@ -35,8 +35,6 @@ import {
 } from "@/lib/yield-optimization/earn-deposit-flow.shared";
 
 const EARN_VAULT_LABEL = "Earn vault";
-const MAIN_ACCOUNT_FULL_ADDRESS =
-  "BAqgbERmvUViqDSx961xpRBHGt68SpACiWL4t9696qZZ";
 
 export type { EarnDepositReviewStage };
 export type EarnAutodepositSetupReviewStage =
@@ -857,6 +855,7 @@ export function buildEarnCleanupReviewItem(args: {
 
 export function buildEarnAutodepositSetupReviewItem(args: {
   draft: EarnAutodepositDraft;
+  mainAccountAddress?: string | null;
   preparedSetup?: SmartAccountPreparedEarnUsdcAutodepositSetup | null;
   stage?: EarnAutodepositSetupReviewStage;
 }): ApprovalReviewDisplayItem {
@@ -875,6 +874,10 @@ export function buildEarnAutodepositSetupReviewItem(args: {
   const requiresSignature = args.draft.requiresSignature ?? true;
   const autodepositFloorLabel = `${args.draft.keepAmountLabel} ${args.draft.symbol}`;
   const autodepositSweepRule = `Keep ${autodepositFloorLabel} in Main Account; move the rest to Earn`;
+  const normalizedMainAccountAddress = args.mainAccountAddress?.trim();
+  const mainAccountLabel = normalizedMainAccountAddress
+    ? `Main Account (${normalizedMainAccountAddress})`
+    : "Main Account";
   const changeRows: ApprovalReviewDisplaySection["rows"] = [
     ...(args.draft.amountChanged ?? !isEdit
       ? [
@@ -888,7 +891,7 @@ export function buildEarnAutodepositSetupReviewItem(args: {
       ? [
           {
             label: "Minimum balance",
-            value: `Keep ${args.draft.keepAmountLabel} ${args.draft.symbol} in Main Account (${MAIN_ACCOUNT_FULL_ADDRESS})`,
+            value: `Keep ${args.draft.keepAmountLabel} ${args.draft.symbol} in ${mainAccountLabel}`,
           },
         ]
       : []),
@@ -1117,7 +1120,7 @@ export function buildEarnAutodepositSetupReviewItem(args: {
               },
               {
                 label: "Minimum balance",
-                value: `Keep ${args.draft.keepAmountLabel} ${args.draft.symbol} in Main Account (${MAIN_ACCOUNT_FULL_ADDRESS})`,
+                value: `Keep ${args.draft.keepAmountLabel} ${args.draft.symbol} in ${mainAccountLabel}`,
               },
             ],
             collapsibles: [

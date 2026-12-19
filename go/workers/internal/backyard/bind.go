@@ -6,7 +6,11 @@ import (
 )
 
 func compileRequest(m RouteManifest, request any) (message []byte, blockhash string, height int64, err error) {
-	delegate, v := mustKey(backyardDelegate), m.vault
+	delegate, err := m.delegateKey()
+	if err != nil {
+		return nil, "", 0, err
+	}
+	v := m.vault
 	if a, required := requestAddAdmission(request); required {
 		if err := validateAddAdmission(m, request, a, time.Now(), func() int64 {
 			if a == nil {

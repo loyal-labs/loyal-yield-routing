@@ -15,7 +15,14 @@ import (
 )
 
 func (d *Database) recoverDisclosedWithdrawalCost(ctx context.Context, manifest RouteManifest, client *chain.Client, operation PersistedOperation) (bool, error) {
-	return d.recoverDisclosedWithdrawalCostForDelegate(ctx, manifest, client, operation, mustKey(backyardDelegate))
+	delegate, err := manifest.delegateKey()
+	if err != nil {
+		delegate, err = d.delegateKey()
+		if err != nil {
+			return false, err
+		}
+	}
+	return d.recoverDisclosedWithdrawalCostForDelegate(ctx, manifest, client, operation, delegate)
 }
 
 func (d *Database) recoverDisclosedWithdrawalCostForDelegate(ctx context.Context, manifest RouteManifest, client *chain.Client, operation PersistedOperation, delegate publicKey) (bool, error) {

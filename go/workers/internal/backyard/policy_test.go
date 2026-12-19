@@ -120,7 +120,7 @@ var loadTestPolicies = sync.OnceValues(func() (installedPolicies, error) {
 	if err != nil {
 		return nil, err
 	}
-	return findInstalledPolicies(rwa, installed)
+	return findInstalledPolicies(rwa, testBackyardDelegatePub, installed)
 })
 
 func testPolicies(t testing.TB) installedPolicies {
@@ -236,7 +236,7 @@ func encodeTestPolicy(seed uint64, p squads.Policy) (testPolicyAccountData, erro
 	le(uint64(0))
 	le(uint64(0))
 	le(uint32(1))
-	key(solanaKey(backyardDelegate))
+	key(solanaKey(testBackyardDelegate))
 	b.WriteByte(squads.FullPermissions)
 	le(uint16(1))
 	le(uint32(0))
@@ -288,6 +288,6 @@ func encodeTestPolicy(seed uint64, p squads.Policy) (testPolicyAccountData, erro
 	}
 	le(int64(0))
 	option(false)
-	key(solanaKey(backyardDelegate))
+	key(solanaKey(testBackyardDelegate))
 	return testPolicyAccountData{address: address, data: b.Bytes()}, nil
 }

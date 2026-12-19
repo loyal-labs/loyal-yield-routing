@@ -7,10 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"os"
+	"sort"
+	"strings"
 
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/fleet"
-	"sort"
-
 	"github.com/solana-foundation/solana-go/v2"
 )
 
@@ -94,7 +95,33 @@ func (r Reconciliation) Validate() error {
 	return nil
 }
 
+func manifestForReconciliation(v *Vault) (RouteManifest, error) {
+	if v == nil {
+		return RouteManifest{}, fmt.Errorf("vault is required")
+	}
+	if v.manifest.delegate != (publicKey{}) {
+		return v.manifest, nil
+	}
+	if strings.TrimSpace(os.Getenv(BackyardDelegateEnv)) == "" {
+		return v.manifest, nil
+	}
+	delegate, err := configuredDelegateKey()
+	if err != nil {
+		return RouteManifest{}, err
+	}
+	return v.manifest.withDelegate(delegate)
+}
+
 func DecodeExpectedEffects(v *Vault, data []byte) (ExpectedEffects, error) {
+	m, err := manifestForReconciliation(v)
+	if err != nil {
+		return ExpectedEffects{}, err
+	}
+	return decodeExpectedEffectsOnManifest(m, data)
+}
+
+func decodeExpectedEffectsOnManifest(m RouteManifest, data []byte) (ExpectedEffects, error) {
+	v := m.vault
 	var envelope struct {
 		Schema          string          `json:"schema"`
 		ExpectedEffects json.RawMessage `json:"expectedEffects"`
@@ -116,13 +143,13 @@ func DecodeExpectedEffects(v *Vault, data []byte) (ExpectedEffects, error) {
 		return ExpectedEffects{}, err
 	}
 	if expected.Kind == effectsKaminoInitialize || expected.Initialization != nil {
-		if err := v.manifest.validateInitializationEffects(expected); err != nil {
+		if err := m.validateInitializationEffects(expected); err != nil {
 			return ExpectedEffects{}, err
 		}
 		return expected, nil
 	}
 	if expected.Kind == effectsKaminoTermRollover || expected.Rollover != nil {
-		if err := v.manifest.validateRolloverEffects(expected); err != nil {
+		if err := m.validateRolloverEffects(expected); err != nil {
 			return ExpectedEffects{}, err
 		}
 		return expected, nil
@@ -210,6 +237,15 @@ func validateRepaymentEffects(expected ExpectedEffects) error {
 }
 
 func ReconcileConfirmedTransaction(v *Vault, expected ExpectedEffects, receipt ConfirmedTransactionEvidence) (Reconciliation, []byte, error) {
+	m, err := manifestForReconciliation(v)
+	if err != nil {
+		return Reconciliation{}, nil, err
+	}
+	return reconcileConfirmedTransactionOnManifest(m, expected, receipt)
+}
+
+func reconcileConfirmedTransactionOnManifest(m RouteManifest, expected ExpectedEffects, receipt ConfirmedTransactionEvidence) (Reconciliation, []byte, error) {
+	v := m.vault
 	if expected.PerformanceFee != nil && !receipt.Finalized {
 		return Reconciliation{}, nil, fmt.Errorf("fee publication is not finalized")
 	}
@@ -220,10 +256,10 @@ func ReconcileConfirmedTransaction(v *Vault, expected ExpectedEffects, receipt C
 		return Reconciliation{}, nil, err
 	}
 	if expected.Kind == effectsKaminoInitialize || expected.Initialization != nil {
-		return v.manifest.reconcileKaminoInitialization(expected, receipt)
+		return m.reconcileKaminoInitialization(expected, receipt)
 	}
 	if expected.Kind == effectsKaminoTermRollover || expected.Rollover != nil {
-		return v.manifest.reconcileKaminoTermRollover(expected, receipt)
+		return m.reconcileKaminoTermRollover(expected, receipt)
 	}
 	if err := validateRepaymentEffects(expected); err != nil {
 		return Reconciliation{}, nil, err

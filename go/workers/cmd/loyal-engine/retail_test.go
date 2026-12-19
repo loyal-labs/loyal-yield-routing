@@ -13,7 +13,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/backyard"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/engine"
+	"github.com/mr-tron/base58"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -237,4 +239,67 @@ func TestRetailLaneHealthSuppressesOnlyGracefulShutdownCancel(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRetailRejectsCompromisedSolanaKeys(t *testing.T) {
+	for _, compromised := range backyard.CompromisedSolanaKeys {
+		if !isCompromisedRetailKey(compromised) {
+			t.Fatalf("default denylist missed compromised key %s", compromised)
+		}
+	}
+
+	makeKey := func(b byte) (ed25519.PrivateKey, string, string) {
+		seed := make([]byte, ed25519.SeedSize)
+		seed[0] = b
+		key := ed25519.NewKeyFromSeed(seed)
+		return key, retailKeyMaterialForTest(seed), base58.Encode(key[32:])
+	}
+
+	_, delegateMat, delegatePub := makeKey(41)
+	_, feePayerMat, feePayerPub := makeKey(42)
+	_, feeOnlyMat, feeOnlyPub := makeKey(43)
+	feeOnlyJSON, err := json.Marshal([]string{feeOnlyMat})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	withDeniedPub := func(t *testing.T, denied string) {
+		t.Helper()
+		orig := isCompromisedRetailKey
+		isCompromisedRetailKey = func(address string) bool {
+			return address == denied || orig(address)
+		}
+		t.Cleanup(func() { isCompromisedRetailKey = orig })
+	}
+
+	t.Run("RETAIL_DELEGATE_KEYPAIR", func(t *testing.T) {
+		configureRetailForTest(t)
+		setCredential(t, "RETAIL_DELEGATE_KEYPAIR", delegateMat)
+		setCredential(t, "RETAIL_FEE_PAYER_KEYPAIR", delegateMat)
+		withDeniedPub(t, delegatePub)
+		if _, err := loadRetailConfig(); err == nil || !strings.Contains(err.Error(), "RETAIL_DELEGATE_KEYPAIR") || !strings.Contains(err.Error(), "compromised") {
+			t.Fatalf("compromised RETAIL_DELEGATE_KEYPAIR accepted or unclear error: %v", err)
+		}
+	})
+
+	t.Run("RETAIL_FEE_PAYER_KEYPAIR", func(t *testing.T) {
+		configureRetailForTest(t)
+		setCredential(t, "RETAIL_DELEGATE_KEYPAIR", delegateMat)
+		setCredential(t, "RETAIL_FEE_PAYER_KEYPAIR", feePayerMat)
+		withDeniedPub(t, feePayerPub)
+		if _, err := loadRetailConfig(); err == nil || !strings.Contains(err.Error(), "RETAIL_FEE_PAYER_KEYPAIR") || !strings.Contains(err.Error(), "compromised") {
+			t.Fatalf("compromised RETAIL_FEE_PAYER_KEYPAIR accepted or unclear error: %v", err)
+		}
+	})
+
+	t.Run("YIELD_ROUTE_FEE_PAYER_KEYPAIRS", func(t *testing.T) {
+		configureRetailForTest(t)
+		setCredential(t, "RETAIL_DELEGATE_KEYPAIR", delegateMat)
+		setCredential(t, "RETAIL_FEE_PAYER_KEYPAIR", delegateMat)
+		setCredential(t, "YIELD_ROUTE_FEE_PAYER_KEYPAIRS", string(feeOnlyJSON))
+		withDeniedPub(t, feeOnlyPub)
+		if _, err := loadRetailConfig(); err == nil || !strings.Contains(err.Error(), "YIELD_ROUTE_FEE_PAYER_KEYPAIRS") || !strings.Contains(err.Error(), "compromised") {
+			t.Fatalf("compromised YIELD_ROUTE_FEE_PAYER_KEYPAIRS accepted or unclear error: %v", err)
+		}
+	})
 }

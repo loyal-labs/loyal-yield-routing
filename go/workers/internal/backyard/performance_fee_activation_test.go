@@ -18,6 +18,7 @@ import (
 )
 
 func TestLoopingFeeActivationRequiresFinalizedZeroFeeAndExactPolicy(t *testing.T) {
+	t.Setenv(BackyardDelegateEnv, testBackyardDelegate)
 	const cap = 10_000_000_000
 	vault := voltrVaultFixture(t, 1_000_000_000)
 	vault.Address = looping.VoltrVault
@@ -92,7 +93,7 @@ func TestLoopingFeeActivationRequiresFinalizedZeroFeeAndExactPolicy(t *testing.T
 	binary.LittleEndian.PutUint16(vault.Data[514:], 1500)
 	checkRefused(cap, "Voltr fee")
 	binary.LittleEndian.PutUint16(vault.Data[514:], 0)
-	putKey(t, treasury.Data[32:64], backyardDelegate)
+	putKey(t, treasury.Data[32:64], testBackyardDelegate)
 	checkRefused(cap, "treasury")
 }
 

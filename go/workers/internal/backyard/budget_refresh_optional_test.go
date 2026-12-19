@@ -57,7 +57,7 @@ func TestSimulatedReserveRefreshRetriesLagWithoutWeakeningCapture(t *testing.T) 
 				}
 				return response(`{"jsonrpc":"2.0","id":1,"error":{"code":-32016,"message":"Minimum context slot has not been reached"}}`), nil
 			})
-			slot, accounts, err := simulateLanesReserveRefreshOptional(ctx, rwa, client, []string{PrimeUSDCLaneID}, []string{bridgeVault}, nil, 41)
+			slot, accounts, err := simulateLanesReserveRefreshOptional(ctx, rwa, client, testBackyardDelegatePub, []string{PrimeUSDCLaneID}, []string{bridgeVault}, nil, 41)
 			if scenario == "catches up" {
 				if err != nil || calls != 3 || slot != 43 || len(accounts) != 1 || accounts[0].Lamports != 9 {
 					t.Fatalf("catchup failed: calls=%d slot=%d accounts=%v err=%v", calls, slot, accounts, err)
@@ -101,7 +101,7 @@ func TestSimulatedReserveRefreshOptionalCapturePreservesPinnedAbsence(t *testing
 		}
 		switch payload.Method {
 		case "getLatestBlockhash":
-			return response(`{"jsonrpc":"2.0","id":1,"result":{"context":{"slot":41},"value":{"blockhash":"` + backyardDelegate + `","lastValidBlockHeight":100}}}`), nil
+			return response(`{"jsonrpc":"2.0","id":1,"result":{"context":{"slot":41},"value":{"blockhash":"` + testBackyardDelegate + `","lastValidBlockHeight":100}}}`), nil
 		case "simulateTransaction":
 			populated := `{"owner":"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA","lamports":9,"data":["AQ==","base64"],"executable":false}`
 			body := `{"jsonrpc":"2.0","id":1,"result":{"context":{"slot":43},"value":{"err":null,"accounts":[null,` + populated + `,null]}}}`
@@ -112,7 +112,7 @@ func TestSimulatedReserveRefreshOptionalCapturePreservesPinnedAbsence(t *testing
 		}
 	})
 	addresses := []string{budgetClockAddress, bridgeVault, bridgeStrategy}
-	slot, accounts, err := simulateLanesReserveRefreshOptional(context.Background(), rwa, client, []string{PrimeUSDCLaneID}, addresses, []string{budgetClockAddress, bridgeStrategy}, 41)
+	slot, accounts, err := simulateLanesReserveRefreshOptional(context.Background(), rwa, client, testBackyardDelegatePub, []string{PrimeUSDCLaneID}, addresses, []string{budgetClockAddress, bridgeStrategy}, 41)
 	if err != nil || slot != 43 {
 		t.Fatalf("slot=%d err=%v", slot, err)
 	}
@@ -151,7 +151,7 @@ func TestSimulatedReserveRefreshCaptureStaysFailClosed(t *testing.T) {
 				}
 				switch payload.Method {
 				case "getLatestBlockhash":
-					return response(`{"jsonrpc":"2.0","id":1,"result":{"context":{"slot":41},"value":{"blockhash":"` + backyardDelegate + `","lastValidBlockHeight":100}}}`), nil
+					return response(`{"jsonrpc":"2.0","id":1,"result":{"context":{"slot":41},"value":{"blockhash":"` + testBackyardDelegate + `","lastValidBlockHeight":100}}}`), nil
 				case "simulateTransaction":
 					populated := `{"owner":"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA","lamports":9,"data":["AQ==","base64"],"executable":false}`
 					values := []string{populated, populated}
@@ -166,9 +166,9 @@ func TestSimulatedReserveRefreshCaptureStaysFailClosed(t *testing.T) {
 			addresses := []string{budgetClockAddress, bridgeVault}
 			var captureErr error
 			if testCase.optional {
-				_, _, captureErr = simulateLanesReserveRefreshOptional(context.Background(), rwa, client, []string{PrimeUSDCLaneID}, addresses, []string{budgetClockAddress}, 41)
+				_, _, captureErr = simulateLanesReserveRefreshOptional(context.Background(), rwa, client, testBackyardDelegatePub, []string{PrimeUSDCLaneID}, addresses, []string{budgetClockAddress}, 41)
 			} else {
-				_, _, captureErr = simulateLanesReserveRefreshOptional(context.Background(), rwa, client, []string{PrimeUSDCLaneID}, addresses, nil, 41)
+				_, _, captureErr = simulateLanesReserveRefreshOptional(context.Background(), rwa, client, testBackyardDelegatePub, []string{PrimeUSDCLaneID}, addresses, nil, 41)
 			}
 			var hold *PreSendHold
 			if !errors.As(captureErr, &hold) || holdCause(hold) != "price_refresh_capture_incomplete" {
@@ -193,7 +193,7 @@ func TestSimulatedReserveRefreshMessageCarriesCaptureAccounts(t *testing.T) {
 			t.Fatalf("decode request: %v", err)
 		}
 		if payload.Method == "getLatestBlockhash" {
-			return response(`{"jsonrpc":"2.0","id":1,"result":{"context":{"slot":41},"value":{"blockhash":"` + backyardDelegate + `","lastValidBlockHeight":100}}}`), nil
+			return response(`{"jsonrpc":"2.0","id":1,"result":{"context":{"slot":41},"value":{"blockhash":"` + testBackyardDelegate + `","lastValidBlockHeight":100}}}`), nil
 		}
 		if payload.Method != "simulateTransaction" {
 			t.Fatalf("unexpected RPC method %q", payload.Method)
@@ -236,7 +236,7 @@ func TestSimulatedReserveRefreshMessageCarriesCaptureAccounts(t *testing.T) {
 		body2 := `{"jsonrpc":"2.0","id":1,"result":{"context":{"slot":43},"value":{"err":null,"accounts":[` + populated + `,null]}}}`
 		return response(body2), nil
 	})
-	slot, accounts, err := simulateLanesReserveRefreshOptional(context.Background(), rwa, client, []string{PrimeUSDCLaneID}, []string{bridgeVault, budgetClockAddress}, []string{budgetClockAddress}, 41)
+	slot, accounts, err := simulateLanesReserveRefreshOptional(context.Background(), rwa, client, testBackyardDelegatePub, []string{PrimeUSDCLaneID}, []string{bridgeVault, budgetClockAddress}, []string{budgetClockAddress}, 41)
 	if err != nil || slot != 43 {
 		t.Fatalf("slot=%d err=%v", slot, err)
 	}
@@ -309,7 +309,7 @@ func TestTwoAUTOLaneValuationRefreshSimulatesEveryReserve(t *testing.T) {
 		}
 		return response(result + `]}}}`), nil
 	})
-	slot, accounts, err := simulateRouteValuationRefresh(context.Background(), rwa, client, routes, addresses, 41)
+	slot, accounts, err := simulateRouteValuationRefresh(context.Background(), rwa, client, testBackyardDelegatePub, routes, addresses, 41)
 	if err != nil || slot != 43 || len(accounts) != len(addresses) {
 		t.Fatalf("two-lane refresh: slot=%d accounts=%d err=%v", slot, len(accounts), err)
 	}

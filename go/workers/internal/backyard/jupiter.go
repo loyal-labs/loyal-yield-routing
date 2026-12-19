@@ -37,19 +37,22 @@ func jupiterOutputFloor(out uint64, bps uint16) uint64 {
 // v1 transaction has left for the route's venue accounts once the rest of it
 // (other, which names the swap's twelve fixed accounts) is counted. Jupiter
 // treats maxAccounts as a hint; a route over the budget fails to compile.
-func jupiterMaxAccounts(other []compiledInstruction) int {
-	return max(maxTransactionKeys-distinctKeys(mustKey(backyardDelegate), other), 0)
+func jupiterMaxAccounts(delegate publicKey, other []compiledInstruction) int {
+	return max(maxTransactionKeys-distinctKeys(delegate, other), 0)
 }
 
-func jupiterSwapMaxAccounts(v *Vault, lane string, action Action) (int, error) {
-	skeleton, err := jupiterSkeletonExecute(v, lane, action)
+func jupiterSwapMaxAccounts(v *Vault, delegate publicKey, lane string, action Action) (int, error) {
+	if err := validateDelegateKey(delegate); err != nil {
+		return 0, err
+	}
+	skeleton, err := jupiterSkeletonExecute(v, delegate, lane, action)
 	if err != nil {
 		return 0, err
 	}
-	return jupiterMaxAccounts([]compiledInstruction{skeleton}), nil
+	return jupiterMaxAccounts(delegate, []compiledInstruction{skeleton}), nil
 }
 
-func jupiterSkeletonExecute(v *Vault, lane string, action Action) (compiledInstruction, error) {
+func jupiterSkeletonExecute(v *Vault, delegate publicKey, lane string, action Action) (compiledInstruction, error) {
 	sourceMint, destinationMint, sourceATA, destinationATA, err := jupiterEdgeForRoute(v, action, lane)
 	if err != nil {
 		return compiledInstruction{}, err
@@ -69,7 +72,7 @@ func jupiterSkeletonExecute(v *Vault, lane string, action Action) (compiledInstr
 		{key: publicKey(jupiter.ProgramAuthority(0))}, {key: mustKey(v.squads), signer: true}, {key: mustKey(sourceATA), writable: true},
 		program(sourceMint, sourceProgram, sourceATA), program(destinationMint, destinationProgram, destinationATA), {key: mustKey(destinationATA), writable: true},
 		ro(sourceMint), ro(destinationMint), ro(sourceProgram), ro(destinationProgram), {key: publicKey(jupiter.EventAuthority)}, {key: publicKey(jupiter.ProgramID)}}}
-	return wrapSquadsPolicy(v, publicKey(sha256.Sum256([]byte("jupiter swap policy stand-in"))), mustKey(backyardDelegate), []byte{0}, inner)
+	return wrapSquadsPolicy(v, publicKey(sha256.Sum256([]byte("jupiter swap policy stand-in"))), delegate, []byte{0}, inner)
 }
 
 type JupiterSwapInstruction struct {

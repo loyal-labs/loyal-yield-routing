@@ -82,7 +82,7 @@ func TestVaultViewSubscribesOnlySelectedCustodyAndReceipts(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			connector := &fakeLaserStream{}
-			view, err := OpenView(ctx, seedChain(t, 77, nil), connector, selected.Name)
+			view, err := OpenViewForDelegate(ctx, seedChain(t, 77, nil), connector, selected.Name, testBackyardDelegate)
 			if err != nil {
 				t.Fatal(err)
 			}

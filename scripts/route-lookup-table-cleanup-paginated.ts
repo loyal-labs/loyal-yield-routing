@@ -5,7 +5,12 @@ import { AddressLookupTableAccount, PublicKey } from "@solana/web3.js";
 const LOOKUP_TABLE_PROGRAM_ID = new PublicKey("AddressLookupTab1e1111111111111111111111111");
 const LOOKUP_TABLE_AUTHORITY_OFFSET = 22;
 const DEFAULT_RPC_URL = "https://api.mainnet-beta.solana.com";
-const DEFAULT_AUTHORITY = "62JLkPeE4oG65LRB3W3m52RVicmYq3xFHdv7TecCsPj5";
+const AUTHORITY_ENV = "RETAIL_LOOKUP_AUTHORITY_PUBLIC_KEY";
+// Compromised and on-chain revoked Solana keys (2026-12-18/19). Fail closed if supplied.
+const COMPROMISED_KEYS = new Set([
+  "62JLkPeE4oG65LRB3W3m52RVicmYq3xFHdv7TecCsPj5",
+  "BAqgbERmvUViqDSx961xpRBHGt68SpACiWL4t9696qZZ",
+]);
 const U64_MAX = 18_446_744_073_709_551_615n;
 
 type Options = {
@@ -428,11 +433,23 @@ function parseArgs(values: string[]): Options {
   }
 
   if (options.authorities.length === 0) {
-    options.authorities.push(DEFAULT_AUTHORITY);
+    const envAuthority = process.env[AUTHORITY_ENV]?.trim();
+    if (!envAuthority) {
+      throw new Error(`--authority or ${AUTHORITY_ENV} is required`);
+    }
+    options.authorities.push(envAuthority);
   }
   options.authorities = [...new Set(options.authorities.map((authority) => new PublicKey(authority).toBase58()))];
+  for (const authority of options.authorities) {
+    if (COMPROMISED_KEYS.has(authority)) {
+      throw new Error(`refusing compromised/revoked authority ${authority}`);
+    }
+  }
   if (options.recipient) {
     options.recipient = new PublicKey(options.recipient).toBase58();
+    if (COMPROMISED_KEYS.has(options.recipient)) {
+      throw new Error(`refusing compromised/revoked recipient ${options.recipient}`);
+    }
   }
   return options;
 }
@@ -503,7 +520,7 @@ paginated getProgramAccountsV2, then feeds explicit --table batches into
 same-mint:alt-cleanup.
 
 Options:
-  --authority <PUBKEY>          Repeatable. Defaults to ${DEFAULT_AUTHORITY}.
+  --authority <PUBKEY>          Repeatable. Required unless ${AUTHORITY_ENV} is set (revoked legacy keys rejected).
   --recipient <PUBKEY>          Close recipient. Defaults to the sole authority in --execute mode.
   --authority-key-env <NAME>    Signing env var. Defaults to POLICY_KEYPAIR.
   --rpc-url <URL>               Defaults to SOLANA_RPC_URL, then mainnet RPC.

@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/programs/kamino"
+	"github.com/solana-foundation/solana-go/v2"
 )
 
 type KaminoInitializationRequest struct {
@@ -17,6 +18,10 @@ type KaminoInitializationRequest struct {
 }
 
 func (m RouteManifest) compileKaminoInitializationMessage(r KaminoInitializationRequest) ([]byte, error) {
+	delegate, err := m.delegateKey()
+	if err != nil {
+		return nil, err
+	}
 	v := m.vault
 	if !earnInitializerLane(r.RouteLane) {
 		return nil, staleHold("initializer_lane_unreviewed")
@@ -41,17 +46,17 @@ func (m RouteManifest) compileKaminoInitializationMessage(r KaminoInitialization
 		return nil, err
 	}
 	_, index := initializerPolicyLeg(r.RouteLane)
-	outer, err := wrapSquadsKaminoPolicy(v, policy, mustKey(backyardDelegate), mustKey(backyardDelegate), index, inner)
+	outer, err := wrapSquadsKaminoPolicy(v, policy, delegate, delegate, index, inner)
 	if err != nil {
 		return nil, err
 	}
 	// The created obligation registers with its reserves' farms in the same
 	// transaction: KLend refuses a leg on a farmed reserve without it.
 	instructions := []compiledInstruction{outer}
-	for _, f := range obligationFarms(route) {
+	for _, f := range obligationFarms(route, delegate) {
 		instructions = append(instructions, kaminoCompiled(kamino.InitObligationFarmsForReserve(f.accounts, f.mode)))
 	}
-	message, err := compileV1Message(mustKey(backyardDelegate), blockhash, instructions, executionBudget(r.RouteLane, len(instructions)))
+	message, err := compileV1Message(delegate, blockhash, instructions, executionBudget(r.RouteLane, len(instructions)))
 	if err != nil {
 		return nil, err
 	}
@@ -96,7 +101,7 @@ type obligationFarm struct {
 // obligationFarms are the farms of route's reserves, collateral first. The
 // registration is permissionless: the delegate pays the user state's rent,
 // outside the vault's policy.
-func obligationFarms(route RuntimeRoute) []obligationFarm {
+func obligationFarms(route RuntimeRoute, delegate publicKey) []obligationFarm {
 	k := route.Kamino
 	var out []obligationFarm
 	for _, f := range []struct {
@@ -106,7 +111,7 @@ func obligationFarms(route RuntimeRoute) []obligationFarm {
 		if f.farm == "" {
 			continue
 		}
-		out = append(out, obligationFarm{mode: f.mode, accounts: kamino.ObligationFarmsInitAccounts{Payer: kaminoKey(backyardDelegate), Owner: kaminoKey(k.Vault),
+		out = append(out, obligationFarm{mode: f.mode, accounts: kamino.ObligationFarmsInitAccounts{Payer: solana.PublicKey(delegate), Owner: kaminoKey(k.Vault),
 			Obligation: kaminoKey(k.Obligation), LendingMarketAuthority: kaminoKey(k.MarketAuthority), Reserve: kaminoKey(f.reserve),
 			ReserveFarmState: kaminoKey(f.farm), ObligationFarmUserState: kaminoKey(f.user), LendingMarket: kaminoKey(k.Market)}})
 	}

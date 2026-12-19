@@ -42,7 +42,7 @@ func TestProductionObserverAcquiresScopedQuotesAndPreparesReport(t *testing.T) {
 	if err != nil {
 		t.Fatal("fresh production quote was lost before report construction", err)
 	}
-	if _, err := compileBridgeMessageForDelegate(m.vault, e.Request, mustKey(backyardDelegate)); err != nil {
+	if _, err := compileBridgeMessageForDelegate(m.vault, e.Request, testBackyardDelegatePub); err != nil {
 		t.Fatal("certified report did not compile", err)
 	}
 	o.exitCosts()[PrimeUSDCLaneID].Quote.scope.vault = "mutated caller evidence"
@@ -62,7 +62,7 @@ func TestBridgeCertificateBindsFinalEconomicRequest(t *testing.T) {
 			r.AmountRaw = 0
 			r = bindBridgeRequest(r)
 		}
-		if _, err := compileBridgeMessageForDelegate(rwa, r, mustKey(backyardDelegate)); err != nil {
+		if _, err := compileBridgeMessageForDelegate(rwa, r, testBackyardDelegatePub); err != nil {
 			t.Fatal(err)
 		}
 		for _, change := range []func(*BridgeBuildRequest){func(r *BridgeBuildRequest) { r.AmountRaw = 50 }, func(r *BridgeBuildRequest) { r.Action = bridgeRestoreIdle }, func(r *BridgeBuildRequest) { r.Policy = backyardSettings }, func(r *BridgeBuildRequest) { r.Report.NAVAfterRaw++ }, func(r *BridgeBuildRequest) { r.LastValidBlockHeight++ }} {
@@ -71,7 +71,7 @@ func TestBridgeCertificateBindsFinalEconomicRequest(t *testing.T) {
 			if copied == r {
 				continue
 			}
-			if _, err := compileBridgeMessageForDelegate(rwa, copied, mustKey(backyardDelegate)); err == nil {
+			if _, err := compileBridgeMessageForDelegate(rwa, copied, testBackyardDelegatePub); err == nil {
 				t.Fatal("mutated certified bridge economics produced wire", action)
 			}
 		}

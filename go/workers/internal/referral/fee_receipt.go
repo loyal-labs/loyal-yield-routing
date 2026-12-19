@@ -28,11 +28,18 @@ type FeePoint struct {
 	At        time.Time
 }
 
-var feeAdmin = solana.MustPublicKeyFromBase58("BAqgbERmvUViqDSx961xpRBHGt68SpACiWL4t9696qZZ")
+var (
+	feeAdmin = solana.MustPublicKeyFromBase58("J4dwgp9ahWd3Mm4zjo34hx3EkLUNZiH3av9aKEqKbDJV")
+	// legacyFeeAdmin is the pre-rotation cold authority (revoked 2026-12-18/19).
+	// Retained strictly to authenticate historical finalized harvest receipts;
+	// live vault certification (fee_scan.go) and new harvests enforce feeAdmin only.
+	legacyFeeAdmin = solana.MustPublicKeyFromBase58("BAqgbERmvUViqDSx961xpRBHGt68SpACiWL4t9696qZZ")
+)
 
 type feeEvent struct {
 	FeePoint
 	kind                                           string
+	treasury                                       solana.PublicKey
 	supplyBefore, supplyAfter, fee, minted, burned uint64
 	accBefore, accAfter, dead                      uint64 // deposit only
 	owners                                         []feeOwner
@@ -89,7 +96,7 @@ func feeCalls(e chain.Execution) ([]feeCall, error) {
 
 // Authenticate Program data against the actual invoked program, accounts,
 // instruction discriminator and successful runtime call frame.
-func decodeFeeEvent(e chain.Execution, p FeePoint, treasury solana.PublicKey) (feeEvent, error) {
+func decodeFeeEvent(e chain.Execution, p FeePoint) (feeEvent, error) {
 	out := feeEvent{FeePoint: p}
 	if e.Transaction == nil || e.Err != nil || e.Slot != p.Slot || len(e.Transaction.Signatures) == 0 || e.Transaction.Signatures[0].String() != p.Signature {
 		return out, errors.New("unmatched finalized transaction")
@@ -224,12 +231,25 @@ func decodeFeeEvent(e chain.Execution, p FeePoint, treasury solana.PublicKey) (f
 			return out, errors.New("withdrawal has unclassified fee or supply effects")
 		}
 	case feeDisc(c.data, "global:harvest_fee") && feeDisc(payload, "event:HarvestFeeEvent"):
-		if len(payload) != 192 || !key(2, feeAdmin) || !key(5, earnmax.Vault) || !key(6, earnmax.LPMint) || !key(9, treasury) || !key(11, solana.TokenProgramID) || !field(40, earnmax.Vault) || !field(104, feeAdmin) || u(176) != 0 || u(184) != 0 {
+		recipients, err := acceptedFeeRecipients()
+		if err != nil {
+			return out, err
+		}
+		var matched *feeRecipient
+		for i := range recipients {
+			r := &recipients[i]
+			if key(2, r.admin) && key(9, r.treasury) && field(104, r.admin) {
+				matched = r
+				break
+			}
+		}
+		if len(payload) != 192 || matched == nil || !key(5, earnmax.Vault) || !key(6, earnmax.LPMint) || !key(11, solana.TokenProgramID) || !field(40, earnmax.Vault) || u(176) != 0 || u(184) != 0 {
 			return out, errors.New("harvest recipient, vault or fee split mismatch")
 		}
 		out.kind = "harvest"
+		out.treasury = matched.treasury
 		out.minted = u(168)
-		if err := verifyFeeMint(e, calls, treasury, out.minted); err != nil {
+		if err := verifyFeeMintForAdmin(e, calls, matched.admin, matched.treasury, out.minted); err != nil {
 			return out, err
 		}
 	default:
@@ -270,9 +290,22 @@ func decodeFeeEvent(e chain.Execution, p FeePoint, treasury solana.PublicKey) (f
 }
 
 func verifyFeeMint(e chain.Execution, calls []feeCall, treasury solana.PublicKey, amount uint64) error {
+	recipients, err := acceptedFeeRecipients()
+	if err != nil {
+		return err
+	}
+	for _, r := range recipients {
+		if r.treasury == treasury {
+			return verifyFeeMintForAdmin(e, calls, r.admin, treasury, amount)
+		}
+	}
+	return errors.New("harvest treasury token identity mismatch")
+}
+
+func verifyFeeMintForAdmin(e chain.Execution, calls []feeCall, admin, treasury solana.PublicKey, amount uint64) error {
 	pre, post := e.Pre[treasury], e.Post[treasury]
 	for _, side := range []map[solana.PublicKey]chain.TokenBalance{e.Pre, e.Post} {
-		if t, ok := side[treasury]; ok && (t.Program != solana.TokenProgramID || t.Mint != earnmax.LPMint || t.Owner != feeAdmin) {
+		if t, ok := side[treasury]; ok && (t.Program != solana.TokenProgramID || t.Mint != earnmax.LPMint || t.Owner != admin) {
 			return errors.New("harvest treasury token identity mismatch")
 		}
 	}
@@ -326,6 +359,30 @@ func isolatedPerformanceAssessment(valueBefore, valueAfter, supplyBefore, supply
 	}
 }
 
+type feeRecipient struct {
+	admin    solana.PublicKey
+	treasury solana.PublicKey
+}
+
+func feeTreasuryFor(admin solana.PublicKey) (solana.PublicKey, error) {
+	return spl.AssociatedTokenAddress(admin, earnmax.LPMint, solana.TokenProgramID)
+}
+
 func feeTreasury() (solana.PublicKey, error) {
-	return spl.AssociatedTokenAddress(feeAdmin, earnmax.LPMint, solana.TokenProgramID)
+	return feeTreasuryFor(feeAdmin)
+}
+
+func acceptedFeeRecipients() ([]feeRecipient, error) {
+	current, err := feeTreasuryFor(feeAdmin)
+	if err != nil {
+		return nil, err
+	}
+	legacy, err := feeTreasuryFor(legacyFeeAdmin)
+	if err != nil {
+		return nil, err
+	}
+	return []feeRecipient{
+		{admin: feeAdmin, treasury: current},
+		{admin: legacyFeeAdmin, treasury: legacy},
+	}, nil
 }

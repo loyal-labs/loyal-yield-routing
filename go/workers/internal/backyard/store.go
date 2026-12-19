@@ -62,11 +62,22 @@ const RouteProjectionUpdate = `UPDATE loyal_yield.multiply_route_states SET stat
 const PositionSnapshotInsert = `INSERT INTO loyal_yield.multiply_position_snapshots (route_key, generation, observed_slot, observed_at, strategy_key, claim_raw, collateral_raw, debt_raw, equity_usd_micros, collateral_value_usd_micros, debt_value_usd_micros, ltv_bps, forecast_apy_bps, valuation_source, valuation_slot, valuation_observed_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $4) ON CONFLICT (route_key, observed_slot) DO NOTHING`
 
 type Database struct {
-	pool   *pgxpool.Pool
-	writer bool
-	vault  *Vault
-	events map[string]*events
-	owner  string
+	pool     *pgxpool.Pool
+	writer   bool
+	vault    *Vault
+	delegate publicKey
+	events   map[string]*events
+	owner    string
+}
+
+func (d *Database) delegateKey() (publicKey, error) {
+	if d == nil {
+		return publicKey{}, fmt.Errorf("database is required")
+	}
+	if err := validateDelegateKey(d.delegate); err != nil {
+		return publicKey{}, err
+	}
+	return d.delegate, nil
 }
 
 var errWriterSessionLost = errors.New("writer session lost")
@@ -820,7 +831,11 @@ func (d *Database) PersistSigned(ctx context.Context, operationID string, signed
 	if fee.PerformanceFee == nil {
 		return persist(ctx, d.pool)
 	}
-	if err := validateSignedFeeWire(signed, simulation, mustKey(backyardDelegate)); err != nil {
+	delegate, err := d.delegateKey()
+	if err != nil {
+		return err
+	}
+	if err := validateSignedFeeWire(signed, simulation, delegate); err != nil {
 		return err
 	}
 	return d.inTx(ctx, func(tx pgx.Tx) error {

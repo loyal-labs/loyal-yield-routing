@@ -2,6 +2,7 @@ package referral
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -52,11 +53,7 @@ func TestFeeReceiptFinalizedNAVWire(t *testing.T) {
 	sig := solana.MustSignatureFromBase58("pFTyRHueuVM41inJoKttMGNYj6aGB2Y7NRu5qGgATyXrbCG8KTHK2Kj1jQW3Pg6PbGicabxBZJmnCPWnJxBgZHE")
 	e := loadFeeExecutionFixture(t, "testdata/fee-nav-471419563.json", sig)
 	point := FeePoint{Signature: sig.String(), Slot: 471419563, Index: 202, At: *e.BlockTime}
-	treasury, err := feeTreasury()
-	if err != nil {
-		t.Fatal(err)
-	}
-	event, err := decodeFeeEvent(e, point, treasury)
+	event, err := decodeFeeEvent(e, point)
 	if err != nil || event.kind != "strategy" || event.fee != 0 || event.supplyBefore != 210456986 {
 		t.Fatalf("finalized NAV: %+v %v", event, err)
 	}
@@ -76,12 +73,12 @@ func TestFeeReceiptFinalizedNAVWire(t *testing.T) {
 	binary.LittleEndian.PutUint64(raw[232:], 210457086)
 	binary.LittleEndian.PutUint64(raw[256:], binary.LittleEndian.Uint64(raw[240:])+5)
 	e.Logs[eventIx] = "Program data: " + base64.StdEncoding.EncodeToString(raw)
-	event, err = decodeFeeEvent(e, point, treasury)
+	event, err = decodeFeeEvent(e, point)
 	if err != nil || event.fee != 100 {
 		t.Fatalf("isolated assessment: %+v %v", event, err)
 	}
 	e.Logs[eventIx] = "Program data: " + base64.StdEncoding.EncodeToString(raw[:49])
-	if _, err := decodeFeeEvent(e, point, treasury); err == nil {
+	if _, err := decodeFeeEvent(e, point); err == nil {
 		t.Fatal("truncated event accepted")
 	}
 }
@@ -90,11 +87,7 @@ func TestFeeReceiptFinalizedWithdrawStrategyWire(t *testing.T) {
 	sig := solana.MustSignatureFromBase58("S5Lr83P3oV4saGyk6AzkNRbEahKTMTo1UZ2epEYLw57k4ekWse8ST6VVdcaEFgwtSQ8Uz3czoYc1EfhH5oATFSA")
 	e := loadFeeExecutionFixture(t, "testdata/fee-withdraw-strategy-475092329.json", sig)
 	point := FeePoint{Signature: sig.String(), Slot: 475092329, Index: 68, At: *e.BlockTime}
-	treasury, err := feeTreasury()
-	if err != nil {
-		t.Fatal(err)
-	}
-	event, err := decodeFeeEvent(e, point, treasury)
+	event, err := decodeFeeEvent(e, point)
 	if err != nil || event.kind != "strategy" || event.fee != 0 || event.supplyBefore != 215085214 || event.supplyAfter != 215085214 {
 		t.Fatalf("finalized withdraw_strategy: %+v %v", event, err)
 	}
@@ -130,7 +123,7 @@ func TestFeeReceiptFinalizedWithdrawStrategyWire(t *testing.T) {
 	badFeeExec := e
 	badFeeExec.Logs = append([]string(nil), e.Logs...)
 	badFeeExec.Logs[eventIx] = "Program data: " + base64.StdEncoding.EncodeToString(withFee)
-	if _, err := decodeFeeEvent(badFeeExec, point, treasury); err == nil {
+	if _, err := decodeFeeEvent(badFeeExec, point); err == nil {
 		t.Fatal("withdraw_strategy with fee increase and non-rising vault value accepted")
 	}
 
@@ -142,7 +135,7 @@ func TestFeeReceiptFinalizedWithdrawStrategyWire(t *testing.T) {
 			badMintExec.Keys[i] = solana.SystemProgramID
 		}
 	}
-	if _, err := decodeFeeEvent(badMintExec, point, treasury); err == nil {
+	if _, err := decodeFeeEvent(badMintExec, point); err == nil {
 		t.Fatal("withdraw_strategy with mismatched LP mint accepted")
 	}
 }
@@ -151,11 +144,7 @@ func TestFeeReceiptFinalizedWithdrawStrategyAssessedFeeWire(t *testing.T) {
 	sig := solana.MustSignatureFromBase58("2nrhXt2B8xx4VtWfsj1YPfW6TggrA52zDdAbYJ3gj1dHJ9poauCMb5AqjYZDz6vdajfSSvNaN6tDor1386CTLhAh")
 	e := loadFeeExecutionFixture(t, "testdata/fee-withdraw-strategy-assessed-475176164.json", sig)
 	point := FeePoint{Signature: sig.String(), Slot: 475176164, Index: 71, At: *e.BlockTime}
-	treasury, err := feeTreasury()
-	if err != nil {
-		t.Fatal(err)
-	}
-	event, err := decodeFeeEvent(e, point, treasury)
+	event, err := decodeFeeEvent(e, point)
 	if err != nil || event.kind != "strategy" || event.fee != 73 || event.supplyBefore != 215087863 || event.supplyAfter != 215087936 || event.minted != 0 || event.burned != 0 {
 		t.Fatalf("assessed withdraw_strategy: %+v %v", event, err)
 	}
@@ -177,7 +166,7 @@ func TestFeeReceiptFinalizedWithdrawStrategyAssessedFeeWire(t *testing.T) {
 	badHWMExec := e
 	badHWMExec.Logs = append([]string(nil), e.Logs...)
 	badHWMExec.Logs[eventIx] = "Program data: " + base64.StdEncoding.EncodeToString(flatHWM)
-	if _, err := decodeFeeEvent(badHWMExec, point, treasury); err == nil {
+	if _, err := decodeFeeEvent(badHWMExec, point); err == nil {
 		t.Fatal("withdraw_strategy fee assessment without rising HWM accepted")
 	}
 }
@@ -186,11 +175,7 @@ func TestFeeReceiptFinalizedRoundedSingleShareHWMWire(t *testing.T) {
 	sig := solana.MustSignatureFromBase58("VhyxNU7Hkrnv9Jfb6STJDgdzB8nSnuy3FgyozDmVssNh5dtj6XT8q59ZNZ3EUZ5gp8C6RtCf4EG1WbeWrJUdGKe")
 	e := loadFeeExecutionFixture(t, "testdata/fee-nav-rounded-hwm-479060229.json", sig)
 	point := FeePoint{Signature: sig.String(), Slot: 479060229, Index: 1, At: *e.BlockTime}
-	treasury, err := feeTreasury()
-	if err != nil {
-		t.Fatal(err)
-	}
-	event, err := decodeFeeEvent(e, point, treasury)
+	event, err := decodeFeeEvent(e, point)
 	if err != nil || event.kind != "strategy" || event.fee != 1 || event.supplyBefore != 80811983 || event.supplyAfter != 80811984 || event.minted != 0 || event.burned != 0 {
 		t.Fatalf("rounded single-share NAV assessment: %+v %v", event, err)
 	}
@@ -218,7 +203,7 @@ func TestFeeReceiptFinalizedRoundedSingleShareHWMWire(t *testing.T) {
 	// Flat HWM with >1 assessed LP share must still fail closed.
 	if _, err := decodeFeeEvent(mutate(func(b []byte) {
 		binary.LittleEndian.PutUint64(b[232:], 80811985)
-	}), point, treasury); err == nil {
+	}), point); err == nil {
 		t.Fatal("flat HWM with multi-share fee accepted")
 	}
 
@@ -227,28 +212,28 @@ func TestFeeReceiptFinalizedRoundedSingleShareHWMWire(t *testing.T) {
 		hwm := binary.LittleEndian.Uint64(b[240:]) + 50_000_000
 		binary.LittleEndian.PutUint64(b[240:], hwm)
 		binary.LittleEndian.PutUint64(b[256:], hwm)
-	}), point, treasury); err == nil {
+	}), point); err == nil {
 		t.Fatal("flat HWM below pre-fee price accepted")
 	}
 
 	// Flat HWM when post-fee share price still exceeds hwmBefore must fail closed.
 	if _, err := decodeFeeEvent(mutate(func(b []byte) {
 		binary.LittleEndian.PutUint64(b[216:], binary.LittleEndian.Uint64(b[216:])+1000)
-	}), point, treasury); err == nil {
+	}), point); err == nil {
 		t.Fatal("flat HWM despite post-fee price exceeding HWM accepted")
 	}
 
 	// Decreasing HWM must still fail closed.
 	if _, err := decodeFeeEvent(mutate(func(b []byte) {
 		binary.LittleEndian.PutUint64(b[256:], binary.LittleEndian.Uint64(b[240:])-1)
-	}), point, treasury); err == nil {
+	}), point); err == nil {
 		t.Fatal("decreasing HWM accepted")
 	}
 
 	// Non-rising vault value must still fail closed.
 	if _, err := decodeFeeEvent(mutate(func(b []byte) {
 		binary.LittleEndian.PutUint64(b[216:], binary.LittleEndian.Uint64(b[208:]))
-	}), point, treasury); err == nil {
+	}), point); err == nil {
 		t.Fatal("non-rising vault value with flat HWM accepted")
 	}
 }
@@ -452,8 +437,144 @@ func TestFeeReceiptIgnoresUnrelatedWritableVaultReference(t *testing.T) {
 		Logs: []string{"Program " + program.String() + " invoke [1]", "Program " + program.String() + " success"}},
 		Transaction: &solana.Transaction{Signatures: []solana.Signature{sig}, Message: solana.Message{
 			Instructions: []solana.CompiledInstruction{{ProgramIDIndex: 0, Accounts: []uint16{1}}}}}}
-	out, err := decodeFeeEvent(e, FeePoint{Signature: sig.String(), Slot: 5}, solana.PublicKey{})
+	out, err := decodeFeeEvent(e, FeePoint{Signature: sig.String(), Slot: 5})
 	if err != nil || out.kind != "unrelated" {
 		t.Fatalf("unrelated wallet reference = %+v, %v", out, err)
+	}
+}
+
+func TestFeeReceiptDualEpochAndLiveVaultEnforcement(t *testing.T) {
+	currentTreasury, err := feeTreasuryFor(feeAdmin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyTreasury, err := feeTreasuryFor(legacyFeeAdmin)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	buildHarvestExec := func(admin, treasury, ownerInTokenBal solana.PublicKey, amount uint64) (chain.Execution, FeePoint) {
+		sig := solana.Signature{42}
+		ixDisc := sha256.Sum256([]byte("global:harvest_fee"))
+		evDisc := sha256.Sum256([]byte("event:HarvestFeeEvent"))
+		payload := make([]byte, 192)
+		copy(payload[:8], evDisc[:8])
+		copy(payload[40:72], earnmax.Vault[:])
+		copy(payload[104:136], admin[:])
+		binary.LittleEndian.PutUint64(payload[168:], amount)
+
+		mintData := make([]byte, 9)
+		mintData[0] = 7
+		binary.LittleEndian.PutUint64(mintData[1:], amount)
+
+		// Keys layout matching harvest_fee account positions:
+		// 0: voltr.ProgramID, 1: payer, 2: manager, 3: admin (ix pos 2),
+		// 4: protocolTreasury, 5: protocol, 6: vault (ix pos 5),
+		// 7: lpMint (ix pos 6), 8: mintAuth, 9: managerATA, 10: adminATA (ix pos 9),
+		// 11: protocolATA, 12: TokenProgramID (ix pos 11)
+		keys := []solana.PublicKey{
+			voltr.ProgramID,
+			solana.PublicKey{1},
+			solana.PublicKey{2},
+			admin,
+			solana.PublicKey{4},
+			solana.PublicKey{5},
+			earnmax.Vault,
+			earnmax.LPMint,
+			solana.PublicKey{8},
+			solana.PublicKey{9},
+			treasury,
+			solana.PublicKey{11},
+			solana.TokenProgramID,
+		}
+		exec := chain.Execution{
+			Receipt: chain.Receipt{
+				Slot: 500,
+				Keys: keys,
+				Logs: []string{
+					"Program " + voltr.ProgramID.String() + " invoke [1]",
+					"Program " + solana.TokenProgramID.String() + " invoke [2]",
+					"Program " + solana.TokenProgramID.String() + " success",
+					"Program data: " + base64.StdEncoding.EncodeToString(payload),
+					"Program " + voltr.ProgramID.String() + " success",
+				},
+				Pre: map[solana.PublicKey]chain.TokenBalance{
+					treasury: {Program: solana.TokenProgramID, Mint: earnmax.LPMint, Owner: ownerInTokenBal, Amount: 10},
+				},
+				Post: map[solana.PublicKey]chain.TokenBalance{
+					treasury: {Program: solana.TokenProgramID, Mint: earnmax.LPMint, Owner: ownerInTokenBal, Amount: 10 + amount},
+				},
+			},
+			Transaction: &solana.Transaction{
+				Signatures: []solana.Signature{sig},
+				Message: solana.Message{
+					Instructions: []solana.CompiledInstruction{{
+						ProgramIDIndex: 0,
+						Accounts:       []uint16{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
+						Data:           ixDisc[:8],
+					}},
+				},
+			},
+			Inner: []rpc.InnerInstruction{{
+				Index: 0,
+				Instructions: []rpc.CompiledInstruction{{
+					ProgramIDIndex: 12,
+					Accounts:       []uint16{7, 10, 8},
+					Data:           mintData,
+					StackHeight:    2,
+				}},
+			}},
+		}
+		return exec, FeePoint{Signature: sig.String(), Slot: 500}
+	}
+
+	// Historical pre-rotation BAqg receipt is accepted.
+	legacyExec, point := buildHarvestExec(legacyFeeAdmin, legacyTreasury, legacyFeeAdmin, 55)
+	ev, err := decodeFeeEvent(legacyExec, point)
+	if err != nil || ev.kind != "harvest" || ev.minted != 55 || ev.treasury != legacyTreasury {
+		t.Fatalf("historical legacy BAqg harvest receipt rejected: ev=%+v err=%v", ev, err)
+	}
+
+	// New post-rotation J4dw receipt is accepted.
+	currentExec, point := buildHarvestExec(feeAdmin, currentTreasury, feeAdmin, 77)
+	ev, err = decodeFeeEvent(currentExec, point)
+	if err != nil || ev.kind != "harvest" || ev.minted != 77 || ev.treasury != currentTreasury {
+		t.Fatalf("current J4dw harvest receipt rejected: ev=%+v err=%v", ev, err)
+	}
+
+	// Cross-epoch mismatch (new J4dw admin paired with legacy BAqg treasury) must fail closed.
+	mixedExec, point := buildHarvestExec(feeAdmin, legacyTreasury, legacyFeeAdmin, 55)
+	if _, err := decodeFeeEvent(mixedExec, point); err == nil {
+		t.Fatal("cross-epoch admin/treasury mismatch was accepted")
+	}
+
+	// Live vault certification (fee_scan.go) MUST enforce J4dw only and reject legacy BAqg.
+	makeVaultAndMint := func(admin solana.PublicKey) (*chain.Account, *chain.Account) {
+		vault := &chain.Account{Key: earnmax.Vault, Owner: voltr.ProgramID, Lamports: 1, Data: make([]byte, voltr.VaultSize)}
+		copy(vault.Data, voltr.VaultDiscriminator[:])
+		copy(vault.Data[104:], earnmax.AssetMint[:])
+		copy(vault.Data[272:], earnmax.LPMint[:])
+		copy(vault.Data[400:], admin[:])
+		binary.LittleEndian.PutUint16(vault.Data[514:], 1500)
+		binary.LittleEndian.PutUint16(vault.Data[522:], 40)
+
+		auth, _, err := solana.FindProgramAddress([][]byte{[]byte("vault_lp_mint_auth"), earnmax.Vault[:]}, voltr.ProgramID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mint := &chain.Account{Key: earnmax.LPMint, Owner: solana.TokenProgramID, Lamports: 1, Data: make([]byte, 82)}
+		mint.Data[0] = 1
+		copy(mint.Data[4:], auth[:])
+		mint.Data[45] = 1
+		return vault, mint
+	}
+
+	liveVault, liveMint := makeVaultAndMint(feeAdmin)
+	if _, err := certifiedFeeInventory(liveVault, liveMint); err != nil {
+		t.Fatalf("live vault with J4dw admin rejected: %v", err)
+	}
+	legacyVault, liveMint := makeVaultAndMint(legacyFeeAdmin)
+	if _, err := certifiedFeeInventory(legacyVault, liveMint); err == nil {
+		t.Fatal("live vault with legacy BAqg admin was accepted")
 	}
 }

@@ -92,7 +92,7 @@ func TestExportSelectorProtocolPosition(t *testing.T) {
 	sort.Strings(keys)
 	output, err := json.MarshalIndent(map[string]any{"schema": "selector-kamino-position-probe/v1", "broadcast": false, "signatureProof": false,
 		"lane": route.Lane, "sizingSlot": slot, "sizingAccountsSHA256": hashConfirmedAccounts(accounts), "collateralSeedRaw": amount,
-		"debtSeedRaw": 100_000, "vault": bridgeVault, "delegate": backyardDelegate, "obligation": route.Kamino.Obligation,
+		"debtSeedRaw": 100_000, "vault": bridgeVault, "delegate": testBackyardDelegate, "obligation": route.Kamino.Obligation,
 		"collateralCustody": route.CollateralCustody, "debtCustody": route.DebtCustody, "addresses": keys, "policies": policies, "steps": rows}, "", "  ")
 	if err != nil {
 		t.Fatal(err)

@@ -127,7 +127,7 @@ func TestEveryRuntimeLegExecutesAtItsOwnConstraint(t *testing.T) {
 					continue
 				}
 				// A swap's output stays in the vault and pays no fee.
-				foreign := solanaKey(backyardDelegate) // not a vault custody
+				foreign := solanaKey(testBackyardDelegate) // not a vault custody
 				for name, mutate := range map[string]func(*squads.Instruction){
 					"foreign destination": func(ix *squads.Instruction) { ix.Accounts[5].PublicKey = foreign },
 					"platform fee":        func(ix *squads.Instruction) { ix.Data[jupiter.V2FeesOffset] = 1 },
@@ -254,7 +254,7 @@ func fixtureSwapRequest(t *testing.T, lane string, action Action) JupiterSwapReq
 	if err != nil {
 		t.Fatal(err)
 	}
-	maxAccounts, err := jupiterSwapMaxAccounts(rwa, lane, action)
+	maxAccounts, err := jupiterSwapMaxAccounts(rwa, testBackyardDelegatePub, lane, action)
 	if err != nil {
 		t.Fatal(err)
 	}

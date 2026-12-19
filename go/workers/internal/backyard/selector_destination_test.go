@@ -94,7 +94,7 @@ func selectorDestinationFixtureForLane(t *testing.T, lane string, tweak func([]C
 	}
 	add(exactAdaptorConfigAccount(t))
 	add(exactReportTicketAccount(t, 1))
-	for _, a := range []string{bridgeVault, backyardDelegate} {
+	for _, a := range []string{bridgeVault, testBackyardDelegate} {
 		add(ConfirmedAccount{Address: a, Owner: "11111111111111111111111111111111", Lamports: 1_000_000_000})
 	}
 	if route.DebtFarm != "" {
@@ -241,7 +241,7 @@ func TestSelectorDestinationDeclinesMissingFarmAndCustodyDrift(t *testing.T) {
 			case "farm_frozen":
 				accountAt(accounts, route.DebtFarm).Data[7361] = 1
 			case "foreign_user":
-				putKey(t, accountAt(accounts, route.ObligationDebtFarm).Data[48:80], backyardDelegate)
+				putKey(t, accountAt(accounts, route.ObligationDebtFarm).Data[48:80], testBackyardDelegate)
 			case "foreign_delegate":
 				putKey(t, accountAt(accounts, route.ObligationDebtFarm).Data[480:512], bridgeVault)
 			case "reserve_farm":

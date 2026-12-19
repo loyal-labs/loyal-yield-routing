@@ -45,7 +45,7 @@ func assertBudget(t *testing.T, name string, config solana.TransactionConfig, un
 // slots (an extra one is InvalidAccountInput, 6006).
 func TestFreshObligationEntryCompilesAsTheChainRunsIt(t *testing.T) {
 	t.Parallel()
-	delegate := mustKey(backyardDelegate)
+	delegate := testBackyardDelegatePub
 	route, err := runtimeRoute(MapleSyrupUSDCLaneID)
 	if err != nil {
 		t.Fatal(err)

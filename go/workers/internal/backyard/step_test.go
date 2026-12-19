@@ -83,7 +83,7 @@ func stepTestBuild(t *testing.T, lane string, up bool, venue int) (StepRequest, 
 		t.Fatal(err)
 	}
 	step.Close = &closing
-	message, err := buildStepMessage(rwa, step, mustKey(backyardDelegate))
+	message, err := buildStepMessage(rwa, step, testBackyardDelegatePub)
 	return step, message, err
 }
 
@@ -119,7 +119,7 @@ func stepTestExit(t *testing.T, lane string, venue int) (StepRequest, stepMessag
 	open.ObligationReserves = []string{route.Kamino.CollateralReserve}
 	swap := stepTestSwap(t, lane, SwapCollateralToStableStep, venue)
 	step := StepRequest{Open: open, Swap: &swap}
-	message, err := buildStepMessage(rwa, step, mustKey(backyardDelegate))
+	message, err := buildStepMessage(rwa, step, testBackyardDelegatePub)
 	return step, message, err
 }
 
@@ -165,7 +165,7 @@ func TestExitStepWithdrawsAndSwapsToUSDCInOneMessage(t *testing.T) {
 		}
 		closing := step.Open
 		step.Close = &closing
-		if _, err := buildStepMessage(rwa, step, mustKey(backyardDelegate)); err == nil {
+		if _, err := buildStepMessage(rwa, step, testBackyardDelegatePub); err == nil {
 			t.Fatalf("%s: a closing withdrawal compiled into an exit", lane)
 		}
 	}
@@ -281,7 +281,7 @@ func TestEveryEarnStepFitsOneV1Transaction(t *testing.T) {
 				continue
 			}
 			request, _, _ := stepTestBuild(t, lane, up, 0)
-			venue, err := stepSwapMaxAccounts(rwa, request, conversion)
+			venue, err := stepSwapMaxAccounts(rwa, testBackyardDelegatePub, request, conversion)
 			if err != nil || venue < 16 {
 				t.Fatalf("%s up=%t: route size %d: %v", lane, up, venue, err)
 			}
@@ -301,7 +301,7 @@ func TestEveryEarnStepFitsOneV1Transaction(t *testing.T) {
 			}
 		}
 		request, _, _ := stepTestExit(t, lane, 0)
-		venue, err := stepSwapMaxAccounts(rwa, request, SwapCollateralToStableStep)
+		venue, err := stepSwapMaxAccounts(rwa, testBackyardDelegatePub, request, SwapCollateralToStableStep)
 		if err != nil || venue < 16 {
 			t.Fatalf("%s exit: route size %d: %v", lane, venue, err)
 		}

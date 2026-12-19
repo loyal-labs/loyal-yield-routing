@@ -150,19 +150,36 @@ func (s *Service) allowRate(ip, bucket string) bool {
 	return lim.Allow()
 }
 
-func clientIP(r *http.Request) string {
-	if cf := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cf != "" {
-		return cf
-	}
-	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		if first, _, ok := strings.Cut(xff, ","); ok {
-			return strings.TrimSpace(first)
-		}
-		return xff
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
+func isLoopbackPeer(remoteAddr string) (host string, loopback bool) {
+	host, _, err := net.SplitHostPort(remoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		host = strings.TrimSpace(remoteAddr)
+	}
+	host = strings.Trim(host, "[]")
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return host, false
+	}
+	return host, ip.IsLoopback()
+}
+
+func clientIP(r *http.Request) string {
+	host, loopback := isLoopbackPeer(r.RemoteAddr)
+	if loopback {
+		if cf := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cf != "" {
+			if ip := net.ParseIP(cf); ip != nil {
+				return ip.String()
+			}
+		}
+		xffValues := r.Header.Values("X-Forwarded-For")
+		for i := len(xffValues) - 1; i >= 0; i-- {
+			parts := strings.Split(xffValues[i], ",")
+			for j := len(parts) - 1; j >= 0; j-- {
+				if ip := net.ParseIP(strings.TrimSpace(parts[j])); ip != nil && !ip.IsLoopback() {
+					return ip.String()
+				}
+			}
+		}
 	}
 	return host
 }

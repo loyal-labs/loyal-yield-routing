@@ -53,6 +53,25 @@ func loadLiveCapture(t *testing.T, path string) liveCapture {
 	if err := json.NewDecoder(z).Decode(&c); err != nil {
 		t.Fatal(err)
 	}
+	// Historical Oct 12 2026 capture predates the BAqg -> J4dw cold authority
+	// rotation; project only those legacy signer bytes onto J4dw so replay
+	// tests continue to exercise the strict live J4dw checks without weakening them.
+	rotatedAdmin := mustKey(backyardSettingsSigner)
+	rewriteLegacyAuthority := func(reads []liveRead) {
+		for i := range reads {
+			for j := range reads[i].Accounts {
+				a := &reads[i].Accounts[j]
+				if a.Address == rwa.Strategy && len(a.Data) == adaptorConfigLength && sameKey(a.Data[16+6*32:48+6*32], CompromisedLegacyAuthority) {
+					copy(a.Data[16+6*32:48+6*32], rotatedAdmin[:])
+				}
+				if a.Address == rwa.VoltrVault && len(a.Data) >= 432 && sameKey(a.Data[400:432], CompromisedLegacyAuthority) {
+					copy(a.Data[400:432], rotatedAdmin[:])
+				}
+			}
+		}
+	}
+	rewriteLegacyAuthority(c.Reads)
+	rewriteLegacyAuthority(c.Refreshes)
 	return c
 }
 

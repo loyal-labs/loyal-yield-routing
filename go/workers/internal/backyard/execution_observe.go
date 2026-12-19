@@ -66,7 +66,11 @@ func prepareBridgeFromTickObservation(ctx context.Context, rpc *chain.Client, vi
 	if slot-batch.Slot > min(observationLagSlots(), adaptorMaxReportAgeSlots) {
 		return Observation{}, BridgeExecutionEvidence{}, confirmedObservationUnavailable(fmt.Errorf("tick-local bridge observation exceeded slot freshness"))
 	}
-	if observation.policies, err = observeInstalledPolicies(ctx, rpc, manifest.vault, batch.Slot); err != nil {
+	delegate, err := manifest.delegateKey()
+	if err != nil {
+		return Observation{}, BridgeExecutionEvidence{}, err
+	}
+	if observation.policies, err = observeInstalledPolicies(ctx, rpc, manifest.vault, delegate, batch.Slot); err != nil {
 		return Observation{}, BridgeExecutionEvidence{}, err
 	}
 	return prepareBridgeFromObservedAccounts(ctx, rpc, manifest, decision, observation, batch.Accounts)
@@ -138,7 +142,11 @@ func prepareBridgeFromObservedAccounts(ctx context.Context, rpc *chain.Client, m
 			return Observation{}, BridgeExecutionEvidence{}, err
 		}
 		if decision.Action == PayPerformanceFee {
-			installed, err := installedFeePolicy(ctx, rpc, v, observation.Snapshot.Slot, f.WeeklyCapRaw)
+			delegate, err := manifest.delegateKey()
+			if err != nil {
+				return Observation{}, BridgeExecutionEvidence{}, err
+			}
+			installed, err := installedFeePolicy(ctx, rpc, v, delegate, observation.Snapshot.Slot, f.WeeklyCapRaw)
 			if err != nil {
 				return Observation{}, BridgeExecutionEvidence{}, err
 			}
@@ -276,8 +284,11 @@ func prepareKaminoFromTickObservation(ctx context.Context, rpc *chain.Client, vi
 		return Observation{}, KaminoExecutionEvidence{}, fmt.Errorf("invalid Kamino evidence request")
 	}
 	prepareStart, accounts := time.Now(), observation.routeBatch.Accounts
-	var err error
-	if observation.policies, err = observeInstalledPolicies(ctx, rpc, manifest.vault, observation.Snapshot.Slot); err != nil {
+	delegate, err := manifest.delegateKey()
+	if err != nil {
+		return Observation{}, KaminoExecutionEvidence{}, err
+	}
+	if observation.policies, err = observeInstalledPolicies(ctx, rpc, manifest.vault, delegate, observation.Snapshot.Slot); err != nil {
 		return Observation{}, KaminoExecutionEvidence{}, err
 	}
 	route, err := manifest.route(decision.StrategyKey)

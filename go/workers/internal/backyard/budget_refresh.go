@@ -54,7 +54,7 @@ func budgetReserveRefreshInstructionsForLanes(v *Vault, lanes []string) ([]compi
 	return instructions, nil
 }
 
-func simulateLanesReserveRefreshOptional(ctx context.Context, v *Vault, c *chain.Client, lanes []string, addresses, optional []string, minimumSlot int64) (int64, []ConfirmedAccount, error) {
+func simulateLanesReserveRefreshOptional(ctx context.Context, v *Vault, c *chain.Client, feePayer publicKey, lanes []string, addresses, optional []string, minimumSlot int64) (int64, []ConfirmedAccount, error) {
 	instructions, err := budgetReserveRefreshInstructionsForLanes(v, lanes)
 	if err != nil {
 		return 0, nil, err
@@ -63,14 +63,17 @@ func simulateLanesReserveRefreshOptional(ctx context.Context, v *Vault, c *chain
 	for _, address := range optional {
 		allowed[address] = struct{}{}
 	}
-	return simulateBudgetRefreshInstructionsWithOptional(ctx, c, instructions, addresses, allowed, minimumSlot)
+	return simulateBudgetRefreshInstructionsWithOptional(ctx, c, feePayer, instructions, addresses, allowed, minimumSlot)
 }
 
-func simulateBudgetRefreshInstructions(ctx context.Context, c *chain.Client, instructions []compiledInstruction, addresses []string, minimumSlot int64) (int64, []ConfirmedAccount, error) {
-	return simulateBudgetRefreshInstructionsWithOptional(ctx, c, instructions, addresses, nil, minimumSlot)
+func simulateBudgetRefreshInstructions(ctx context.Context, c *chain.Client, feePayer publicKey, instructions []compiledInstruction, addresses []string, minimumSlot int64) (int64, []ConfirmedAccount, error) {
+	return simulateBudgetRefreshInstructionsWithOptional(ctx, c, feePayer, instructions, addresses, nil, minimumSlot)
 }
 
-func simulateBudgetRefreshInstructionsWithOptional(ctx context.Context, c *chain.Client, instructions []compiledInstruction, addresses []string, optional map[string]struct{}, minimumSlot int64) (int64, []ConfirmedAccount, error) {
+func simulateBudgetRefreshInstructionsWithOptional(ctx context.Context, c *chain.Client, feePayer publicKey, instructions []compiledInstruction, addresses []string, optional map[string]struct{}, minimumSlot int64) (int64, []ConfirmedAccount, error) {
+	if err := validateDelegateKey(feePayer); err != nil {
+		return 0, nil, err
+	}
 	for _, instruction := range instructions {
 		if instruction.program != publicKey(kamino.ProgramID) || !bytesEqual(instruction.data, kamino.RefreshReserveDiscriminator[:]) || len(instruction.accounts) != 6 {
 			return 0, nil, staleHold("invalid_price_refresh_instruction")
@@ -83,7 +86,6 @@ func simulateBudgetRefreshInstructionsWithOptional(ctx context.Context, c *chain
 	// capture address rides along as a read-only static key. The fee payer is
 	// already a message key; capture adds no signer, no write permission, and
 	// no new instruction.
-	feePayer := mustKey(backyardDelegate)
 	capture := make([]publicKey, 0, len(addresses))
 	seenCapture := map[publicKey]bool{}
 	for _, address := range addresses {

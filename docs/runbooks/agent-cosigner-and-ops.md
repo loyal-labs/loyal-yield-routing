@@ -34,7 +34,9 @@ aws kms create-alias \
   --target-key-id <NEXT_KEY_ID>
 ```
 
-### Narrow IAM Policy (Attach ONLY to `loyal-main` Agent Co-Signer Role)
+### Narrow IAM Policy (Attach ONLY to Dedicated Private EC2 Agent Co-Signer Role)
+
+Grant `kms:Sign` on `<ACTIVE_KEY_ID>` **ONLY** — never include `<NEXT_KEY_ID>` in `kms:Sign` while it is in standby. Only promote `<NEXT_KEY_ID>` into `kms:Sign` during an approved key-rotation change, and bind every KMS call to the private VPC Interface Endpoint via `aws:SourceVpce`.
 
 ```json
 {
@@ -49,21 +51,26 @@ aws kms create-alias \
       "Resource": [
         "arn:aws:kms:us-east-1:026852303320:key/<ACTIVE_KEY_ID>",
         "arn:aws:kms:us-east-1:026852303320:key/<NEXT_KEY_ID>"
-      ]
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:SourceVpce": "vpce-<KMS_VPCE_ID>"
+        }
+      }
     },
     {
-      "Sid": "LoyalAgentCoSignerSignOnly",
+      "Sid": "LoyalAgentCoSignerSignActiveOnly",
       "Effect": "Allow",
       "Action": [
         "kms:Sign"
       ],
       "Resource": [
-        "arn:aws:kms:us-east-1:026852303320:key/<ACTIVE_KEY_ID>",
-        "arn:aws:kms:us-east-1:026852303320:key/<NEXT_KEY_ID>"
+        "arn:aws:kms:us-east-1:026852303320:key/<ACTIVE_KEY_ID>"
       ],
       "Condition": {
         "StringEquals": {
-          "kms:SigningAlgorithm": "ED25519_SHA_512"
+          "kms:SigningAlgorithm": "ED25519_SHA_512",
+          "aws:SourceVpce": "vpce-<KMS_VPCE_ID>"
         }
       }
     }
@@ -71,7 +78,14 @@ aws kms create-alias \
 }
 ```
 
-Ensure CloudTrail data events are enabled on KMS `Sign` calls so every co-signed Solana message is audited independently of Postgres.
+### Dedicated Private EC2 Placement & CloudTrail KMS Alarms
+
+- **Dedicated Private EC2 Placement:** Run `loyal-agent-mcp.service` on a dedicated private EC2 instance in an isolated private subnet (never co-located on public-facing application hosts or shared worker boxes). Route all KMS traffic over a private AWS KMS Interface VPC Endpoint (`vpce-<KMS_VPCE_ID>`) enforced by the `aws:SourceVpce` IAM and KMS key-policy condition. Disable public SSH; administer via AWS Systems Manager Session Manager only, and bind `loyal-agent-mcp.service` strictly to `127.0.0.1:10085` behind the local TLS/reverse-proxy loopback listener (non-loopback `CF-Connecting-IP` / `X-Forwarded-For` headers are ignored by `clientIP`).
+- **CloudTrail KMS Data-Event Alarms:** Enable CloudTrail data events on both `<ACTIVE_KEY_ID>` and `<NEXT_KEY_ID>` and wire EventBridge / CloudWatch alarms to page on-call immediately for:
+  1. Any `kms:Sign` event targeting `<NEXT_KEY_ID>` while in standby.
+  2. Any `kms:Sign` or `kms:GetPublicKey` call whose `vpcEndpointId` does not match `vpce-<KMS_VPCE_ID>` or whose caller ARN is not the dedicated private EC2 Agent Co-Signer instance role.
+  3. Any `kms:Sign` `AccessDenied` spike (> 3 events in 5 minutes) or anomalous signing burst (> 30 `kms:Sign` calls in 5 minutes).
+  4. Any control-plane mutation on either key (`kms:PutKeyPolicy`, `kms:UpdateAlias`, `kms:ScheduleKeyDeletion`, `kms:DisableKey`, `kms:EnableKey`).
 
 ## 2. Database Migrations & Grants
 
@@ -82,9 +96,10 @@ Apply migrations in order against App DB (`WEB_APP_DATABASE_URL`):
 4. `0037_agent_policies_and_internal_moves.sql` (`AgentPolicyGrants`)
 5. `0038_agent_spending_reservations.sql` (`AgentSpendingGrants`)
 
-## 3. Service Deployment (`loyal-main`) & Cloudflare DNS
+## 3. Service Deployment (Dedicated Private EC2) & Cloudflare DNS
 
-- Systemd unit: `deploy/hetzner/systemd/loyal-agent-mcp.service` (`127.0.0.1:10085`, Prometheus metrics `127.0.0.1:9109`).
+- Host placement: dedicated private EC2 instance in an isolated private subnet (never on `loyal-main`), reaching AWS KMS strictly via VPC Interface Endpoint `vpce-<KMS_VPCE_ID>`.
+- Systemd unit: `loyal-agent-mcp.service` (`127.0.0.1:10085`, Prometheus metrics `127.0.0.1:9109`).
 - Encrypted systemd credentials (`CREDENTIALS_DIRECTORY`):
   - `AGENT_MCP_TOKEN_SECRET` (32+ random bytes; signs 15m MCP HS256 JWTs)
   - `WEB_APP_DATABASE_URL`, `WEB_YIELD_DATABASE_URL`, `WEB_SOLANA_RPC_URL`
@@ -96,7 +111,7 @@ Apply migrations in order against App DB (`WEB_APP_DATABASE_URL`):
   - `AGENT_MCP_ISSUER_URL=https://mcp.askloyal.com`
   - `AGENT_MCP_RESOURCE_URL=https://mcp.askloyal.com/mcp`
   - `AGENT_MCP_APP_ORIGIN=https://app.askloyal.com`
-- Cloudflare DNS (`~/.local/bin/loyal-cf`): point `mcp.askloyal.com` to `loyal-main` Caddy/reverse-proxy terminating TLS and forwarding to `127.0.0.1:10085`.
+- Cloudflare DNS (`~/.local/bin/loyal-cf`): route `mcp.askloyal.com` through the private ingress/reverse-proxy terminating TLS and forwarding over loopback (`127.0.0.1`) to `127.0.0.1:10085` (only loopback peers are trusted for `CF-Connecting-IP` / `X-Forwarded-For`).
 
 ## 4. Monitoring & Anomaly Alerts (Prometheus `127.0.0.1:9109`)
 
@@ -116,9 +131,9 @@ Apply migrations in order against App DB (`WEB_APP_DATABASE_URL`):
 - **Platform-wide emergency halt:** Remove `AGENT_KMS_KEY_ID` (or deny `kms:Sign` on the KMS key policy) and restart `loyal-agent-mcp.service`. Read tools and user-signed Approval Screen flows continue operating with zero autonomous signing risk.
 
 ### Zero-Downtime Co-Signer Rotation (`active` -> `next`)
-1. Point new policy creation (`AGENT_KMS_KEY_ID`) to `alias/agent-cosigner-next` while keeping `alias/agent-cosigner-active` readable in IAM for existing policies.
+1. During the approved rotation window only, extend `LoyalAgentCoSignerSignActiveOnly` (with `aws:SourceVpce`) to include `<NEXT_KEY_ID>` and point new policy creation (`AGENT_KMS_KEY_ID`) to `alias/agent-cosigner-next` while keeping `alias/agent-cosigner-active` active for existing policies.
 2. Prompt active beta users (or migrate on next 30-day policy renewal) to rotate their Squads policies to the `next` public key.
-3. Once zero active rows in `agent_squads_policies` reference the old key, promote `next` -> `active` and schedule deletion of the retired KMS key (30-day waiting period).
+3. Once zero active rows in `agent_squads_policies` reference the old key, promote `next` -> `active`, remove the retired key from `kms:Sign` (and create a fresh standby `next` key with `kms:GetPublicKey` only), and schedule deletion of the retired KMS key (30-day waiting period).
 
 ### Private Beta to GA Cutover
 1. Verify zero pending anomaly alerts and healthy KMS / RPC / Push / Email telemetry.

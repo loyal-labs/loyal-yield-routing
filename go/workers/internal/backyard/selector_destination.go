@@ -35,9 +35,9 @@ func validateSelectorFarms(v *Vault, route RuntimeRoute, accounts []ConfirmedAcc
 	return nil
 }
 
-func selectorDestinationAccounts(ctx context.Context, v *Vault, rpc *chain.Client, view *View, route RuntimeRoute, minimumSlot int64) (int64, []ConfirmedAccount, KaminoPosition, error) {
+func selectorDestinationAccounts(ctx context.Context, v *Vault, rpc *chain.Client, view *View, delegate publicKey, route RuntimeRoute, minimumSlot int64) (int64, []ConfirmedAccount, KaminoPosition, error) {
 	var empty KaminoPosition
-	slot, accounts, position, err := observeSelectorDestinationBatch(ctx, v, rpc, route, minimumSlot)
+	slot, accounts, position, err := observeSelectorDestinationBatch(ctx, v, rpc, delegate, route, minimumSlot)
 	if err != nil {
 		return 0, nil, empty, err
 	}
@@ -51,19 +51,22 @@ func selectorDestinationAccounts(ctx context.Context, v *Vault, rpc *chain.Clien
 	return slot, accounts, position, nil
 }
 
-func observeSelectorDestinationBatch(ctx context.Context, v *Vault, rpc *chain.Client, route RuntimeRoute, minimumSlot int64) (int64, []ConfirmedAccount, KaminoPosition, error) {
+func observeSelectorDestinationBatch(ctx context.Context, v *Vault, rpc *chain.Client, delegate publicKey, route RuntimeRoute, minimumSlot int64) (int64, []ConfirmedAccount, KaminoPosition, error) {
 	var empty KaminoPosition
+	if err := validateDelegateKey(delegate); err != nil {
+		return 0, nil, empty, err
+	}
 	addresses := []string{route.Kamino.Market, route.Kamino.Obligation, route.Kamino.CollateralReserve, route.Kamino.DebtReserve,
 		route.Kamino.CollateralMint, route.Kamino.DebtMint, route.CollateralCustody, route.DebtCustody, route.CollateralLiquiditySupply,
 		route.DebtLiquiditySupply, route.DebtFeeReceiver, route.CollateralReceiptMint, route.CollateralReceiptSupply,
 		route.CollateralFarm, route.ObligationCollateralFarm, route.DebtFarm, route.ObligationDebtFarm,
-		budgetClockAddress, v.squads, backyardDelegate}
+		budgetClockAddress, v.squads, encodeBase58(delegate[:])}
 	if !v.trustful() {
 		addresses = append(addresses, v.Strategy, reportTicketPDA)
 	}
 	addresses = append(addresses, usdcReference.DebtReserve)
 	optional := uniqueNonzero([]string{route.Kamino.Obligation, route.ObligationCollateralFarm, route.ObligationDebtFarm})
-	slot, accounts, err := simulateLanesReserveRefreshOptional(ctx, v, rpc, []string{route.Lane}, uniqueNonzero(addresses), optional, minimumSlot)
+	slot, accounts, err := simulateLanesReserveRefreshOptional(ctx, v, rpc, delegate, []string{route.Lane}, uniqueNonzero(addresses), optional, minimumSlot)
 	if err != nil {
 		return 0, nil, empty, err
 	}

@@ -48,7 +48,11 @@ func prepareKaminoInitialization(ctx context.Context, rpc *chain.Client, manifes
 	if err != nil {
 		return o, KaminoInitializationRequest{}, err
 	}
-	if o.policies, err = observeInstalledPolicies(ctx, rpc, manifest.vault, o.Snapshot.Slot); err != nil {
+	delegate, err := manifest.delegateKey()
+	if err != nil {
+		return o, KaminoInitializationRequest{}, err
+	}
+	if o.policies, err = observeInstalledPolicies(ctx, rpc, manifest.vault, delegate, o.Snapshot.Slot); err != nil {
 		return o, KaminoInitializationRequest{}, err
 	}
 	r, err := manifest.initializationRequest(o.policies, decision.StrategyKey, blockhash, rent, compileOnlyMaximumFeeLamports)

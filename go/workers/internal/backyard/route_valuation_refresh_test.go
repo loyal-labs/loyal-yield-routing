@@ -108,7 +108,7 @@ func TestRouteValuationCaptureFreshnessRequiresIntegrity(t *testing.T) {
 		slot := minimumSlot + lag
 		accounts := []ConfirmedAccount{{Address: bridgeSquadsATA, ValuationSource: routeRefreshValuationSource, ValuationSlot: slot}}
 		addresses := []string{bridgeSquadsATA}
-		err := validateRouteValuationCapture(slot, accounts, addresses, minimumSlot)
+		err := validateRouteValuationCapture(slot, accounts, addresses, testBackyardDelegatePub, minimumSlot)
 		if lag <= observationLagSlots() {
 			if err != nil {
 				t.Fatal("fresh valid capture rejected", err)
@@ -127,7 +127,7 @@ func TestRouteValuationCaptureFreshnessRequiresIntegrity(t *testing.T) {
 			case "namespace":
 				copyAccounts[0].Address = primePRIMEUSDC.Kamino.DebtReserve
 			case "fee_payer":
-				copyAccounts[0].Address, copyAddresses[0] = backyardDelegate, backyardDelegate
+				copyAccounts[0].Address, copyAddresses[0] = testBackyardDelegate, testBackyardDelegate
 			case "duplicate":
 				copyAccounts = append(copyAccounts, accounts[0])
 				copyAddresses = append(copyAddresses, addresses[0])
@@ -136,13 +136,13 @@ func TestRouteValuationCaptureFreshnessRequiresIntegrity(t *testing.T) {
 			case "slot":
 				copyAccounts[0].ValuationSlot = slot - 1
 			}
-			if err := validateRouteValuationCapture(slot, copyAccounts, copyAddresses, minimumSlot); err == nil || transientValuationRefreshFailure(err) {
+			if err := validateRouteValuationCapture(slot, copyAccounts, copyAddresses, testBackyardDelegatePub, minimumSlot); err == nil || transientValuationRefreshFailure(err) {
 				t.Fatalf("invalid capture must fail hard even when late: lag=%d fault=%s err=%v", lag, fault, err)
 			}
 		}
 	}
 	accounts := []ConfirmedAccount{{Address: bridgeSquadsATA, ValuationSource: routeRefreshValuationSource, ValuationSlot: minimumSlot - 1}}
-	if err := validateRouteValuationCapture(minimumSlot-1, accounts, []string{bridgeSquadsATA}, minimumSlot); err == nil || transientValuationRefreshFailure(err) {
+	if err := validateRouteValuationCapture(minimumSlot-1, accounts, []string{bridgeSquadsATA}, testBackyardDelegatePub, minimumSlot); err == nil || transientValuationRefreshFailure(err) {
 		t.Fatal("regressed capture must fail hard", err)
 	}
 }
@@ -262,7 +262,7 @@ func TestRouteRefreshAgedCaptureRetriesWithoutManualStop(t *testing.T) {
 						capture[0].ValuationSource = ""
 					}
 					// Match the production refresh boundary: reject before returning accounts.
-					return 0, nil, validateRouteValuationCapture(slot, capture, addresses, min)
+					return 0, nil, validateRouteValuationCapture(slot, capture, addresses, testBackyardDelegatePub, min)
 				},
 			})
 			if malformed {

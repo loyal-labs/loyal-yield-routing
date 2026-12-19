@@ -9,13 +9,17 @@ import (
 
 const routeRefreshValuationSource = "unsigned-reserve-refresh-simulation"
 
-func simulateRouteValuationRefresh(ctx context.Context, v *Vault, c *chain.Client, routes []RuntimeRoute, addresses []string, minimumSlot int64) (int64, []ConfirmedAccount, error) {
+func simulateRouteValuationRefresh(ctx context.Context, v *Vault, c *chain.Client, delegate publicKey, routes []RuntimeRoute, addresses []string, minimumSlot int64) (int64, []ConfirmedAccount, error) {
+	if err := validateDelegateKey(delegate); err != nil {
+		return 0, nil, err
+	}
+	delegateAddress := encodeBase58(delegate[:])
 	lanes := make([]string, 0, len(routes))
 	for _, route := range routes {
 		lanes = append(lanes, route.Lane)
 	}
 	for _, address := range addresses {
-		if address == backyardDelegate {
+		if address == delegateAddress {
 			return 0, nil, fmt.Errorf("valuation capture includes simulated fee payer")
 		}
 	}
@@ -32,26 +36,30 @@ func simulateRouteValuationRefresh(ctx context.Context, v *Vault, c *chain.Clien
 	}
 	optional := optionalLifecycleObligations(v, addresses)
 	optional = append(optional, v.strategyReceipt)
-	slot, accounts, err := simulateLanesReserveRefreshOptional(ctx, v, c, lanes, addresses, optional, minimumSlot)
+	slot, accounts, err := simulateLanesReserveRefreshOptional(ctx, v, c, delegate, lanes, addresses, optional, minimumSlot)
 	if err != nil {
 		return 0, nil, err
 	}
 	for i := range accounts {
 		accounts[i].ValuationSource, accounts[i].ValuationSlot = routeRefreshValuationSource, slot
 	}
-	if err := validateRouteValuationCapture(slot, accounts, addresses, minimumSlot); err != nil {
+	if err := validateRouteValuationCapture(slot, accounts, addresses, delegate, minimumSlot); err != nil {
 		return 0, nil, err
 	}
 	return slot, accounts, nil
 }
 
-func validateRouteValuationCapture(slot int64, accounts []ConfirmedAccount, addresses []string, minimumSlot int64) error {
+func validateRouteValuationCapture(slot int64, accounts []ConfirmedAccount, addresses []string, delegate publicKey, minimumSlot int64) error {
+	if err := validateDelegateKey(delegate); err != nil {
+		return err
+	}
+	delegateAddress := encodeBase58(delegate[:])
 	if slot < minimumSlot || len(accounts) != len(addresses) {
 		return fmt.Errorf("valuation capture is incomplete or slot regressed")
 	}
 	seen := make(map[string]bool, len(addresses))
 	for i, account := range accounts {
-		if account.Address != addresses[i] || account.Address == backyardDelegate || seen[account.Address] || account.ValuationSource != routeRefreshValuationSource || account.ValuationSlot != slot {
+		if account.Address != addresses[i] || account.Address == delegateAddress || seen[account.Address] || account.ValuationSource != routeRefreshValuationSource || account.ValuationSlot != slot {
 			return fmt.Errorf("valuation capture namespace or provenance drifted")
 		}
 		seen[account.Address] = true

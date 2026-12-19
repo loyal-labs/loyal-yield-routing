@@ -74,13 +74,13 @@ func TestLoopingFeeRealWireAndPolicy(t *testing.T) {
 			t.Fatal(bad)
 		}
 	}
-	message, _, _, err := compileRequest(looping.manifest, r)
+	message, _, _, err := compileRequest(testManifest(looping), r)
 	if err != nil {
 		t.Fatal(err)
 	}
 	wire := simulationWire(message)
 	m, err := decodeV1Message(message)
-	if err != nil || len(wire) > maxTransactionBytes || m.Header.NumRequiredSignatures != 1 || m.AccountKeys[0] != solanaKey(backyardDelegate) || len(m.Instructions) != 12 {
+	if err != nil || len(wire) > maxTransactionBytes || m.Header.NumRequiredSignatures != 1 || m.AccountKeys[0] != solanaKey(testBackyardDelegate) || len(m.Instructions) != 12 {
 		t.Fatalf("wire %d bytes, %d instructions: %v", len(wire), len(m.Instructions), err)
 	}
 	decode := func(i int) squads.ExecuteSync {
@@ -94,7 +94,7 @@ func TestLoopingFeeRealWireAndPolicy(t *testing.T) {
 			outer.Accounts = append(outer.Accounts, *meta)
 		}
 		inner, err := squads.DecodeExecuteTransactionSyncV2(outer)
-		if err != nil || inner.Signer != solanaKey(backyardDelegate) || inner.AccountIndex != 2 || len(inner.Inner) != 1 {
+		if err != nil || inner.Signer != solanaKey(testBackyardDelegate) || inner.AccountIndex != 2 || len(inner.Inner) != 1 {
 			t.Fatal(inner, err)
 		}
 		return inner
@@ -162,22 +162,22 @@ func TestLoopingFeeRealWireAndPolicy(t *testing.T) {
 		report.ProgramID != voltr.ProgramID || !squads.Admits(trustfulBridgePolicies(looping)[VoltrAllocateToSquads].Constraints[trustfulDepositLeg], report, nil) {
 		t.Fatal("wrong net NAV policy", nav)
 	}
-	if _, _, _, err := compileRequest(rwa.manifest, r); err == nil {
+	if _, _, _, err := compileRequest(testManifest(rwa), r); err == nil {
 		t.Fatal("compiled payment for Earn Max")
 	}
 	changed := r
 	changed.AmountRaw++
-	if _, _, _, err := compileRequest(looping.manifest, changed); err == nil {
+	if _, _, _, err := compileRequest(testManifest(looping), changed); err == nil {
 		t.Fatal("payout escaped signing seal")
 	}
 	copied := *r.fee
 	copied.PayoutPolicy = r.Policy
 	changed = r
 	changed.fee = &copied
-	if _, _, _, err := compileRequest(looping.manifest, changed); err == nil {
+	if _, _, _, err := compileRequest(testManifest(looping), changed); err == nil {
 		t.Fatal("policy substitution escaped signing seal")
 	}
-	if err := validateSignedFeeWire(SignedTransaction{message: message, signedWire: wire}, SimulationResult{Slot: r.fee.Entry.Slot, MessageSHA256: sha256Bytes(message)}, mustKey(backyardDelegate)); err == nil {
+	if err := validateSignedFeeWire(SignedTransaction{message: message, signedWire: wire}, SimulationResult{Slot: r.fee.Entry.Slot, MessageSHA256: sha256Bytes(message)}, mustKey(testBackyardDelegate)); err == nil {
 		t.Fatal("unsigned simulation could be persisted for broadcast")
 	}
 }
@@ -231,7 +231,7 @@ func TestLoopingFeeApproved64BitCeiling(t *testing.T) {
 		t.Fatal(err)
 	}
 	admin := solanaKey(backyardSettingsSigner)
-	wire, err := (squads.PolicyApply{Settings: solanaKey(backyardSettings), RentPayer: admin, Signer: admin, Delegate: solanaKey(backyardDelegate), Seed: 40, VaultIndex: p.VaultIndex, Constraints: p.Constraints, SpendingLimits: p.SpendingLimits}).Instruction()
+	wire, err := (squads.PolicyApply{Settings: solanaKey(backyardSettings), RentPayer: admin, Signer: admin, Delegate: solanaKey(testBackyardDelegate), Seed: 40, VaultIndex: p.VaultIndex, Constraints: p.Constraints, SpendingLimits: p.SpendingLimits}).Instruction()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +263,7 @@ func TestLoopingFeeUnbookedIdleExcludedFromActualReport(t *testing.T) {
 	if gift.fee.Entry != clean.fee.Entry || gift.Report != clean.Report || gift.fee.Idle != 800 {
 		t.Fatal("unsolicited idle USDC changed the fee or reported net wealth")
 	}
-	if _, _, _, err := compileRequest(looping.manifest, gift); err != nil {
+	if _, _, _, err := compileRequest(testManifest(looping), gift); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -300,9 +300,20 @@ func NewWorker(database *Database, rpc *chain.Client, view *View, jupiterClient 
 	if _, err := credentials.signer(); err != nil {
 		return nil, err
 	}
-	state.exits = newExitQuoter(database, jupiterClient, v.manifest, state.events)
-	return &Worker{wake: make(chan struct{}, 1), routeKey: v.RouteKey, interval: config.PollInterval, manifest: v.manifest, events: state.events, holds: holdLog{events: state.events},
-		runtime: productionTickRuntime(database, rpc, view, jupiterClient, state, v.manifest, credentials)}, nil
+	if view.delegate != (publicKey{}) && view.delegate != credentials.delegate {
+		return nil, fmt.Errorf("Backyard view delegate does not match signing credentials")
+	}
+	if view.delegate == (publicKey{}) {
+		view.delegate = credentials.delegate
+	}
+	manifest, err := v.manifest.withDelegate(credentials.delegate)
+	if err != nil {
+		return nil, err
+	}
+	database.delegate = credentials.delegate
+	state.exits = newExitQuoter(database, jupiterClient, manifest, state.events)
+	return &Worker{wake: make(chan struct{}, 1), routeKey: v.RouteKey, interval: config.PollInterval, manifest: manifest, events: state.events, holds: holdLog{events: state.events},
+		runtime: productionTickRuntime(database, rpc, view, jupiterClient, state, manifest, credentials)}, nil
 }
 
 func (w *Worker) Tick(ctx context.Context) (tickErr error) {

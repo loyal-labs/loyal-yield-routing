@@ -45,7 +45,11 @@ func ObserveNativeSOLBudgetPrice(ctx context.Context, rpc *chain.Client, view *V
 			})))
 		}
 	}
-	slot, accounts, err := simulateBudgetRefreshInstructions(ctx, rpc, instructions, addresses, minimumSlot)
+	feePayer, err := view.delegateKey()
+	if err != nil {
+		return BudgetPrice{}, err
+	}
+	slot, accounts, err := simulateBudgetRefreshInstructions(ctx, rpc, feePayer, instructions, addresses, minimumSlot)
 	if err != nil {
 		return BudgetPrice{}, err
 	}

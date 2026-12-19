@@ -36,6 +36,11 @@ func (m RouteManifest) validateInitializationEffects(e ExpectedEffects) error {
 }
 
 func (m RouteManifest) reconcileKaminoInitialization(e ExpectedEffects, receipt ConfirmedTransactionEvidence) (Reconciliation, []byte, error) {
+	delegate, err := m.delegateKey()
+	if err != nil {
+		return Reconciliation{}, nil, err
+	}
+	delegateAddress := encodeBase58(delegate[:])
 	if err := m.validateInitializationEffects(e); err != nil {
 		return Reconciliation{}, nil, err
 	}
@@ -56,7 +61,7 @@ func (m RouteManifest) reconcileKaminoInitialization(e ExpectedEffects, receipt 
 	}
 	route, _ := m.route(r.RouteLane)
 	farms := map[string]bool{}
-	for _, f := range obligationFarms(route) {
+	for _, f := range obligationFarms(route, delegate) {
 		farms[f.accounts.ObligationFarmUserState.String()] = true
 	}
 	seenPayer, seenVault, seenObligation, seenFarms := false, false, false, 0
@@ -72,7 +77,7 @@ func (m RouteManifest) reconcileKaminoInitialization(e ExpectedEffects, receipt 
 			continue
 		}
 		switch address {
-		case backyardDelegate:
+		case delegateAddress:
 			if i != 0 || before < after {
 				return Reconciliation{}, nil, fmt.Errorf("initializer network fee differs")
 			}

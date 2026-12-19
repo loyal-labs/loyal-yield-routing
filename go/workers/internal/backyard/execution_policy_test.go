@@ -39,7 +39,7 @@ func TestExecutionAtomicPortionsKeepWithdrawSwapRepayTogether(t *testing.T) {
 	delegate := publicKeyFromBytes(key.Public().(ed25519.PublicKey))
 	for _, original := range []*Vault{rwa, looping} {
 		v := *original
-		v.ProtectExecution, v.manifest.vault = true, &v
+		v.ProtectExecution, v.manifest.vault, v.manifest.delegate = true, &v, testBackyardDelegatePub
 		for _, kind := range []StepKind{stepUp, stepDown, stepExit} {
 			for _, held := range []uint64{0, 2_000_000_000} {
 				if kind == stepUp && held != 0 {
@@ -180,7 +180,7 @@ func TestExecutionPriceRejectsInitialDiscountAndSealsBothVaultWires(t *testing.T
 	for _, original := range []*Vault{rwa, looping} {
 		v := *original
 		v.ProtectExecution = true
-		v.manifest.vault = &v
+		v.manifest.vault, v.manifest.delegate = &v, testBackyardDelegatePub
 		for _, action := range []Action{SwapCollateralToStableStep, SwapStableToCollateralStep} {
 			for _, quote := range []uint64{990_000_000, 998_000_000, 999_000_000, 1_000_000_000} {
 				t.Run(fmt.Sprintf("%s/%s/%d", v.Name, action, quote), func(t *testing.T) {
@@ -385,7 +385,7 @@ func TestPublicWithdrawalRetainsAutomaticFloorWithoutConsent(t *testing.T) {
 	if floor, _ := jupiterInstructionWireFloor(got.(JupiterSwapRequest).Instruction); floor < 999_000_000 {
 		t.Fatal("NAV sale floor missing", floor)
 	}
-	if _, _, _, err := compileRequest(rwa.manifest, got); err != nil {
+	if _, _, _, err := compileRequest(testManifest(rwa), got); err != nil {
 		t.Fatal("restored floor invalidated final wire", err)
 	}
 	if request := releaseRequestOf(rwa, o.Snapshot, d, got); request == nil || string(request.action) != "ordinary_funding" {
@@ -416,7 +416,7 @@ func TestExecutionRecoveryPrecedesNewTradePacing(t *testing.T) {
 
 func TestExecutionTickWaitsThenRequotesAndReturnsCollectedCash(t *testing.T) {
 	v := *rwa
-	v.ProtectExecution, v.manifest.vault = true, &v
+	v.ProtectExecution, v.manifest.vault, v.manifest.delegate = true, &v, testBackyardDelegatePub
 	o, _ := executionFixture(t, &v)
 	if d := Decide(o.Snapshot); d.Action != SwapCollateralToStableStep {
 		t.Fatal("fixture decision", d)

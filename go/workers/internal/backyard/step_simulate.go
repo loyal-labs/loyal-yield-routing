@@ -49,12 +49,19 @@ func RunSimulateStep(ctx context.Context, out io.Writer, rpcURL string, client *
 	if amountRaw == 0 || amountRaw > math.MaxInt64 {
 		return fmt.Errorf("amount must be a positive raw amount")
 	}
-	manifest := v.manifest
+	delegate, err := configuredDelegateKey()
+	if err != nil {
+		return err
+	}
+	manifest, err := v.manifest.withDelegate(delegate)
+	if err != nil {
+		return err
+	}
 	cluster, err := chain.New(rpcURL, 15*time.Second)
 	if err != nil {
 		return err
 	}
-	view, err := OpenView(ctx, cluster, nil, vault)
+	view, err := OpenViewForDelegate(ctx, cluster, nil, vault, encodeBase58(delegate[:]))
 	if err != nil {
 		return err
 	}
@@ -62,7 +69,7 @@ func RunSimulateStep(ctx context.Context, out io.Writer, rpcURL string, client *
 	if err != nil {
 		return err
 	}
-	slot, accounts, position, err := observeSelectorDestinationBatch(ctx, v, cluster, route, viewSlot)
+	slot, accounts, position, err := observeSelectorDestinationBatch(ctx, v, cluster, delegate, route, viewSlot)
 	if err != nil {
 		return err
 	}
@@ -74,7 +81,7 @@ func RunSimulateStep(ctx context.Context, out io.Writer, rpcURL string, client *
 	if err != nil {
 		return err
 	}
-	policies, err := observeInstalledPolicies(ctx, cluster, v, viewSlot)
+	policies, err := observeInstalledPolicies(ctx, cluster, v, delegate, viewSlot)
 	if err != nil {
 		return err
 	}
@@ -90,7 +97,7 @@ func RunSimulateStep(ctx context.Context, out io.Writer, rpcURL string, client *
 	if err != nil {
 		return err
 	}
-	step, err := buildStepMessage(v, evidence.Request, mustKey(backyardDelegate))
+	step, err := buildStepMessage(v, evidence.Request, delegate)
 	if err != nil {
 		return err
 	}

@@ -29,6 +29,7 @@ import (
 // above S wait until S reaches their slot.
 type View struct {
 	vault     *Vault
+	delegate  publicKey
 	rpc       *chain.Client
 	connector stream.Connector
 	fixed     []string
@@ -102,16 +103,30 @@ const (
 // treat any slot an account carries above the label as the future, and each
 // read is the finalized state of its own slot, all within a second.
 func OpenView(ctx context.Context, client *chain.Client, connector stream.Connector, vault string) (*View, error) {
+	delegate, err := ConfiguredDelegatePublicKey()
+	if err != nil {
+		return nil, err
+	}
+	return OpenViewForDelegate(ctx, client, connector, vault, delegate)
+}
+
+// OpenViewForDelegate opens the vault view bound to an explicitly validated,
+// non-compromised delegated executor public key.
+func OpenViewForDelegate(ctx context.Context, client *chain.Client, connector stream.Connector, vault, delegate string) (*View, error) {
 	selected, err := findVault(vault)
 	if err != nil {
 		return nil, err
 	}
-	fixed := viewAddresses(selected)
+	delegateKey, err := parseDelegateKey(delegate)
+	if err != nil {
+		return nil, err
+	}
+	fixed := viewAddresses(selected, delegateKey)
 	seed, err := readViewSeed(ctx, client, fixed, selected)
 	if err != nil {
 		return nil, err
 	}
-	v := &View{vault: selected, rpc: client, connector: connector, fixed: fixed, ctx: ctx, now: time.Now,
+	v := &View{vault: selected, delegate: delegateKey, rpc: client, connector: connector, fixed: fixed, ctx: ctx, now: time.Now,
 		accounts: seed.accounts, receipts: seed.receipts, advanced: make(chan struct{}), seedLow: seed.low, seedHigh: seed.high}
 	if connector == nil {
 		v.through = v.seedHigh
@@ -121,13 +136,23 @@ func OpenView(ctx context.Context, client *chain.Client, connector stream.Connec
 	return v, err
 }
 
+func (v *View) delegateKey() (publicKey, error) {
+	if v == nil {
+		return publicKey{}, fmt.Errorf("account view is required")
+	}
+	if err := validateDelegateKey(v.delegate); err != nil {
+		return publicKey{}, err
+	}
+	return v.delegate, nil
+}
+
 // viewAddresses is every fixed account a vault's route-catalog lane observes,
 // prices, builds or admits against, plus the pinned program
 // identity accounts. The stream bills by the byte, so no oracle or AMM pool
 // is among them.
-func viewAddresses(v *Vault) []string {
+func viewAddresses(v *Vault, delegate publicKey) []string {
 	addresses := []string{reportTicketPDA, budgetClockAddress, voltr.ProgramID.String(), fsj27Program, voltrProgramDataAddress, adaptorProgramDataAddress,
-		backyardDelegate, solana.SysVarRentPubkey.String(), solana.SystemProgramID.String(), fleet.USDCMint, budgetSOLReserve, budgetWrappedSOLMint}
+		encodeBase58(delegate[:]), solana.SysVarRentPubkey.String(), solana.SystemProgramID.String(), fleet.USDCMint, budgetSOLReserve, budgetWrappedSOLMint}
 	metadata, _ := kamino.UserMetadataAddress(kaminoKey(v.squads))
 	addresses = append(addresses, v.Adaptor, v.squads, metadata.String())
 	for _, route := range v.routes {

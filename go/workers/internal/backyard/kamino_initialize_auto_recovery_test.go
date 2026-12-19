@@ -50,7 +50,7 @@ func newAutoInitializerRecoveryFixture(t *testing.T) autoInitializerRecoveryFixt
 	for i := 0; i < count; i++ {
 		pre[i], post[i] = 1, 1
 		switch encodeBase58(keys[i][:]) {
-		case backyardDelegate:
+		case testBackyardDelegate:
 			pre[i], post[i] = 1_000_000, 995_000
 		case bridgeVault:
 			pre[i], post[i] = 100_000_000, 100_000_000-r.RentLamports
@@ -86,15 +86,15 @@ func TestAutoInitializerReconcilesFinalizedReceiptThroughManifest(t *testing.T) 
 	if err != nil || reconciled.Validate() != nil || reconciled.ConfirmedSlot != 77 || !json.Valid(body) {
 		t.Fatalf("bound reconciliation failed: %+v %v", reconciled, err)
 	}
-	viaDispatch, _, err := ReconcileConfirmedTransaction(f.manifest.vault, f.effects, f.receipt)
+	viaDispatch, _, err := reconcileConfirmedTransactionOnManifest(f.manifest, f.effects, f.receipt)
 	if err != nil || viaDispatch != reconciled {
 		t.Fatalf("manifest reconciliation dispatch drifted: %+v %v", viaDispatch, err)
 	}
-	decoded, err := DecodeExpectedEffects(f.manifest.vault, f.raw)
+	decoded, err := decodeExpectedEffectsOnManifest(f.manifest, f.raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = ReconcileConfirmedTransaction(f.manifest.vault, decoded, f.receipt); err != nil {
+	if _, _, err = reconcileConfirmedTransactionOnManifest(f.manifest, decoded, f.receipt); err != nil {
 		t.Fatalf("decoded AUTO effects refused through the same manifest: %v", err)
 	}
 
@@ -137,10 +137,43 @@ func TestAutoInitializerReconcilesFinalizedReceiptThroughManifest(t *testing.T) 
 		t.Run(drift.name, func(t *testing.T) {
 			mutated := newAutoInitializerRecoveryFixture(t)
 			drift.mutate(&mutated)
-			if _, _, err := ReconcileConfirmedTransaction(mutated.manifest.vault, mutated.effects, mutated.receipt); err == nil {
+			if _, _, err := reconcileConfirmedTransactionOnManifest(mutated.manifest, mutated.effects, mutated.receipt); err == nil {
 				t.Fatal("drifted AUTO initializer reconciled")
 			}
 		})
+	}
+}
+
+func TestExportedReconciliationWrappersUseConfiguredDelegate(t *testing.T) {
+	f := newAutoInitializerRecoveryFixture(t)
+
+	// Without BACKYARD_DELEGATE_PUBLIC_KEY, Kamino initialization fails closed.
+	t.Setenv(BackyardDelegateEnv, "")
+	if _, err := DecodeExpectedEffects(rwa, f.raw); err == nil {
+		t.Fatal("DecodeExpectedEffects accepted Kamino init without configured delegate")
+	}
+	if _, _, err := ReconcileConfirmedTransaction(rwa, f.effects, f.receipt); err == nil {
+		t.Fatal("ReconcileConfirmedTransaction accepted Kamino init without configured delegate")
+	}
+
+	// With a compromised delegate configured, both wrappers fail closed.
+	t.Setenv(BackyardDelegateEnv, CompromisedLegacyDelegate)
+	if _, err := DecodeExpectedEffects(rwa, f.raw); err == nil {
+		t.Fatal("DecodeExpectedEffects accepted compromised delegate")
+	}
+	if _, _, err := ReconcileConfirmedTransaction(rwa, f.effects, f.receipt); err == nil {
+		t.Fatal("ReconcileConfirmedTransaction accepted compromised delegate")
+	}
+
+	// With the configured fresh delegate, both exported wrappers succeed.
+	t.Setenv(BackyardDelegateEnv, testBackyardDelegate)
+	decoded, err := DecodeExpectedEffects(rwa, f.raw)
+	if err != nil {
+		t.Fatalf("DecodeExpectedEffects failed with configured delegate: %v", err)
+	}
+	reconciled, body, err := ReconcileConfirmedTransaction(rwa, decoded, f.receipt)
+	if err != nil || reconciled.Validate() != nil || reconciled.ConfirmedSlot != 77 || !json.Valid(body) {
+		t.Fatalf("ReconcileConfirmedTransaction failed with configured delegate: %+v %v", reconciled, err)
 	}
 }
 
@@ -277,7 +310,7 @@ func TestAutoInitializerObserveBindsPersistedWireThroughManifest(t *testing.T) {
 			})
 			got, err := f.manifest.observeFinalizedKaminoInitialization(context.Background(), rpc, f.request, op)
 			if err == nil {
-				_, _, err = ReconcileConfirmedTransaction(f.manifest.vault, f.effects, got)
+				_, _, err = reconcileConfirmedTransactionOnManifest(f.manifest, f.effects, got)
 			}
 			if (err == nil) != (drift == "") {
 				t.Fatalf("drift=%s err=%v", drift, err)

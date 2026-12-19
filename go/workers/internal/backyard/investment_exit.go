@@ -507,7 +507,11 @@ func (p lanePricer) investmentExitQuoteEvidence(ctx context.Context, lane string
 	if err != nil {
 		return investmentQuote{}, staleHoldFrom(err, investmentExitUnavailable)
 	}
-	maxAccounts, err := jupiterSwapMaxAccounts(p.manifest.vault, lane, action)
+	delegate, err := p.manifest.delegateKey()
+	if err != nil {
+		return investmentQuote{}, staleHoldFrom(err, investmentExitUnavailable)
+	}
+	maxAccounts, err := jupiterSwapMaxAccounts(p.manifest.vault, delegate, lane, action)
 	if err != nil {
 		return investmentQuote{}, staleHoldFrom(err, investmentExitUnavailable)
 	}

@@ -273,10 +273,6 @@ func feeRange(ctx context.Context, c *chain.Client, from, to uint64, oldHead str
 	if !matched || newHead == "" {
 		return nil, nil, "", errors.New("previous finalized vault marker missing from archive interval")
 	}
-	treasury, err := feeTreasury()
-	if err != nil {
-		return nil, nil, "", err
-	}
 	slotCounts := make(map[uint64]int, len(rows))
 	for _, r := range rows {
 		slotCounts[r.Slot]++
@@ -315,7 +311,7 @@ func feeRange(ctx context.Context, c *chain.Client, from, to uint64, oldHead str
 				continue
 			}
 			p := FeePoint{Signature: v.Signature.String(), Slot: v.Slot, At: *e.BlockTime}
-			ev, err := decodeFeeEvent(*e, p, treasury)
+			ev, err := decodeFeeEvent(*e, p)
 			if err != nil {
 				return nil, nil, "", fmt.Errorf("slot %d sig %s: %w", v.Slot, v.Signature, err)
 			}

@@ -20,6 +20,7 @@ func TestDecodeSettingsWithNonzeroAllocationTail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Historical pre-rotation signer encoded in the slot 462478471 mainnet fixture above (revoked 2026-12-18/19).
 	wantSigner := solana.MustPublicKeyFromBase58("BAqgbERmvUViqDSx961xpRBHGt68SpACiWL4t9696qZZ")
 	if got.Threshold != 1 || len(got.Signers) != 1 || got.Signers[0].Key != wantSigner || got.Signers[0].Permissions != 7 || got.PolicySeed == nil || *got.PolicySeed != 258 {
 		t.Fatalf("settings differ from canonical SDK: %+v", got)

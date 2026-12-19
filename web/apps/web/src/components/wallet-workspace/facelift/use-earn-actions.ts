@@ -2208,7 +2208,10 @@ export function useEarnActions(deps: {
       earnToast.begin("autodeposit-setup");
       earnToast.loading("Waiting for approval");
       const approvalPromise = requestApproval(
-        buildEarnAutodepositSetupReviewItem({ draft: setupReviewDraft })
+        buildEarnAutodepositSetupReviewItem({
+          draft: setupReviewDraft,
+          mainAccountAddress: walletAddress,
+        })
       );
       captureBrowserLoadingMetricAfterPaint({
         flowId: tracker.flowId,
@@ -2441,6 +2444,7 @@ export function useEarnActions(deps: {
       requestApproval,
       setAutodepositOverride,
       smartAccountData,
+      walletAddress,
     ]
   );
 

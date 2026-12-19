@@ -295,7 +295,7 @@ func autoCandidateStack(t *testing.T, slot int64, extra func([]ConfirmedAccount)
 		batch = append(batch, a)
 	}
 	ensure(ConfirmedAccount{Address: bridgeVault, Owner: "11111111111111111111111111111111", Lamports: 1_000_000_000})
-	ensure(ConfirmedAccount{Address: backyardDelegate, Owner: "11111111111111111111111111111111", Lamports: 1_000_000_000})
+	ensure(ConfirmedAccount{Address: testBackyardDelegate, Owner: "11111111111111111111111111111111", Lamports: 1_000_000_000})
 	// The full position observation fetches each reserve's configured oracle
 	// accounts. Serve exact dummies for precisely the keys the reserves name,
 	// derived through the production decoder.

@@ -222,8 +222,11 @@ func prepareHastraFromTickObservation(ctx context.Context, rpc *chain.Client, vi
 		return Observation{}, HastraExecutionEvidence{}, fmt.Errorf("invalid Hastra evidence request")
 	}
 	prepareStart, accounts, v := time.Now(), observation.routeBatch.Accounts, manifest.vault
-	var err error
-	if observation.policies, err = observeInstalledPolicies(ctx, rpc, v, observation.Snapshot.Slot); err != nil {
+	delegate, err := manifest.delegateKey()
+	if err != nil {
+		return Observation{}, HastraExecutionEvidence{}, err
+	}
+	if observation.policies, err = observeInstalledPolicies(ctx, rpc, v, delegate, observation.Snapshot.Slot); err != nil {
 		return Observation{}, HastraExecutionEvidence{}, err
 	}
 	edge, err := hastraEdgeForRoute(v, decision.Action, decision.StrategyKey)
