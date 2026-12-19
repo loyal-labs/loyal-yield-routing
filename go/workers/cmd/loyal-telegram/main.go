@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -114,11 +116,7 @@ func run(ctx context.Context, once bool) error {
 	if err != nil {
 		return err
 	}
-	encryptionKey, err := engine.Credential("MESSAGE_ENCRYPTION_KEY")
-	if err != nil {
-		return err
-	}
-	messageCipher, err := telegram.NewMessageCipher(encryptionKey)
+	messageCipher, err := loadMessageCipher()
 	if err != nil {
 		return err
 	}
@@ -210,15 +208,99 @@ func run(ctx context.Context, once bool) error {
 	return nil
 }
 
+type cliUsageError struct{ err error }
+
+func (e *cliUsageError) Error() string { return e.err.Error() }
+func (e *cliUsageError) Unwrap() error { return e.err }
+
+func loadMessageCipher() (*telegram.MessageCipher, error) {
+	encryptionKey, err := engine.Credential("MESSAGE_ENCRYPTION_KEY")
+	if err != nil {
+		return nil, err
+	}
+	prevEncryptionKey, err := engine.OptionalCredential("MESSAGE_ENCRYPTION_KEY_PREV")
+	if err != nil {
+		return nil, err
+	}
+	if prevEncryptionKey != "" {
+		return telegram.NewMessageCipherWithFallbacks(encryptionKey, prevEncryptionKey)
+	}
+	return telegram.NewMessageCipherWithFallbacks(encryptionKey)
+}
+
+func parseReencryptFlags(args []string, errOut io.Writer) (batchSize int, dryRun bool, err error) {
+	flags := flag.NewFlagSet("reencrypt-messages", flag.ContinueOnError)
+	flags.SetOutput(errOut)
+	batch := flags.Int("batch-size", 500, "number of bot_messages rows per keyset batch")
+	dry := flags.Bool("dry-run", false, "scan and report without updating bot_messages")
+	if err := flags.Parse(args); err != nil {
+		return 0, false, &cliUsageError{err: err}
+	}
+	if flags.NArg() != 0 {
+		return 0, false, &cliUsageError{err: errors.New("reencrypt-messages: unexpected positional arguments")}
+	}
+	if *batch <= 0 {
+		return 0, false, &cliUsageError{err: fmt.Errorf("reencrypt-messages: --batch-size must be positive, got %d", *batch)}
+	}
+	return *batch, *dry, nil
+}
+
+func runReencrypt(ctx context.Context, args []string, out io.Writer) error {
+	batchSize, dryRun, err := parseReencryptFlags(args, os.Stderr)
+	if err != nil {
+		return err
+	}
+	dsn, err := engine.Credential("TELEGRAM_APP_DATABASE_URL")
+	if err != nil {
+		return err
+	}
+	messageCipher, err := loadMessageCipher()
+	if err != nil {
+		return err
+	}
+	pool, err := db.Open(ctx, dsn, 2)
+	if err != nil {
+		return fmt.Errorf("TELEGRAM_APP_DATABASE_URL: %w", err)
+	}
+	defer pool.Close()
+
+	report, runErr := telegram.ReencryptBotMessages(ctx, pool, messageCipher, batchSize, dryRun)
+	if runErr == nil || report.Scanned > 0 {
+		if writeErr := json.NewEncoder(out).Encode(report); writeErr != nil {
+			if runErr != nil {
+				return runErr
+			}
+			return writeErr
+		}
+	}
+	return runErr
+}
+
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
-	once := len(os.Args) == 2 && os.Args[1] == "summaries-once"
-	if len(os.Args) != 1 && !once {
-		fmt.Fprintln(os.Stderr, "usage: loyal-telegram [summaries-once]")
-		os.Exit(2)
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if len(os.Args) > 1 && os.Args[1] == "reencrypt-messages" {
+		slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
+		if err := runReencrypt(ctx, os.Args[2:], os.Stdout); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				os.Exit(2)
+			}
+			var usageErr *cliUsageError
+			if errors.As(err, &usageErr) {
+				fmt.Fprintf(os.Stderr, "%v\n", err)
+				os.Exit(2)
+			}
+			slog.Error("loyal-telegram reencrypt-messages stopped", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
+	once := len(os.Args) == 2 && os.Args[1] == "summaries-once"
+	if len(os.Args) != 1 && !once {
+		fmt.Fprintln(os.Stderr, "usage: loyal-telegram [summaries-once | reencrypt-messages [--batch-size 500] [--dry-run]]")
+		os.Exit(2)
+	}
 	if err := run(ctx, once); err != nil {
 		slog.Error("loyal-telegram stopped", "error", err)
 		os.Exit(1)
