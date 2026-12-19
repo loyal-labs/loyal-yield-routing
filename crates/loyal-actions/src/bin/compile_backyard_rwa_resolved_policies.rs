@@ -1586,7 +1586,13 @@ fn resolve_delegated_signer(cli_delegate: Option<&str>) -> Result<String, String
             "compromised/revoked key {trimmed} is forbidden as delegated signer"
         ));
     }
-    Ok(key(trimmed, "delegated signer")?.to_string())
+    let pubkey = key(trimmed, "delegated signer")?;
+    if pubkey == Pubkey::default() || !pubkey.is_on_curve() {
+        return Err(format!(
+            "delegated signer {trimmed} must be a non-zero on-curve public key"
+        ));
+    }
+    Ok(pubkey.to_string())
 }
 
 fn compile(
@@ -2322,5 +2328,25 @@ mod tests {
         assert_eq!(output.policies[0].semantic_edge_count, 2);
         assert_eq!(output.policies[0].constraint_count, 2);
         assert!(output.policies[0].create_packet_bytes <= PACKET_LIMIT);
+    }
+
+    #[test]
+    fn delegated_signer_rejects_missing_compromised_and_off_curve_keys() {
+        for compromised in COMPROMISED_KEYS {
+            assert!(resolve_delegated_signer(Some(compromised)).is_err());
+        }
+        assert!(resolve_delegated_signer(Some("")).is_err());
+        assert!(resolve_delegated_signer(Some(&Pubkey::default().to_string())).is_err());
+        let (off_curve_pda, _) =
+            Pubkey::find_program_address(&[b"off-curve-delegate"], &Pubkey::default());
+        assert!(!off_curve_pda.is_on_curve());
+        assert!(resolve_delegated_signer(Some(&off_curve_pda.to_string())).is_err());
+
+        let fresh = Keypair::new().pubkey();
+        assert!(fresh.is_on_curve());
+        assert_eq!(
+            resolve_delegated_signer(Some(&fresh.to_string())).expect("fresh delegate accepted"),
+            fresh.to_string()
+        );
     }
 }

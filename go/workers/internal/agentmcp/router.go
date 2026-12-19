@@ -167,13 +167,18 @@ func clientIP(r *http.Request) string {
 	host, loopback := isLoopbackPeer(r.RemoteAddr)
 	if loopback {
 		if cf := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cf != "" {
-			return cf
-		}
-		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-			if first, _, ok := strings.Cut(xff, ","); ok {
-				return strings.TrimSpace(first)
+			if ip := net.ParseIP(cf); ip != nil {
+				return ip.String()
 			}
-			return xff
+		}
+		xffValues := r.Header.Values("X-Forwarded-For")
+		for i := len(xffValues) - 1; i >= 0; i-- {
+			parts := strings.Split(xffValues[i], ",")
+			for j := len(parts) - 1; j >= 0; j-- {
+				if ip := net.ParseIP(strings.TrimSpace(parts[j])); ip != nil && !ip.IsLoopback() {
+					return ip.String()
+				}
+			}
 		}
 	}
 	return host

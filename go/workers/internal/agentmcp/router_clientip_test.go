@@ -69,6 +69,38 @@ func TestClientIPTrustsProxyHeadersOnlyFromLoopback(t *testing.T) {
 			remoteAddr: "127.0.0.1:54321",
 			want:       "127.0.0.1",
 		},
+		{
+			name:       "ignores spoofed leftmost X-Forwarded-For hop and takes rightmost non-loopback",
+			remoteAddr: "127.0.0.1:54321",
+			xff:        "198.51.100.1, 203.0.113.9, 127.0.0.1",
+			want:       "203.0.113.9",
+		},
+		{
+			name:       "ignores spoofed leftmost X-Forwarded-For hop without trailing loopback",
+			remoteAddr: "127.0.0.1:54321",
+			xff:        "198.51.100.1, 203.0.113.9",
+			want:       "203.0.113.9",
+		},
+		{
+			name:       "handles leading comma in X-Forwarded-For without empty bucket",
+			remoteAddr: "127.0.0.1:54321",
+			xff:        ", 203.0.113.9",
+			want:       "203.0.113.9",
+		},
+		{
+			name:       "ignores malformed CF-Connecting-IP and falls back to rightmost valid non-loopback XFF",
+			remoteAddr: "127.0.0.1:54321",
+			cfIP:       "not-an-ip",
+			xff:        "198.51.100.1, 203.0.113.9",
+			want:       "203.0.113.9",
+		},
+		{
+			name:       "falls back to peer host when proxy headers are malformed or all loopback",
+			remoteAddr: "127.0.0.1:54321",
+			cfIP:       "not-an-ip",
+			xff:        "bogus, 127.0.0.1, ::1",
+			want:       "127.0.0.1",
+		},
 	}
 
 	for _, tc := range tests {

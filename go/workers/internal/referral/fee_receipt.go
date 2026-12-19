@@ -96,7 +96,7 @@ func feeCalls(e chain.Execution) ([]feeCall, error) {
 
 // Authenticate Program data against the actual invoked program, accounts,
 // instruction discriminator and successful runtime call frame.
-func decodeFeeEvent(e chain.Execution, p FeePoint, treasury solana.PublicKey) (feeEvent, error) {
+func decodeFeeEvent(e chain.Execution, p FeePoint) (feeEvent, error) {
 	out := feeEvent{FeePoint: p}
 	if e.Transaction == nil || e.Err != nil || e.Slot != p.Slot || len(e.Transaction.Signatures) == 0 || e.Transaction.Signatures[0].String() != p.Signature {
 		return out, errors.New("unmatched finalized transaction")

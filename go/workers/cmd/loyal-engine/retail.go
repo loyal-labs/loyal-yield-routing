@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/autodeposit"
+	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/backyard"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/bridge"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/chain"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/db"
@@ -124,6 +125,9 @@ func loadRetailConfig() (retailConfig, error) {
 		if err != nil {
 			return cfg, fmt.Errorf("invalid %s", field.name)
 		}
+		if err := rejectCompromisedRetailKey(field.name, key); err != nil {
+			return cfg, err
+		}
 		*field.out = key
 	}
 	// The current A/D official wires have one delegated signer/fee payer. G can
@@ -171,6 +175,9 @@ func loadFeeOnlyPayers(delegate ed25519.PrivateKey) ([]ed25519.PrivateKey, error
 		if err != nil {
 			return nil, fmt.Errorf("invalid %s entry", name)
 		}
+		if err := rejectCompromisedRetailKey(name, key); err != nil {
+			return nil, err
+		}
 		public := base58.Encode(key[32:])
 		if seen[public] {
 			return nil, fmt.Errorf("%s repeats a key or the delegate", name)
@@ -187,6 +194,15 @@ func (c retailConfig) feeOnlyPublicKeys() []string {
 		out = append(out, base58.Encode(key[32:]))
 	}
 	return out
+}
+
+var isCompromisedRetailKey = backyard.IsCompromisedSolanaKey
+
+func rejectCompromisedRetailKey(name string, key ed25519.PrivateKey) error {
+	if isCompromisedRetailKey(base58.Encode(key[32:])) {
+		return fmt.Errorf("%s uses a compromised Solana key", name)
+	}
+	return nil
 }
 
 func parseRetailKey(material string) (ed25519.PrivateKey, error) {

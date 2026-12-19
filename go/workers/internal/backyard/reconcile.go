@@ -7,10 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"os"
+	"sort"
+	"strings"
 
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/fleet"
-	"sort"
-
 	"github.com/solana-foundation/solana-go/v2"
 )
 
@@ -94,8 +95,29 @@ func (r Reconciliation) Validate() error {
 	return nil
 }
 
+func manifestForReconciliation(v *Vault) (RouteManifest, error) {
+	if v == nil {
+		return RouteManifest{}, fmt.Errorf("vault is required")
+	}
+	if v.manifest.delegate != (publicKey{}) {
+		return v.manifest, nil
+	}
+	if strings.TrimSpace(os.Getenv(BackyardDelegateEnv)) == "" {
+		return v.manifest, nil
+	}
+	delegate, err := configuredDelegateKey()
+	if err != nil {
+		return RouteManifest{}, err
+	}
+	return v.manifest.withDelegate(delegate)
+}
+
 func DecodeExpectedEffects(v *Vault, data []byte) (ExpectedEffects, error) {
-	return decodeExpectedEffectsOnManifest(v.manifest, data)
+	m, err := manifestForReconciliation(v)
+	if err != nil {
+		return ExpectedEffects{}, err
+	}
+	return decodeExpectedEffectsOnManifest(m, data)
 }
 
 func decodeExpectedEffectsOnManifest(m RouteManifest, data []byte) (ExpectedEffects, error) {
@@ -215,7 +237,11 @@ func validateRepaymentEffects(expected ExpectedEffects) error {
 }
 
 func ReconcileConfirmedTransaction(v *Vault, expected ExpectedEffects, receipt ConfirmedTransactionEvidence) (Reconciliation, []byte, error) {
-	return reconcileConfirmedTransactionOnManifest(v.manifest, expected, receipt)
+	m, err := manifestForReconciliation(v)
+	if err != nil {
+		return Reconciliation{}, nil, err
+	}
+	return reconcileConfirmedTransactionOnManifest(m, expected, receipt)
 }
 
 func reconcileConfirmedTransactionOnManifest(m RouteManifest, expected ExpectedEffects, receipt ConfirmedTransactionEvidence) (Reconciliation, []byte, error) {

@@ -56,16 +56,16 @@ func harvestAccounts() (a harvestAddresses, err error) {
 	return a, nil
 }
 
-func configuredHarvestWorkerDelegate() (solana.PublicKey, bool) {
+func configuredHarvestWorkerDelegate() (solana.PublicKey, bool, error) {
 	raw := strings.TrimSpace(os.Getenv("BACKYARD_DELEGATE_PUBLIC_KEY"))
 	if raw == "" {
-		return solana.PublicKey{}, false
+		return solana.PublicKey{}, false, nil
 	}
 	key, err := solana.PublicKeyFromBase58(raw)
-	if err != nil || key.IsZero() {
-		return solana.PublicKey{}, false
+	if err != nil || key.IsZero() || !solana.IsOnCurve(key[:]) {
+		return solana.PublicKey{}, false, errors.New("invalid BACKYARD_DELEGATE_PUBLIC_KEY")
 	}
-	return key, true
+	return key, true, nil
 }
 
 func ordinaryHarvestPayer(payer solana.PublicKey) bool {
@@ -73,7 +73,11 @@ func ordinaryHarvestPayer(payer solana.PublicKey) bool {
 		payer == harvestManager || payer == protocolAdmin || payer == protocolTreasury {
 		return false
 	}
-	if delegate, ok := configuredHarvestWorkerDelegate(); ok && payer == delegate {
+	delegate, ok, err := configuredHarvestWorkerDelegate()
+	if err != nil {
+		return false
+	}
+	if ok && payer == delegate {
 		return false
 	}
 	return solana.IsOnCurve(payer[:])

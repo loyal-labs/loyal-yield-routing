@@ -144,6 +144,39 @@ func TestAutoInitializerReconcilesFinalizedReceiptThroughManifest(t *testing.T) 
 	}
 }
 
+func TestExportedReconciliationWrappersUseConfiguredDelegate(t *testing.T) {
+	f := newAutoInitializerRecoveryFixture(t)
+
+	// Without BACKYARD_DELEGATE_PUBLIC_KEY, Kamino initialization fails closed.
+	t.Setenv(BackyardDelegateEnv, "")
+	if _, err := DecodeExpectedEffects(rwa, f.raw); err == nil {
+		t.Fatal("DecodeExpectedEffects accepted Kamino init without configured delegate")
+	}
+	if _, _, err := ReconcileConfirmedTransaction(rwa, f.effects, f.receipt); err == nil {
+		t.Fatal("ReconcileConfirmedTransaction accepted Kamino init without configured delegate")
+	}
+
+	// With a compromised delegate configured, both wrappers fail closed.
+	t.Setenv(BackyardDelegateEnv, CompromisedLegacyDelegate)
+	if _, err := DecodeExpectedEffects(rwa, f.raw); err == nil {
+		t.Fatal("DecodeExpectedEffects accepted compromised delegate")
+	}
+	if _, _, err := ReconcileConfirmedTransaction(rwa, f.effects, f.receipt); err == nil {
+		t.Fatal("ReconcileConfirmedTransaction accepted compromised delegate")
+	}
+
+	// With the configured fresh delegate, both exported wrappers succeed.
+	t.Setenv(BackyardDelegateEnv, testBackyardDelegate)
+	decoded, err := DecodeExpectedEffects(rwa, f.raw)
+	if err != nil {
+		t.Fatalf("DecodeExpectedEffects failed with configured delegate: %v", err)
+	}
+	reconciled, body, err := ReconcileConfirmedTransaction(rwa, decoded, f.receipt)
+	if err != nil || reconciled.Validate() != nil || reconciled.ConfirmedSlot != 77 || !json.Valid(body) {
+		t.Fatalf("ReconcileConfirmedTransaction failed with configured delegate: %+v %v", reconciled, err)
+	}
+}
+
 // The AUTO initializer decision validates (its lane has an installed
 // initializer policy); a lane without one never does, and the exact shape
 // requirements hold.

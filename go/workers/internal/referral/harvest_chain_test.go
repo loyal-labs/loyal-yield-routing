@@ -170,3 +170,39 @@ func TestHarvestRequiresFullAccumulatorInOwnEventAndLoyalLPAccount(t *testing.T)
 		t.Fatal("accepted another collector's treasury credit with zero mint from our harvest")
 	}
 }
+
+func TestHarvestPayerFailsClosedOnMalformedBackyardDelegateEnv(t *testing.T) {
+	q, _ := harvestTestQuote(t)
+	offCurvePDA, _, err := solana.FindProgramAddress([][]byte{[]byte("off-curve-delegate-check")}, voltr.ProgramID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Empty BACKYARD_DELEGATE_PUBLIC_KEY is optional and permits an ordinary payer.
+	t.Setenv("BACKYARD_DELEGATE_PUBLIC_KEY", "")
+	if _, ok, err := configuredHarvestWorkerDelegate(); err != nil || ok {
+		t.Fatalf("empty env = ok=%v err=%v, want false, nil", ok, err)
+	}
+	if !ordinaryHarvestPayer(q.payer) {
+		t.Fatal("ordinary payer rejected when BACKYARD_DELEGATE_PUBLIC_KEY is unset")
+	}
+
+	for _, tc := range []struct {
+		name string
+		val  string
+	}{
+		{name: "malformed base58", val: "not-a-valid-pubkey"},
+		{name: "zero pubkey", val: (solana.PublicKey{}).String()},
+		{name: "off-curve PDA", val: offCurvePDA.String()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("BACKYARD_DELEGATE_PUBLIC_KEY", tc.val)
+			if _, ok, err := configuredHarvestWorkerDelegate(); err == nil || ok {
+				t.Fatalf("configuredHarvestWorkerDelegate(%q) = ok=%v err=%v, want error", tc.val, ok, err)
+			}
+			if ordinaryHarvestPayer(q.payer) {
+				t.Fatalf("ordinaryHarvestPayer accepted payer despite invalid BACKYARD_DELEGATE_PUBLIC_KEY=%q", tc.val)
+			}
+		})
+	}
+}

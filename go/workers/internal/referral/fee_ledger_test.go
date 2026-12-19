@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/chain"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/earnmax"
@@ -187,5 +191,253 @@ func TestFeeLedgerKeepsInviteeInventorySeparate(t *testing.T) {
 	whole, rest, err := earnedFeeShares(frac, 1, 1, 4)
 	if err != nil || whole.Int64() != 1 || rest != "0" {
 		t.Fatalf("carry lost: %s %s %v", whole, rest, err)
+	}
+}
+
+type fakeRetryRow struct {
+	values []any
+	err    error
+}
+
+func assignScanDest(dest, src any) error {
+	dv := reflect.ValueOf(dest)
+	if dv.Kind() != reflect.Ptr || dv.IsNil() {
+		return fmt.Errorf("scan dest must be non-nil pointer, got %T", dest)
+	}
+	elem := dv.Elem()
+	if src == nil {
+		elem.Set(reflect.Zero(elem.Type()))
+		return nil
+	}
+	sv := reflect.ValueOf(src)
+	if sv.Type().AssignableTo(elem.Type()) {
+		elem.Set(sv)
+		return nil
+	}
+	return fmt.Errorf("cannot assign %T to %T", src, dest)
+}
+
+func (r fakeRetryRow) Scan(dest ...any) error {
+	if r.err != nil {
+		return r.err
+	}
+	if len(dest) != len(r.values) {
+		return fmt.Errorf("scan dest count %d != values count %d", len(dest), len(r.values))
+	}
+	for i := range dest {
+		if err := assignScanDest(dest[i], r.values[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type fakeRetryRows struct {
+	rows [][]any
+	idx  int
+}
+
+func (r *fakeRetryRows) Close()                                       {}
+func (r *fakeRetryRows) Err() error                                   { return nil }
+func (r *fakeRetryRows) CommandTag() pgconn.CommandTag                { return pgconn.CommandTag{} }
+func (r *fakeRetryRows) FieldDescriptions() []pgconn.FieldDescription { return nil }
+func (r *fakeRetryRows) Next() bool {
+	if r.idx >= len(r.rows) {
+		return false
+	}
+	r.idx++
+	return true
+}
+func (r *fakeRetryRows) Scan(dest ...any) error {
+	return fakeRetryRow{values: r.rows[r.idx-1]}.Scan(dest...)
+}
+func (r *fakeRetryRows) Values() ([]any, error) { return r.rows[r.idx-1], nil }
+func (r *fakeRetryRows) RawValues() [][]byte    { return nil }
+func (r *fakeRetryRows) Conn() *pgx.Conn        { return nil }
+
+type fakeRetryTx struct {
+	pgx.Tx
+	start            time.Time
+	assessmentBlock  []string
+	assessmentSig    string
+	harvestSig       string
+	harvestSlot      uint64
+	harvestTreasury  *string
+	referee, inviter string
+	replayJSON       []byte
+	factSig          string
+	factJSON         []byte
+	retryQuerySQL    string
+	lotTreasuries    []string
+}
+
+func (f *fakeRetryTx) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	switch {
+	case strings.Contains(sql, "INSERT INTO loyal_yield.referral_earn_max_fee_lots"):
+		if len(args) >= 9 {
+			if treasury, ok := args[8].(string); ok {
+				f.lotTreasuries = append(f.lotTreasuries, treasury)
+			}
+		}
+		return pgconn.NewCommandTag("INSERT 0 1"), nil
+	case strings.Contains(sql, "UPDATE loyal_yield.referral_earn_max_fee_weights"):
+		return pgconn.NewCommandTag("UPDATE 1"), nil
+	default:
+		return pgconn.NewCommandTag("SELECT 1"), nil
+	}
+}
+
+func (f *fakeRetryTx) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
+	switch {
+	case strings.Contains(sql, "FROM loyal_yield.referral_earn_max_fee_weights w"):
+		f.retryQuerySQL = sql
+		harvestSig := f.harvestSig
+		harvestSlot := f.harvestSlot
+		row := []any{
+			f.assessmentSig,
+			uint64(110),
+			1,
+			time.Unix(1100, 0),
+			"7",
+			"1000",
+			f.assessmentBlock,
+			f.referee,
+			f.inviter,
+			&harvestSig,
+			&harvestSlot,
+		}
+		if strings.Contains(sql, "treasury_lp_account") {
+			row = append(row, f.harvestTreasury)
+		}
+		return &fakeRetryRows{rows: [][]any{row}}, nil
+	case strings.Contains(sql, "FROM loyal_yield.referral_earn_max_capital_facts"):
+		return &fakeRetryRows{rows: [][]any{{uint64(105), f.factSig, f.factJSON}}}, nil
+	default:
+		return nil, fmt.Errorf("unexpected Query: %s", sql)
+	}
+}
+
+func (f *fakeRetryTx) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
+	switch {
+	case strings.Contains(sql, "FROM loyal_yield.referral_earn_max_program"):
+		return fakeRetryRow{values: []any{uint64(100), f.start}}
+	case strings.Contains(sql, "FROM loyal_yield.referral_bindings b LEFT JOIN"):
+		auth := "authority" + f.referee
+		throughSlot := uint64(130)
+		throughAt := time.Unix(1300, 0)
+		return fakeRetryRow{values: []any{
+			f.referee,
+			f.inviter,
+			f.start,
+			&auth,
+			&throughSlot,
+			&throughAt,
+			f.replayJSON,
+			(*uint64)(nil),
+			[]byte(nil),
+			false,
+		}}
+	case strings.Contains(sql, "FROM loyal_yield.referral_bindings b"):
+		return fakeRetryRow{values: []any{f.inviter, false}}
+	case strings.Contains(sql, "FROM loyal_yield.referral_earn_max_fee_remainders"):
+		return fakeRetryRow{err: pgx.ErrNoRows}
+	default:
+		return fakeRetryRow{err: fmt.Errorf("unexpected QueryRow: %s", sql)}
+	}
+}
+
+func TestRetryFeeWeightsPreservesLegacyHarvestTreasury(t *testing.T) {
+	legacyTreasury, err := feeTreasuryFor(legacyFeeAdmin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	currentTreasury, err := feeTreasury()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacyTreasury == currentTreasury {
+		t.Fatal("legacy and current fee treasuries must differ")
+	}
+
+	start := time.Unix(1000, 0)
+	event := earnmax.CapitalMovement{
+		BoundWalletSigned: true,
+		FreeAfter:         500,
+		Events: []earnmax.CapitalEvent{{
+			Kind:                "deposit",
+			LP:                  500,
+			UnixTime:            1050,
+			NetAssetNumerator:   "12000",
+			NetAssetDenominator: 1,
+		}},
+	}
+	replay := capitalReplay{At: start.Unix()}
+	if err := replay.apply(event, start); err != nil {
+		t.Fatal(err)
+	}
+	if err := replay.accrue(1300); err != nil {
+		t.Fatal(err)
+	}
+	replayJSON, err := json.Marshal(&replay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	factJSON, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	block := []solana.Signature{{3}, {4}}
+	legacyStr := legacyTreasury.String()
+	newFakeTx := func(treasury *string) *fakeRetryTx {
+		return &fakeRetryTx{
+			start:           start,
+			assessmentBlock: []string{block[0].String(), block[1].String()},
+			assessmentSig:   block[1].String(),
+			harvestSig:      solana.Signature{5}.String(),
+			harvestSlot:     115,
+			harvestTreasury: treasury,
+			referee:         "00000000-0000-0000-0000-000000000003",
+			inviter:         "00000000-0000-0000-0000-000000000001",
+			replayJSON:      replayJSON,
+			factSig:         solana.Signature{2}.String(),
+			factJSON:        factJSON,
+		}
+	}
+
+	// Delayed retry for a pre-rotation BAqg harvest must write the legacy BAqg treasury ATA, not J4dw.
+	tx := newFakeTx(&legacyStr)
+	tried, lots, err := retryFeeWeightsTx(context.Background(), tx)
+	if err != nil {
+		t.Fatalf("retryFeeWeightsTx failed: %v", err)
+	}
+	if tried != 1 || lots != 1 {
+		t.Fatalf("tried=%d lots=%d, want 1, 1", tried, lots)
+	}
+	if !strings.Contains(tx.retryQuerySQL, "h.treasury_lp_account") {
+		t.Fatalf("retryFeeWeights query missing h.treasury_lp_account: %s", tx.retryQuerySQL)
+	}
+	if len(tx.lotTreasuries) != 1 || tx.lotTreasuries[0] != legacyTreasury.String() {
+		t.Fatalf("realized lot treasury = %v, want legacy BAqg ATA %s (not J4dw %s)", tx.lotTreasuries, legacyTreasury, currentTreasury)
+	}
+
+	// Missing or malformed treasury_lp_account on a harvested assessment must fail closed.
+	for _, tc := range []struct {
+		name     string
+		treasury *string
+	}{
+		{name: "nil treasury", treasury: nil},
+		{name: "empty treasury", treasury: new(string)},
+		{name: "malformed treasury", treasury: func() *string { s := "not-base58"; return &s }()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			badTx := newFakeTx(tc.treasury)
+			if _, _, err := retryFeeWeightsTx(context.Background(), badTx); err == nil {
+				t.Fatalf("expected error for %s, got nil (lots written: %v)", tc.name, badTx.lotTreasuries)
+			}
+			if len(badTx.lotTreasuries) != 0 {
+				t.Fatalf("wrote lots %v despite invalid harvest treasury", badTx.lotTreasuries)
+			}
+		})
 	}
 }

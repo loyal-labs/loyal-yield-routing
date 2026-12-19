@@ -148,7 +148,13 @@ fn resolve_delegated_signer(cli_delegate: Option<&str>) -> Result<Pubkey, String
             "compromised/revoked key {trimmed} is forbidden as delegated signer"
         ));
     }
-    key(trimmed)
+    let pubkey = key(trimmed)?;
+    if pubkey == Pubkey::default() || !pubkey.is_on_curve() {
+        return Err(format!(
+            "delegated signer {trimmed} must be a non-zero on-curve public key"
+        ));
+    }
+    Ok(pubkey)
 }
 
 fn compile(input: Input, delegated_signer: Pubkey) -> Result<Output, String> {
@@ -343,15 +349,22 @@ mod tests {
     }
 
     #[test]
-    fn delegated_signer_rejects_missing_and_compromised_keys() {
+    fn delegated_signer_rejects_missing_compromised_and_off_curve_keys() {
         for compromised in COMPROMISED_KEYS {
             assert!(resolve_delegated_signer(Some(compromised)).is_err());
         }
         assert!(resolve_delegated_signer(Some("")).is_err());
-        let fresh = Pubkey::new_from_array([7u8; 32]).to_string();
+        assert!(resolve_delegated_signer(Some(&Pubkey::default().to_string())).is_err());
+        let (off_curve_pda, _) =
+            Pubkey::find_program_address(&[b"off-curve-delegate"], &Pubkey::default());
+        assert!(!off_curve_pda.is_on_curve());
+        assert!(resolve_delegated_signer(Some(&off_curve_pda.to_string())).is_err());
+
+        let fresh = solana_sdk::signature::Keypair::new().pubkey();
+        assert!(fresh.is_on_curve());
         assert_eq!(
-            resolve_delegated_signer(Some(&fresh)).expect("fresh delegate accepted"),
-            key(&fresh).unwrap()
+            resolve_delegated_signer(Some(&fresh.to_string())).expect("fresh delegate accepted"),
+            fresh
         );
     }
 }
