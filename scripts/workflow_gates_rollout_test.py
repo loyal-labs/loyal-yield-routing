@@ -65,6 +65,25 @@ class WorkflowGates(unittest.TestCase):
                     self.assertNotEqual(run_step('rollout-result', needs), 0)
                     needs[prerequisite]['result'] = 'success'
 
+    def test_production_ssh_deploy_never_uses_root(self):
+        workflow = (ROOT / '.github/workflows/production.yml').read_text()
+        self.assertNotIn('User root', workflow)
+        self.assertIn('loyal-main-rebuild.sh', workflow)
+        ssh_steps = [
+            step for step in JOBS['deploy']['steps']
+            if step.get('name') == 'Configure the production SSH identity'
+        ]
+        self.assertEqual(len(ssh_steps), 1)
+        self.assertIn('User loyal-ci', ssh_steps[0]['run'])
+        self.assertNotIn('User root', ssh_steps[0]['run'])
+
+    def test_contracts_runs_verify_loyal_host_test(self):
+        contract_runs = [step.get('run', '') for step in JOBS['contracts']['steps']]
+        self.assertTrue(
+            any('scripts/verify_loyal_host_test.py' in run for run in contract_runs),
+            f'contracts job missing scripts/verify_loyal_host_test.py: {contract_runs}',
+        )
+
 
 if __name__ == '__main__':
     unittest.main()

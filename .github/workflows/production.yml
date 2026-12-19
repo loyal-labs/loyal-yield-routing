@@ -110,6 +110,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends prometheus prometheus-alertmanager python3-yaml wireguard-tools nftables
       - name: Deployment refusals, observation and rollback
         run: /usr/bin/python3 -B -m unittest discover -s scripts -p '*rollout_test.py'
+      - name: Host and AWS security verifier offline tests
+        run: python3 -m unittest scripts/verify_loyal_host_test.py
       - name: Private deployment network isolation and cleanup
         run: sudo bash scripts/ci-worker-network_test.sh
       - name: Verify paging decisions, routing and Telegram rendering
@@ -259,7 +261,8 @@ jobs:
           umask 077
           mkdir -p "$HOME/.ssh"
           printf '%s\n' "$KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
-          printf 'Host loyal-main\n  HostName 10.203.0.1\n  HostKeyAlias %s\n  User root\n  BatchMode yes\n  StrictHostKeyChecking yes\n  ConnectTimeout 10\n  ServerAliveInterval 15\n  ServerAliveCountMax 3\n' "$DEPLOY_HOST" > "$HOME/.ssh/config"
+          # PR 6 stacks on PR 2 (deploy/aws/loyal-main-rebuild.sh), which provisions loyal-ci + /etc/sudoers.d/loyal-ci and sets PermitRootLogin no.
+          printf 'Host loyal-main\n  HostName 10.203.0.1\n  HostKeyAlias %s\n  User loyal-ci\n  BatchMode yes\n  StrictHostKeyChecking yes\n  ConnectTimeout 10\n  ServerAliveInterval 15\n  ServerAliveCountMax 3\n' "$DEPLOY_HOST" > "$HOME/.ssh/config"
           eval "$(ssh-agent -s)" >/dev/null
           printf '%s\n' "$DEPLOY_KEY" | ssh-add - >/dev/null 2>&1
           printf 'SSH_AUTH_SOCK=%s\nSSH_AGENT_PID=%s\n' "$SSH_AUTH_SOCK" "$SSH_AGENT_PID" >> "$GITHUB_ENV"
