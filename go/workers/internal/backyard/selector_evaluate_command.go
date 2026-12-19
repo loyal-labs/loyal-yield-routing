@@ -36,12 +36,20 @@ func RunSelectorEvaluate(ctx context.Context, out io.Writer, config RuntimeConfi
 	if err != nil {
 		return err
 	}
-	manifest, state := v.manifest, &vaultState{}
+	delegate, err := configuredDelegateKey()
+	if err != nil {
+		return err
+	}
+	manifest, err := v.manifest.withDelegate(delegate)
+	if err != nil {
+		return err
+	}
+	state := &vaultState{}
 	rpc, err := chain.New(config.RPCURL, 15*time.Second)
 	if err != nil {
 		return staleHoldFrom(err, "selector_evaluate_rpc_unavailable")
 	}
-	view, err := OpenView(ctx, rpc, nil, vault)
+	view, err := OpenViewForDelegate(ctx, rpc, nil, vault, encodeBase58(delegate[:]))
 	if err != nil {
 		return staleHoldFrom(err, "selector_evaluate_rpc_unavailable")
 	}

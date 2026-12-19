@@ -25,7 +25,7 @@ func TestNAVContractFreeExitIsKnownZero(t *testing.T) {
 }
 func TestNAVContractNumericReportCannotSign(t *testing.T) {
 	r := BridgeBuildRequest{Action: bridgeReportNAV, Report: BridgeReport{Sequence: 1, ObservedSlot: 1, NAVAfterRaw: 0, SnapshotDigest: navDigest(sha256Bytes([]byte("book")))}, Policy: testPolicyAccount(policyKey{action: ReportNAV}), AdaptorConfig: bridgeStrategy, Settings: backyardSettings, RecentBlockhash: bridgeVault, LastValidBlockHeight: 99}
-	if _, err := compileBridgeMessageForDelegate(rwa, r, mustKey(backyardDelegate)); err == nil {
+	if _, err := compileBridgeMessageForDelegate(rwa, r, testBackyardDelegatePub); err == nil {
 		t.Fatal("raw numeric NAV report compiled without certificate")
 	}
 }

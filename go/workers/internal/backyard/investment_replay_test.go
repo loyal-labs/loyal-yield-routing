@@ -115,7 +115,7 @@ func TestOfflineLeveragedReplayStep(t *testing.T) {
 			installed = append(installed, squads.Installed{Account: solanaKey(a.Address), View: policy, Raw: ca})
 		}
 	}
-	policies, e := findInstalledPolicies(&v, installed)
+	policies, e := findInstalledPolicies(&v, testBackyardDelegatePub, installed)
 	if e != nil {
 		err = e
 		return
@@ -334,7 +334,7 @@ func TestOfflineLeveragedReplayStep(t *testing.T) {
 		err = fmt.Errorf("invalid offline action")
 		return
 	}
-	message, e := compile(mustKey(backyardDelegate))
+	message, e := compile(testBackyardDelegatePub)
 	if e != nil {
 		err = e
 		return

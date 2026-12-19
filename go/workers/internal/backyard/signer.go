@@ -5,11 +5,22 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 )
 
 type Credentials struct {
-	key ed25519.PrivateKey
+	key      ed25519.PrivateKey
+	delegate publicKey
+}
+
+// DelegatePublicKey returns the configured delegated executor public key
+// verified against these credentials, or empty if unconfigured.
+func (c Credentials) DelegatePublicKey() string {
+	if c.delegate == (publicKey{}) {
+		return ""
+	}
+	return encodeBase58(c.delegate[:])
 }
 
 func (c Credentials) signer() (ed25519.PrivateKey, error) {
@@ -20,25 +31,40 @@ func (c Credentials) signer() (ed25519.PrivateKey, error) {
 	if !key.Public().(ed25519.PublicKey).Equal(c.key.Public()) {
 		return nil, fmt.Errorf("Backyard signing capability public half does not match seed")
 	}
-	if publicKeyFromBytes(key.Public().(ed25519.PublicKey)) != mustKey(backyardDelegate) {
+	if err := validateDelegateKey(c.delegate); err != nil {
+		return nil, err
+	}
+	if publicKeyFromBytes(key.Public().(ed25519.PublicKey)) != c.delegate {
 		return nil, fmt.Errorf("Backyard signing capability does not match the pinned delegated executor")
 	}
 	return key, nil
 }
 
-// ParseCredentials accepts a JSON byte array, hexadecimal bytes, or base58
-// bytes representing a 32-byte seed or 64-byte Solana secret key. Errors omit
-// all secret data.
+// ParseCredentials validates signing material against BACKYARD_DELEGATE_PUBLIC_KEY,
+// failing closed if the expected delegate is missing, compromised, or mismatched.
+// Errors omit all secret data.
 func ParseCredentials(material string) (Credentials, error) {
+	return ParseCredentialsForDelegate(material, os.Getenv(BackyardDelegateEnv))
+}
+
+// ParseCredentialsForDelegate accepts a JSON byte array, hexadecimal bytes, or
+// base58 bytes representing a 32-byte seed or 64-byte Solana secret key and
+// binds it to expectedDelegate. It fails closed if expectedDelegate is missing,
+// malformed, compromised, or does not match material's derived public key.
+func ParseCredentialsForDelegate(material, expectedDelegate string) (Credentials, error) {
+	expected, err := parseDelegateKey(expectedDelegate)
+	if err != nil {
+		return Credentials{}, err
+	}
 	key, err := decodeSolanaKeypairMaterial(material)
 	if err != nil {
 		return Credentials{}, fmt.Errorf("invalid Backyard signing configuration")
 	}
-	key, err = (Credentials{key: key}).signer()
+	key, err = (Credentials{key: key, delegate: expected}).signer()
 	if err != nil {
 		return Credentials{}, err
 	}
-	return Credentials{key: key}, nil
+	return Credentials{key: key, delegate: expected}, nil
 }
 
 func decodeSolanaKeypairMaterial(value string) (ed25519.PrivateKey, error) {

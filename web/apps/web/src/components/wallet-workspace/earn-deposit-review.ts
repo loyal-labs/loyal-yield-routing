@@ -36,7 +36,7 @@ import {
 
 const EARN_VAULT_LABEL = "Earn vault";
 const MAIN_ACCOUNT_FULL_ADDRESS =
-  "BAqgbERmvUViqDSx961xpRBHGt68SpACiWL4t9696qZZ";
+  "J4dwgp9ahWd3Mm4zjo34hx3EkLUNZiH3av9aKEqKbDJV";
 
 export type { EarnDepositReviewStage };
 export type EarnAutodepositSetupReviewStage =

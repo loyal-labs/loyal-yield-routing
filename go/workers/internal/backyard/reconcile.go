@@ -95,6 +95,11 @@ func (r Reconciliation) Validate() error {
 }
 
 func DecodeExpectedEffects(v *Vault, data []byte) (ExpectedEffects, error) {
+	return decodeExpectedEffectsOnManifest(v.manifest, data)
+}
+
+func decodeExpectedEffectsOnManifest(m RouteManifest, data []byte) (ExpectedEffects, error) {
+	v := m.vault
 	var envelope struct {
 		Schema          string          `json:"schema"`
 		ExpectedEffects json.RawMessage `json:"expectedEffects"`
@@ -116,13 +121,13 @@ func DecodeExpectedEffects(v *Vault, data []byte) (ExpectedEffects, error) {
 		return ExpectedEffects{}, err
 	}
 	if expected.Kind == effectsKaminoInitialize || expected.Initialization != nil {
-		if err := v.manifest.validateInitializationEffects(expected); err != nil {
+		if err := m.validateInitializationEffects(expected); err != nil {
 			return ExpectedEffects{}, err
 		}
 		return expected, nil
 	}
 	if expected.Kind == effectsKaminoTermRollover || expected.Rollover != nil {
-		if err := v.manifest.validateRolloverEffects(expected); err != nil {
+		if err := m.validateRolloverEffects(expected); err != nil {
 			return ExpectedEffects{}, err
 		}
 		return expected, nil
@@ -210,6 +215,11 @@ func validateRepaymentEffects(expected ExpectedEffects) error {
 }
 
 func ReconcileConfirmedTransaction(v *Vault, expected ExpectedEffects, receipt ConfirmedTransactionEvidence) (Reconciliation, []byte, error) {
+	return reconcileConfirmedTransactionOnManifest(v.manifest, expected, receipt)
+}
+
+func reconcileConfirmedTransactionOnManifest(m RouteManifest, expected ExpectedEffects, receipt ConfirmedTransactionEvidence) (Reconciliation, []byte, error) {
+	v := m.vault
 	if expected.PerformanceFee != nil && !receipt.Finalized {
 		return Reconciliation{}, nil, fmt.Errorf("fee publication is not finalized")
 	}
@@ -220,10 +230,10 @@ func ReconcileConfirmedTransaction(v *Vault, expected ExpectedEffects, receipt C
 		return Reconciliation{}, nil, err
 	}
 	if expected.Kind == effectsKaminoInitialize || expected.Initialization != nil {
-		return v.manifest.reconcileKaminoInitialization(expected, receipt)
+		return m.reconcileKaminoInitialization(expected, receipt)
 	}
 	if expected.Kind == effectsKaminoTermRollover || expected.Rollover != nil {
-		return v.manifest.reconcileKaminoTermRollover(expected, receipt)
+		return m.reconcileKaminoTermRollover(expected, receipt)
 	}
 	if err := validateRepaymentEffects(expected); err != nil {
 		return Reconciliation{}, nil, err

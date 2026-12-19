@@ -188,7 +188,7 @@ func initializationPrestateFixture(t *testing.T) (KaminoInitializationRequest, m
 	}
 	delete(accounts, route.Kamino.Obligation)
 	accounts[bridgeVault] = ConfirmedAccount{Address: bridgeVault, Owner: system, Lamports: r.RentLamports}
-	accounts[backyardDelegate] = ConfirmedAccount{Address: backyardDelegate, Owner: system, Lamports: r.MaximumFeeLamports}
+	accounts[testBackyardDelegate] = ConfirmedAccount{Address: testBackyardDelegate, Owner: system, Lamports: r.MaximumFeeLamports}
 	m := ConfirmedAccount{Address: metadataAddress, Owner: kamino.ProgramID.String(), Lamports: 1, Data: make([]byte, 1032)}
 	copy(m.Data, kamino.UserMetadataDiscriminator[:])
 	putKey(t, m.Data[80:112], bridgeVault)

@@ -32,7 +32,7 @@ func TestExportAutoExecutionMessages(t *testing.T) {
 	}
 	manifest := embeddedTestManifest(t)
 	policy := testPolicies(t)[policyKey{lane: autoAUTOPYUSD.Lane}]
-	delegate := mustKey(backyardDelegate)
+	delegate := testBackyardDelegatePub
 	messages := make([]map[string]any, 0, 10)
 
 	addMessage := func(kind, leg string, constraintIndex byte, amountRaw any, request any, message []byte) {

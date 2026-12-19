@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"os"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -22,6 +23,16 @@ import (
 // ActivatePerformanceFee seeds the Looping route once. Its first reconciled NAV
 // report sets the economic baseline against the inherited Voltr high-water mark.
 func ActivatePerformanceFee(ctx context.Context, out io.Writer, endpoint, dsn string, weeklyCap int64, apply bool) error {
+	return ActivatePerformanceFeeForDelegate(ctx, out, endpoint, dsn, os.Getenv(BackyardDelegateEnv), weeklyCap, apply)
+}
+
+// ActivatePerformanceFeeForDelegate validates the Looping payout policy against
+// an explicitly configured, non-compromised delegated executor.
+func ActivatePerformanceFeeForDelegate(ctx context.Context, out io.Writer, endpoint, dsn, delegate string, weeklyCap int64, apply bool) error {
+	delegateKey, err := parseDelegateKey(delegate)
+	if err != nil {
+		return err
+	}
 	literal, err := PerformanceFeePolicy(looping.Name, weeklyCap)
 	if err != nil {
 		return err
@@ -71,7 +82,7 @@ func ActivatePerformanceFee(ctx context.Context, out io.Writer, endpoint, dsn st
 	if err != nil {
 		return err
 	}
-	policy, matches := squads.FindPolicy(installed, settings, solanaKey(backyardDelegate), literal)
+	policy, matches := squads.FindPolicy(installed, settings, solana.PublicKey(delegateKey), literal)
 	if matches != 1 {
 		return fmt.Errorf("expected one finalized Looping payout policy with weekly cap %d, found %d", weeklyCap, matches)
 	}

@@ -37,7 +37,7 @@ use solana_transaction_status_client_types::UiTransactionEncoding;
 
 const MAINNET_GENESIS_HASH: &str = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
 const UPGRADEABLE_LOADER_ID: &str = "BPFLoaderUpgradeab1e11111111111111111111111";
-const EXPECTED_UPGRADE_AUTHORITY: &str = "BAqgbERmvUViqDSx961xpRBHGt68SpACiWL4t9696qZZ";
+const EXPECTED_UPGRADE_AUTHORITY: &str = "J4dwgp9ahWd3Mm4zjo34hx3EkLUNZiH3av9aKEqKbDJV";
 const PACKET_SAFETY_MARGIN: usize = 32;
 const DEFAULT_LOADER_WRITE_WINDOW: usize = 8;
 const MAX_LOADER_WRITE_WINDOW: usize = 16;

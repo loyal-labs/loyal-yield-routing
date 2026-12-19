@@ -13,8 +13,13 @@ use solana_sdk::{
 use std::{io::Read, str::FromStr};
 
 const SETTINGS: &str = "5YQ78RwqukvCcykpmjmgRFmbEUeAgLpuVDxx1xNZnHD6";
-const AUTHORITY: &str = "BAqgbERmvUViqDSx961xpRBHGt68SpACiWL4t9696qZZ";
-const DELEGATED_SIGNER: &str = "62JLkPeE4oG65LRB3W3m52RVicmYq3xFHdv7TecCsPj5";
+const AUTHORITY: &str = "J4dwgp9ahWd3Mm4zjo34hx3EkLUNZiH3av9aKEqKbDJV";
+const DELEGATE_ENV: &str = "BACKYARD_DELEGATE_PUBLIC_KEY";
+// Compromised and on-chain revoked Solana keys (2026-12-18/19). Fail closed if supplied.
+const COMPROMISED_KEYS: [&str; 2] = [
+    "62JLkPeE4oG65LRB3W3m52RVicmYq3xFHdv7TecCsPj5",
+    "BAqgbERmvUViqDSx961xpRBHGt68SpACiWL4t9696qZZ",
+];
 const JUPITER: &str = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
 const TOKEN_PROGRAM: &str = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 const VAULT: &str = "ST999VUTo5QExYEX9bz1oDDoKGkjXG9zpphy4Hj7VWh";
@@ -127,7 +132,29 @@ fn exact_exit_constraint() -> Result<SemanticProgramInteractionConstraint, Strin
     })
 }
 
-fn compile(input: Input) -> Result<Output, String> {
+fn resolve_delegated_signer(cli_delegate: Option<&str>) -> Result<Pubkey, String> {
+    let raw = cli_delegate
+        .map(str::to_owned)
+        .or_else(|| std::env::var(DELEGATE_ENV).ok())
+        .unwrap_or_default();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(format!(
+            "delegated signer is required via --delegate <PUBKEY> or {DELEGATE_ENV}"
+        ));
+    }
+    if COMPROMISED_KEYS.contains(&trimmed) {
+        return Err(format!(
+            "compromised/revoked key {trimmed} is forbidden as delegated signer"
+        ));
+    }
+    key(trimmed)
+}
+
+fn compile(input: Input, delegated_signer: Pubkey) -> Result<Output, String> {
+    if COMPROMISED_KEYS.contains(&delegated_signer.to_string().as_str()) {
+        return Err("compromised/revoked key is forbidden as delegated signer".into());
+    }
     if input.policy_seed_before != PREVIOUS_POLICY_SEED
         || input.settings_context_slot == 0
         || input.last_valid_block_height == 0
@@ -145,7 +172,7 @@ fn compile(input: Input) -> Result<Output, String> {
     let instruction: Instruction = create_deployed_semantic_program_interaction_policy_instruction(
         settings,
         authority.pubkey(),
-        key(DELEGATED_SIGNER)?,
+        delegated_signer,
         REPLACEMENT_POLICY_SEED,
         0,
         vec![exact_exit_constraint()?],
@@ -238,12 +265,23 @@ fn compile(input: Input) -> Result<Output, String> {
 
 fn main() {
     let result = (|| -> Result<Output, String> {
+        let args = std::env::args().skip(1).collect::<Vec<_>>();
+        let cli_delegate = match args.as_slice() {
+            [] => None,
+            [flag, value] if flag == "--delegate" => Some(value.as_str()),
+            _ => {
+                return Err(
+                    "usage: compile-backyard-rwa-maple-exit-policy [--delegate <PUBKEY>]".into(),
+                )
+            }
+        };
+        let delegated_signer = resolve_delegated_signer(cli_delegate)?;
         let mut source = String::new();
         std::io::stdin()
             .read_to_string(&mut source)
             .map_err(|error| error.to_string())?;
         let input: Input = serde_json::from_str(&source).map_err(|error| error.to_string())?;
-        compile(input)
+        compile(input, delegated_signer)
     })();
     match result {
         Ok(output) => println!("{}", serde_json::to_string_pretty(&output).unwrap()),
@@ -302,5 +340,18 @@ mod tests {
         for seed in [137, 139] {
             assert_ne!(seed, PREVIOUS_POLICY_SEED);
         }
+    }
+
+    #[test]
+    fn delegated_signer_rejects_missing_and_compromised_keys() {
+        for compromised in COMPROMISED_KEYS {
+            assert!(resolve_delegated_signer(Some(compromised)).is_err());
+        }
+        assert!(resolve_delegated_signer(Some("")).is_err());
+        let fresh = Pubkey::new_from_array([7u8; 32]).to_string();
+        assert_eq!(
+            resolve_delegated_signer(Some(&fresh)).expect("fresh delegate accepted"),
+            key(&fresh).unwrap()
+        );
     }
 }

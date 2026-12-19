@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"strings"
 
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/chain"
@@ -20,13 +21,15 @@ import (
 )
 
 var (
-	harvestManager        = solana.MustPublicKeyFromBase58("ST999VUTo5QExYEX9bz1oDDoKGkjXG9zpphy4Hj7VWh")
-	harvestWorkerDelegate = solana.MustPublicKeyFromBase58("62JLkPeE4oG65LRB3W3m52RVicmYq3xFHdv7TecCsPj5")
-	protocolAdmin         = solana.MustPublicKeyFromBase58("G2FCNGgQQ7MYyJvkXw1du86YGR6vXXejuQG9LsjX1kEs")
-	protocolTreasury      = solana.MustPublicKeyFromBase58("C7sE3MjSAqqF7TgXn1VsNQPWem1gdhqv3ZYV9TNfSjY9")
-	harvestOwners         = [3]solana.PublicKey{harvestManager, feeAdmin, protocolTreasury}
-	harvestDisc           = anchor.Instruction("harvest_fee")
-	protocolDisc          = anchor.Account("Protocol")
+	harvestManager = solana.MustPublicKeyFromBase58("ST999VUTo5QExYEX9bz1oDDoKGkjXG9zpphy4Hj7VWh")
+	// retiredHarvestWorkerDelegate is the compromised/revoked legacy worker delegate (2026-12-18/19).
+	// Explicitly retained in the denylist so it can never be accepted as an ordinary harvest payer.
+	retiredHarvestWorkerDelegate = solana.MustPublicKeyFromBase58("62JLkPeE4oG65LRB3W3m52RVicmYq3xFHdv7TecCsPj5")
+	protocolAdmin                = solana.MustPublicKeyFromBase58("G2FCNGgQQ7MYyJvkXw1du86YGR6vXXejuQG9LsjX1kEs")
+	protocolTreasury             = solana.MustPublicKeyFromBase58("C7sE3MjSAqqF7TgXn1VsNQPWem1gdhqv3ZYV9TNfSjY9")
+	harvestOwners                = [3]solana.PublicKey{harvestManager, feeAdmin, protocolTreasury}
+	harvestDisc                  = anchor.Instruction("harvest_fee")
+	protocolDisc                 = anchor.Account("Protocol")
 )
 
 type harvestAddresses struct {
@@ -53,9 +56,27 @@ func harvestAccounts() (a harvestAddresses, err error) {
 	return a, nil
 }
 
+func configuredHarvestWorkerDelegate() (solana.PublicKey, bool) {
+	raw := strings.TrimSpace(os.Getenv("BACKYARD_DELEGATE_PUBLIC_KEY"))
+	if raw == "" {
+		return solana.PublicKey{}, false
+	}
+	key, err := solana.PublicKeyFromBase58(raw)
+	if err != nil || key.IsZero() {
+		return solana.PublicKey{}, false
+	}
+	return key, true
+}
+
 func ordinaryHarvestPayer(payer solana.PublicKey) bool {
-	return !payer.IsZero() && payer != feeAdmin && payer != harvestManager && payer != protocolAdmin &&
-		payer != protocolTreasury && payer != harvestWorkerDelegate && solana.IsOnCurve(payer[:])
+	if payer.IsZero() || payer == feeAdmin || payer == legacyFeeAdmin || payer == retiredHarvestWorkerDelegate ||
+		payer == harvestManager || payer == protocolAdmin || payer == protocolTreasury {
+		return false
+	}
+	if delegate, ok := configuredHarvestWorkerDelegate(); ok && payer == delegate {
+		return false
+	}
+	return solana.IsOnCurve(payer[:])
 }
 
 type HarvestQuote struct {

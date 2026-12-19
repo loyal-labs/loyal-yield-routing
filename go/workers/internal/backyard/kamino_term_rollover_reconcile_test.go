@@ -20,7 +20,7 @@ import (
 // with equal sides; only a moved amount is a fault.
 func TestFinalizedRolloverToleratesUnchangedTokenRowsAndRefusesMovedOnes(t *testing.T) {
 	t.Parallel()
-	m := RouteManifest{vault: rwa}
+	m := RouteManifest{vault: rwa, delegate: testBackyardDelegatePub}
 	route, err := rwa.route(autoAUTOWYLDSLane)
 	if err != nil {
 		t.Fatal(err)

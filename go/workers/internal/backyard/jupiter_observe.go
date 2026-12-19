@@ -15,8 +15,11 @@ func prepareJupiterFromTickObservation(ctx context.Context, rpc *chain.Client, m
 		return Observation{}, JupiterExecutionEvidence{}, fmt.Errorf("invalid Jupiter evidence request")
 	}
 	prepareStart, accounts, v := time.Now(), observation.routeBatch.Accounts, manifest.vault
-	var err error
-	if observation.policies, err = observeInstalledPolicies(ctx, rpc, v, observation.Snapshot.Slot); err != nil {
+	delegate, err := manifest.delegateKey()
+	if err != nil {
+		return Observation{}, JupiterExecutionEvidence{}, err
+	}
+	if observation.policies, err = observeInstalledPolicies(ctx, rpc, v, delegate, observation.Snapshot.Slot); err != nil {
 		return Observation{}, JupiterExecutionEvidence{}, err
 	}
 	sourceMint, destinationMint, sourceATA, destinationATA, err := jupiterEdgeForRoute(v, decision.Action, decision.StrategyKey)
@@ -99,7 +102,11 @@ func quoteProspectiveJupiter(ctx context.Context, rpc *chain.Client, client *jup
 
 func prepareJupiterQuoteEvidence(ctx context.Context, rpc *chain.Client, client *jupiter.Client, manifest RouteManifest, policies installedPolicies, decision Decision, sourceRaw, destinationRaw uint64, slot int64) (JupiterExecutionEvidence, error) {
 	v := manifest.vault
-	maxAccounts, err := jupiterSwapMaxAccounts(v, decision.StrategyKey, decision.Action)
+	delegate, err := manifest.delegateKey()
+	if err != nil {
+		return JupiterExecutionEvidence{}, err
+	}
+	maxAccounts, err := jupiterSwapMaxAccounts(v, delegate, decision.StrategyKey, decision.Action)
 	if err != nil {
 		return JupiterExecutionEvidence{}, err
 	}

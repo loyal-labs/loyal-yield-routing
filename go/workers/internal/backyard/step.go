@@ -163,17 +163,19 @@ func buildStepMessage(v *Vault, step StepRequest, delegate publicKey) (stepMessa
 	return stepMessage{Message: message, WireBytes: len(message) + ed25519.SignatureSize, Keys: keys}, nil
 }
 
-func stepSwapMaxAccounts(v *Vault, step StepRequest, action Action) (int, error) {
+func stepSwapMaxAccounts(v *Vault, delegate publicKey, step StepRequest, action Action) (int, error) {
+	if err := validateDelegateKey(delegate); err != nil {
+		return 0, err
+	}
 	route, err := v.route(step.Open.RouteLane)
 	if err != nil {
 		return 0, err
 	}
-	delegate := mustKey(backyardDelegate)
 	open, _, err := kaminoPolicyInstructions(v, step.Open, delegate, route)
 	if err != nil {
 		return 0, err
 	}
-	skeleton, err := jupiterSkeletonExecute(v, route.Lane, action)
+	skeleton, err := jupiterSkeletonExecute(v, delegate, route.Lane, action)
 	if err != nil {
 		return 0, err
 	}
@@ -187,7 +189,7 @@ func stepSwapMaxAccounts(v *Vault, step StepRequest, action Action) (int, error)
 		}
 		instructions = append(instructions, closing...)
 	}
-	return jupiterMaxAccounts(instructions), nil
+	return jupiterMaxAccounts(delegate, instructions), nil
 }
 
 func compileStepMessageForDelegate(v *Vault, r StepRequest, delegate publicKey) ([]byte, error) {

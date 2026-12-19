@@ -177,7 +177,7 @@ func TestNewEngineFailsClosedWithoutInjectedDependencies(t *testing.T) {
 		Database:    &Database{pool: &pgxpool.Pool{}, vault: rwa},
 		RPC:         &chain.Client{},
 		View:        &View{vault: rwa},
-		Credentials: Credentials{key: unpinned},
+		Credentials: Credentials{key: unpinned, delegate: testBackyardDelegatePub},
 		Config:      DefaultConfig(),
 		Owner:       validOwner,
 	}

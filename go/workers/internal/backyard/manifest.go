@@ -12,6 +12,22 @@ type RouteManifest struct {
 	RuntimeActivation RuntimeActivation
 	SHA256            string
 	vault             *Vault
+	delegate          publicKey
+}
+
+func (m RouteManifest) withDelegate(delegate publicKey) (RouteManifest, error) {
+	if err := validateDelegateKey(delegate); err != nil {
+		return RouteManifest{}, err
+	}
+	m.delegate = delegate
+	return m, nil
+}
+
+func (m RouteManifest) delegateKey() (publicKey, error) {
+	if err := validateDelegateKey(m.delegate); err != nil {
+		return publicKey{}, err
+	}
+	return m.delegate, nil
 }
 
 type RuntimeActivation struct {

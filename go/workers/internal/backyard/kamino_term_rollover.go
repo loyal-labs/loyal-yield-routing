@@ -47,7 +47,11 @@ func (m RouteManifest) compileKaminoTermRolloverMessage(r KaminoTermRolloverRequ
 	if err != nil {
 		return nil, err
 	}
-	k, delegate := route.Kamino, mustKey(backyardDelegate)
+	delegate, err := m.delegateKey()
+	if err != nil {
+		return nil, err
+	}
+	k := route.Kamino
 	config := func(w kamino.ConfigWrite) compiledInstruction {
 		return kaminoCompiled(kamino.UpdateObligationConfig(kamino.ObligationConfig[solana.PublicKey]{Owner: kaminoKey(k.Vault),
 			Obligation: kaminoKey(k.Obligation), BorrowReserve: kaminoKey(k.DebtReserve), LendingMarket: kaminoKey(k.Market)}, w))
@@ -103,7 +107,11 @@ func prepareKaminoTermRollover(ctx context.Context, rpc *chain.Client, manifest 
 	if err != nil {
 		return o, KaminoTermRolloverRequest{}, err
 	}
-	if o.policies, err = observeInstalledPolicies(ctx, rpc, manifest.vault, s.Slot); err != nil {
+	delegate, err := manifest.delegateKey()
+	if err != nil {
+		return o, KaminoTermRolloverRequest{}, err
+	}
+	if o.policies, err = observeInstalledPolicies(ctx, rpc, manifest.vault, delegate, s.Slot); err != nil {
 		return o, KaminoTermRolloverRequest{}, err
 	}
 	policy, err := o.policies.account(termRolloverPolicyKey)

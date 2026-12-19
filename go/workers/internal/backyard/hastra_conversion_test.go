@@ -172,7 +172,7 @@ func TestEveryHastraLegExecutesAtItsOwnConstraint(t *testing.T) {
 			}
 			destination := map[byte]int{lanepolicy.HastraStakeDeposit: 9, lanepolicy.HastraStakeRedeem: 6, lanepolicy.HastraMintDeposit: 7}[leg]
 			changed := squads.Instruction{ProgramID: ix.ProgramID, Accounts: slices.Clone(ix.Accounts), Data: ix.Data}
-			changed.Accounts[destination].PublicKey = solanaKey(backyardDelegate)
+			changed.Accounts[destination].PublicKey = solanaKey(testBackyardDelegate)
 			for index, constraint := range literal.Constraints {
 				if squads.Admits(constraint, changed, vaultObligation) {
 					t.Errorf("constraint %d admits a foreign destination", index)

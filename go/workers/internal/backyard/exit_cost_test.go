@@ -53,7 +53,7 @@ func TestAtomicSalesReplayActualRepaymentProceeds(t *testing.T) {
 			}
 			bad := f.Receipt
 			bad.PostTokenBalances = append([]TransactionTokenBalance(nil), bad.PostTokenBalances...)
-			bad.PostTokenBalances[len(bad.PostTokenBalances)-1].Authority = backyardDelegate
+			bad.PostTokenBalances[len(bad.PostTokenBalances)-1].Authority = testBackyardDelegate
 			if _, _, err := ReconcileConfirmedTransaction(rwa, f.Expected, bad); err == nil {
 				t.Fatal("custody substitution accepted")
 			}

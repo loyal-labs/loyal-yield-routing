@@ -125,7 +125,7 @@ func simulatedCapture(t testing.TB, params []json.RawMessage, slot int64, lookup
 // CompileBridgeMessage compiles a bridge request on the exact signing path
 // without a key.
 func CompileBridgeMessage(request BridgeBuildRequest) ([]byte, error) {
-	return compileBridgeMessageForDelegate(rwa, request, mustKey(backyardDelegate))
+	return compileBridgeMessageForDelegate(rwa, request, testBackyardDelegatePub)
 }
 
 // kaminoPrimeUSDCInstruction is a Kamino leg's instruction on its own lane.
@@ -149,11 +149,11 @@ func boundedKaminoRepaymentEffects(accounts []ConfirmedAccount, source, destinat
 }
 
 func CompileJupiterMessage(request JupiterSwapRequest) ([]byte, error) {
-	return compileJupiterMessageForDelegate(rwa, request, mustKey(backyardDelegate))
+	return compileJupiterMessageForDelegate(rwa, request, testBackyardDelegatePub)
 }
 
 func CompileKaminoMessage(request KaminoLegRequest) ([]byte, error) {
-	return compileKaminoMessageForDelegate(rwa, request, mustKey(backyardDelegate))
+	return compileKaminoMessageForDelegate(rwa, request, testBackyardDelegatePub)
 }
 
 func selectRouteNAVAccountsForRoute(accounts []ConfirmedAccount, route RuntimeRoute) ([]ConfirmedAccount, error) {

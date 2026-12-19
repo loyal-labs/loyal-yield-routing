@@ -21,7 +21,7 @@ func TestInitializationRPCBindsThePersistedWireAndRejectsUnexpectedMetadata(t *t
 		t.Run(drift, func(t *testing.T) {
 			e, receipt := initializationReconcileFixture(t)
 			r := *e.Initialization
-			message, err := rwa.manifest.compileKaminoInitializationMessage(r)
+			message, err := testManifest(rwa).compileKaminoInitializationMessage(r)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -97,7 +97,7 @@ func TestInitializationRPCBindsThePersistedWireAndRejectsUnexpectedMetadata(t *t
 			})
 			got, err := embeddedTestManifest(t).observeFinalizedKaminoInitialization(context.Background(), rpc, r, op)
 			if err == nil {
-				_, _, err = ReconcileConfirmedTransaction(rwa, e, got)
+				_, _, err = reconcileConfirmedTransactionOnManifest(embeddedTestManifest(t), e, got)
 			}
 			if (err == nil) != (drift == "") {
 				t.Fatalf("drift=%s error=%v", drift, err)
@@ -112,7 +112,7 @@ func initializationReconcileFixture(t *testing.T) (ExpectedEffects, ConfirmedTra
 	key, _ := initializerPolicyLeg(route.Lane)
 	r := KaminoInitializationRequest{RouteLane: route.Lane, Policy: testPolicyAccount(key),
 		RecentBlockhash: bridgeVault, LastValidBlockHeight: 100, RentLamports: 17_637_760, MaximumFeeLamports: 5000}
-	message, err := rwa.manifest.compileKaminoInitializationMessage(r)
+	message, err := testManifest(rwa).compileKaminoInitializationMessage(r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,14 +124,14 @@ func initializationReconcileFixture(t *testing.T) (ExpectedEffects, ConfirmedTra
 	// The delegate also pays the rent of the farm user state the obligation
 	// registers (Maple's debt farm).
 	const farmRent = 5_323_840
-	farms := obligationFarms(route)
+	farms := obligationFarms(route, testBackyardDelegatePub)
 	pre, post := make([]uint64, count), make([]uint64, count)
 	for i := 0; i < count; i++ {
 		pre[i], post[i] = 1, 1
 		switch address := encodeBase58(keys[i][:]); address {
 		case route.ObligationDebtFarm:
 			pre[i], post[i] = 0, farmRent
-		case backyardDelegate:
+		case testBackyardDelegate:
 			pre[i], post[i] = 10_000_000, 10_000_000-5000-uint64(len(farms))*farmRent
 		case bridgeVault:
 			pre[i], post[i] = 100_000_000, 100_000_000-r.RentLamports
@@ -151,13 +151,14 @@ func initializationReconcileFixture(t *testing.T) (ExpectedEffects, ConfirmedTra
 
 func TestInitializationConservesNativeRentAndPreservesTokenContract(t *testing.T) {
 	t.Parallel()
+	m := testManifest(rwa)
 	e, receipt := initializationReconcileFixture(t)
 	raw, _ := json.Marshal(e)
-	decoded, err := DecodeExpectedEffects(rwa, raw)
+	decoded, err := decodeExpectedEffectsOnManifest(m, raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	reconciled, body, err := ReconcileConfirmedTransaction(rwa, decoded, receipt)
+	reconciled, body, err := reconcileConfirmedTransactionOnManifest(m, decoded, receipt)
 	if err != nil || reconciled.Validate() != nil || !json.Valid(body) {
 		t.Fatal("native conservation", reconciled, err)
 	}
@@ -165,21 +166,21 @@ func TestInitializationConservesNativeRentAndPreservesTokenContract(t *testing.T
 		bad := e
 		bad.Kind = kind
 		raw, _ = json.Marshal(bad)
-		if _, err := DecodeExpectedEffects(rwa, raw); err == nil {
+		if _, err := decodeExpectedEffectsOnManifest(m, raw); err == nil {
 			t.Fatal("native creation masquerades as token transfer", kind)
 		}
-		if _, _, err := ReconcileConfirmedTransaction(rwa, bad, receipt); err == nil {
+		if _, _, err := reconcileConfirmedTransactionOnManifest(m, bad, receipt); err == nil {
 			t.Fatal("native effects bypass kind validation", kind)
 		}
 	}
 	bad := e
 	bad.Accounts = []ExpectedAccountEffect{{Address: bridgeSquadsATA}}
-	if _, _, err := ReconcileConfirmedTransaction(rwa, bad, receipt); err == nil {
+	if _, _, err := reconcileConfirmedTransactionOnManifest(m, bad, receipt); err == nil {
 		t.Fatal("initializer mixes token effects")
 	}
 	bad = e
 	bad.Initialization = nil
-	if _, _, err := ReconcileConfirmedTransaction(rwa, bad, receipt); err == nil {
+	if _, _, err := reconcileConfirmedTransactionOnManifest(m, bad, receipt); err == nil {
 		t.Fatal("native contract omitted")
 	}
 }
@@ -215,7 +216,7 @@ func TestInitializationRejectsNativeAndCreatedStateDrift(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			e, r := initializationReconcileFixture(t)
 			row.mutate(&r)
-			if _, _, err := ReconcileConfirmedTransaction(rwa, e, r); err == nil {
+			if _, _, err := reconcileConfirmedTransactionOnManifest(testManifest(rwa), e, r); err == nil {
 				t.Fatal("drift admitted")
 			}
 		})

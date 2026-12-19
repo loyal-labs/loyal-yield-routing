@@ -2,6 +2,7 @@ package referral
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -455,5 +456,141 @@ func TestFeeReceiptIgnoresUnrelatedWritableVaultReference(t *testing.T) {
 	out, err := decodeFeeEvent(e, FeePoint{Signature: sig.String(), Slot: 5}, solana.PublicKey{})
 	if err != nil || out.kind != "unrelated" {
 		t.Fatalf("unrelated wallet reference = %+v, %v", out, err)
+	}
+}
+
+func TestFeeReceiptDualEpochAndLiveVaultEnforcement(t *testing.T) {
+	currentTreasury, err := feeTreasuryFor(feeAdmin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyTreasury, err := feeTreasuryFor(legacyFeeAdmin)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	buildHarvestExec := func(admin, treasury, ownerInTokenBal solana.PublicKey, amount uint64) (chain.Execution, FeePoint) {
+		sig := solana.Signature{42}
+		ixDisc := sha256.Sum256([]byte("global:harvest_fee"))
+		evDisc := sha256.Sum256([]byte("event:HarvestFeeEvent"))
+		payload := make([]byte, 192)
+		copy(payload[:8], evDisc[:8])
+		copy(payload[40:72], earnmax.Vault[:])
+		copy(payload[104:136], admin[:])
+		binary.LittleEndian.PutUint64(payload[168:], amount)
+
+		mintData := make([]byte, 9)
+		mintData[0] = 7
+		binary.LittleEndian.PutUint64(mintData[1:], amount)
+
+		// Keys layout matching harvest_fee account positions:
+		// 0: voltr.ProgramID, 1: payer, 2: manager, 3: admin (ix pos 2),
+		// 4: protocolTreasury, 5: protocol, 6: vault (ix pos 5),
+		// 7: lpMint (ix pos 6), 8: mintAuth, 9: managerATA, 10: adminATA (ix pos 9),
+		// 11: protocolATA, 12: TokenProgramID (ix pos 11)
+		keys := []solana.PublicKey{
+			voltr.ProgramID,
+			solana.PublicKey{1},
+			solana.PublicKey{2},
+			admin,
+			solana.PublicKey{4},
+			solana.PublicKey{5},
+			earnmax.Vault,
+			earnmax.LPMint,
+			solana.PublicKey{8},
+			solana.PublicKey{9},
+			treasury,
+			solana.PublicKey{11},
+			solana.TokenProgramID,
+		}
+		exec := chain.Execution{
+			Receipt: chain.Receipt{
+				Slot: 500,
+				Keys: keys,
+				Logs: []string{
+					"Program " + voltr.ProgramID.String() + " invoke [1]",
+					"Program " + solana.TokenProgramID.String() + " invoke [2]",
+					"Program " + solana.TokenProgramID.String() + " success",
+					"Program data: " + base64.StdEncoding.EncodeToString(payload),
+					"Program " + voltr.ProgramID.String() + " success",
+				},
+				Pre: map[solana.PublicKey]chain.TokenBalance{
+					treasury: {Program: solana.TokenProgramID, Mint: earnmax.LPMint, Owner: ownerInTokenBal, Amount: 10},
+				},
+				Post: map[solana.PublicKey]chain.TokenBalance{
+					treasury: {Program: solana.TokenProgramID, Mint: earnmax.LPMint, Owner: ownerInTokenBal, Amount: 10 + amount},
+				},
+			},
+			Transaction: &solana.Transaction{
+				Signatures: []solana.Signature{sig},
+				Message: solana.Message{
+					Instructions: []solana.CompiledInstruction{{
+						ProgramIDIndex: 0,
+						Accounts:       []uint16{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
+						Data:           ixDisc[:8],
+					}},
+				},
+			},
+			Inner: []rpc.InnerInstruction{{
+				Index: 0,
+				Instructions: []rpc.CompiledInstruction{{
+					ProgramIDIndex: 12,
+					Accounts:       []uint16{7, 10, 8},
+					Data:           mintData,
+					StackHeight:    2,
+				}},
+			}},
+		}
+		return exec, FeePoint{Signature: sig.String(), Slot: 500}
+	}
+
+	// Historical pre-rotation BAqg receipt is accepted.
+	legacyExec, point := buildHarvestExec(legacyFeeAdmin, legacyTreasury, legacyFeeAdmin, 55)
+	ev, err := decodeFeeEvent(legacyExec, point, currentTreasury)
+	if err != nil || ev.kind != "harvest" || ev.minted != 55 || ev.treasury != legacyTreasury {
+		t.Fatalf("historical legacy BAqg harvest receipt rejected: ev=%+v err=%v", ev, err)
+	}
+
+	// New post-rotation J4dw receipt is accepted.
+	currentExec, point := buildHarvestExec(feeAdmin, currentTreasury, feeAdmin, 77)
+	ev, err = decodeFeeEvent(currentExec, point, currentTreasury)
+	if err != nil || ev.kind != "harvest" || ev.minted != 77 || ev.treasury != currentTreasury {
+		t.Fatalf("current J4dw harvest receipt rejected: ev=%+v err=%v", ev, err)
+	}
+
+	// Cross-epoch mismatch (new J4dw admin paired with legacy BAqg treasury) must fail closed.
+	mixedExec, point := buildHarvestExec(feeAdmin, legacyTreasury, legacyFeeAdmin, 55)
+	if _, err := decodeFeeEvent(mixedExec, point, currentTreasury); err == nil {
+		t.Fatal("cross-epoch admin/treasury mismatch was accepted")
+	}
+
+	// Live vault certification (fee_scan.go) MUST enforce J4dw only and reject legacy BAqg.
+	makeVaultAndMint := func(admin solana.PublicKey) (*chain.Account, *chain.Account) {
+		vault := &chain.Account{Key: earnmax.Vault, Owner: voltr.ProgramID, Lamports: 1, Data: make([]byte, voltr.VaultSize)}
+		copy(vault.Data, voltr.VaultDiscriminator[:])
+		copy(vault.Data[104:], earnmax.AssetMint[:])
+		copy(vault.Data[272:], earnmax.LPMint[:])
+		copy(vault.Data[400:], admin[:])
+		binary.LittleEndian.PutUint16(vault.Data[514:], 1500)
+		binary.LittleEndian.PutUint16(vault.Data[522:], 40)
+
+		auth, _, err := solana.FindProgramAddress([][]byte{[]byte("vault_lp_mint_auth"), earnmax.Vault[:]}, voltr.ProgramID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mint := &chain.Account{Key: earnmax.LPMint, Owner: solana.TokenProgramID, Lamports: 1, Data: make([]byte, 82)}
+		mint.Data[0] = 1
+		copy(mint.Data[4:], auth[:])
+		mint.Data[45] = 1
+		return vault, mint
+	}
+
+	liveVault, liveMint := makeVaultAndMint(feeAdmin)
+	if _, err := certifiedFeeInventory(liveVault, liveMint); err != nil {
+		t.Fatalf("live vault with J4dw admin rejected: %v", err)
+	}
+	legacyVault, liveMint := makeVaultAndMint(legacyFeeAdmin)
+	if _, err := certifiedFeeInventory(legacyVault, liveMint); err == nil {
+		t.Fatal("live vault with legacy BAqg admin was accepted")
 	}
 }

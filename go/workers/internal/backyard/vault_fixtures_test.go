@@ -36,7 +36,7 @@ func rwaRoute(lane string) RuntimeRoute {
 
 func runtimeRoute(lane string) (RuntimeRoute, error) { return rwa.route(lane) }
 
-func loadEmbeddedRouteManifest() (RouteManifest, error) { return rwa.manifest, nil }
+func loadEmbeddedRouteManifest() (RouteManifest, error) { return testManifest(rwa), nil }
 
 // testVaultState is the rwa worker's in-process state the tests observe
 // through, and its two streaks by their names.

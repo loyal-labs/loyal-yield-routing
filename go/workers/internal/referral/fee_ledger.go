@@ -232,13 +232,17 @@ func (s *Store) applyFeeBatch(ctx context.Context, from, to uint64, previous, ob
 			return errors.New("actual mint does not reconcile with opening reserve and pending assessments")
 		}
 		if !dry {
+			harvestTreasury := e.treasury
+			if harvestTreasury.IsZero() {
+				harvestTreasury = treasury
+			}
 			_, err := tx.Exec(ctx, `INSERT INTO loyal_yield.referral_earn_max_fee_harvests(signature,slot,transaction_index,treasury_lp_account,amount_lp_raw)
-VALUES($1,$2,$3,$4,$5::text::numeric)`, e.Signature, e.Slot, e.Index, treasury.String(), strconv.FormatUint(e.minted, 10))
+VALUES($1,$2,$3,$4,$5::text::numeric)`, e.Signature, e.Slot, e.Index, harvestTreasury.String(), strconv.FormatUint(e.minted, 10))
 			if err != nil {
 				return err
 			}
 			for _, a := range pending {
-				n, held, err := realizeAssessment(ctx, tx, e, a, treasury)
+				n, held, err := realizeAssessment(ctx, tx, e, a, harvestTreasury)
 				if err != nil {
 					return err
 				}

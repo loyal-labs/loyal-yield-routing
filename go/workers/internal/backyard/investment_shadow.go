@@ -101,11 +101,19 @@ func shadowError(err error) string {
 }
 
 func captureInvestmentShadow(ctx context.Context, cfg InvestmentShadowConfig, v *Vault, route RuntimeRoute, result *investmentShadowCapture) error {
+	delegate, err := configuredDelegateKey()
+	if err != nil {
+		return err
+	}
+	manifest, err := v.manifest.withDelegate(delegate)
+	if err != nil {
+		return err
+	}
 	cluster, err := chain.New(cfg.RPCURL, 25*time.Second)
 	if err != nil {
 		return err
 	}
-	view, err := OpenView(ctx, cluster, nil, v.Name)
+	view, err := OpenViewForDelegate(ctx, cluster, nil, v.Name, encodeBase58(delegate[:]))
 	if err != nil {
 		return err
 	}
@@ -132,7 +140,7 @@ func captureInvestmentShadow(ctx context.Context, cfg InvestmentShadowConfig, v 
 	} else if err := result.Market.validate(time.Now().UTC(), result.Policy); err != nil {
 		result.EconomicError = chain.Scrub(err.Error())
 	}
-	slot, accounts, position, err := observeSelectorDestinationBatch(ctx, v, cluster, route, 0)
+	slot, accounts, position, err := observeSelectorDestinationBatch(ctx, v, cluster, delegate, route, 0)
 	if err != nil {
 		return err
 	}
@@ -145,7 +153,7 @@ func captureInvestmentShadow(ctx context.Context, cfg InvestmentShadowConfig, v 
 	// A connector-free view is frozen at its seed. Use that real baseline as
 	// the minimum; the pricer's RPC simulations still refresh reserve prices.
 	pricingSlot := int64(view.seedHigh)
-	pricer, err := newLanePricer(ctx, cluster, view, client, v.manifest, pricingSlot)
+	pricer, err := newLanePricer(ctx, cluster, view, client, manifest, pricingSlot)
 	if err != nil {
 		result.EconomicError = shadowError(err)
 	}
@@ -173,7 +181,7 @@ func captureInvestmentShadow(ctx context.Context, cfg InvestmentShadowConfig, v 
 	}
 	// Capture executable conversion wires separately from the economic forecast.
 	// Lending, borrowing and full worker eligibility remain explicit separate checks.
-	slot, accounts, _, err = observeSelectorDestinationBatch(ctx, v, cluster, route, 0)
+	slot, accounts, _, err = observeSelectorDestinationBatch(ctx, v, cluster, delegate, route, 0)
 	if err != nil {
 		return err
 	}
@@ -185,7 +193,7 @@ func captureInvestmentShadow(ctx context.Context, cfg InvestmentShadowConfig, v 
 		if amount > math.MaxInt64 {
 			return nil, fmt.Errorf("shadow amount overflow")
 		}
-		e, err := prepareJupiterQuoteEvidence(ctx, cluster, client, v.manifest, pricer.policies, Decision{Action: action, StrategyKey: route.Lane, AmountRaw: int64(amount), MaxSlippageBPS: 20}, amount, 0, slot)
+		e, err := prepareJupiterQuoteEvidence(ctx, cluster, client, manifest, pricer.policies, Decision{Action: action, StrategyKey: route.Lane, AmountRaw: int64(amount), MaxSlippageBPS: 20}, amount, 0, slot)
 		if err != nil {
 			return nil, err
 		}
@@ -194,7 +202,7 @@ func captureInvestmentShadow(ctx context.Context, cfg InvestmentShadowConfig, v 
 			return nil, err
 		}
 		r := guarded.(JupiterSwapRequest)
-		message, err := compileJupiterMessageForDelegate(v, r, mustKey(backyardDelegate))
+		message, err := compileJupiterMessageForDelegate(v, r, delegate)
 		if err != nil {
 			return nil, err
 		}

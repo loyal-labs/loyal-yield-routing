@@ -29,8 +29,15 @@ func newLanePricer(ctx context.Context, rpc *chain.Client, view *View, client *j
 	if rpc == nil || view == nil || client == nil || slot <= 0 {
 		return p, costOutage(stageInputs, staleHold(leverageReasonCostUnavailable))
 	}
-	var err error
-	if p.policies, err = observeInstalledPolicies(ctx, rpc, m.vault, slot); err != nil {
+	delegate, err := m.delegateKey()
+	if err != nil {
+		delegate, err = view.delegateKey()
+		if err != nil {
+			return p, costOutage(stageInputs, err)
+		}
+		p.manifest.delegate = delegate
+	}
+	if p.policies, err = observeInstalledPolicies(ctx, rpc, m.vault, delegate, slot); err != nil {
 		return p, costOutage(stagePolicies, err)
 	}
 	if p.sol, err = ObserveNativeSOLBudgetPrice(ctx, rpc, view, slot); err != nil {
@@ -48,7 +55,11 @@ func (p lanePricer) networkMicros(message []byte) (usdMicros, error) {
 }
 
 func (p lanePricer) stepNetworkMicros(request StepRequest) (usdMicros, error) {
-	message, err := compileStepMessageForDelegate(p.manifest.vault, request, mustKey(backyardDelegate))
+	delegate, err := p.manifest.delegateKey()
+	if err != nil {
+		return 0, err
+	}
+	message, err := compileStepMessageForDelegate(p.manifest.vault, request, delegate)
 	if err != nil {
 		return 0, err
 	}
@@ -68,8 +79,12 @@ func (p lanePricer) setupMicros(ctx context.Context, route RuntimeRoute, blockha
 	if err != nil {
 		return 0, staleHoldFrom(err, "initializer_rent_unavailable")
 	}
+	delegate, err := p.manifest.delegateKey()
+	if err != nil {
+		return 0, err
+	}
 	lamports := rent
-	if farms := uint64(len(obligationFarms(route))); farms > 0 {
+	if farms := uint64(len(obligationFarms(route, delegate))); farms > 0 {
 		farmRent, err := p.rpc.RentExempt(ctx, kamino.FarmUserStateSize)
 		if err != nil {
 			return 0, staleHoldFrom(err, "initializer_rent_unavailable")
@@ -227,8 +242,12 @@ func (p lanePricer) priceStep(ctx context.Context, accounts []ConfirmedAccount, 
 			return leverageStepCost{}, costOutage(stagePrice, err)
 		}
 	}
+	delegate, err := p.manifest.delegateKey()
+	if err != nil {
+		return leverageStepCost{}, costOutage(stageNetworkFee, err)
+	}
 	for _, step := range []StepRequest{up.Request, down.Request} {
-		message, err := compileStepMessageForDelegate(p.manifest.vault, step, mustKey(backyardDelegate))
+		message, err := compileStepMessageForDelegate(p.manifest.vault, step, delegate)
 		if err != nil {
 			return leverageStepCost{}, costOutage(stageNetworkFee, err)
 		}
@@ -332,7 +351,11 @@ func (p lanePricer) priceMove(ctx context.Context, o Observation, source *Snapsh
 	if err != nil {
 		return q, err
 	}
-	slot, accounts, position, err := selectorDestinationAccounts(ctx, p.manifest.vault, p.rpc, p.view, route, s.Slot)
+	delegate, err := p.manifest.delegateKey()
+	if err != nil {
+		return MoveQuote{}, err
+	}
+	slot, accounts, position, err := selectorDestinationAccounts(ctx, p.manifest.vault, p.rpc, p.view, delegate, route, s.Slot)
 	if err != nil {
 		return q, err
 	}
@@ -542,13 +565,13 @@ func (p lanePricer) priceMove(ctx context.Context, o Observation, source *Snapsh
 	}
 	for _, compile := range []func() ([]byte, error){
 		func() ([]byte, error) {
-			return compileJupiterMessageForDelegate(p.manifest.vault, entry.Request, mustKey(backyardDelegate))
+			return compileJupiterMessageForDelegate(p.manifest.vault, entry.Request, delegate)
 		},
 		func() ([]byte, error) {
-			return compileKaminoMessageForDelegate(p.manifest.vault, deposit, mustKey(backyardDelegate))
+			return compileKaminoMessageForDelegate(p.manifest.vault, deposit, delegate)
 		},
 		func() ([]byte, error) {
-			return compileStepMessageForDelegate(p.manifest.vault, exit.Request, mustKey(backyardDelegate))
+			return compileStepMessageForDelegate(p.manifest.vault, exit.Request, delegate)
 		},
 	} {
 		message, err := compile()
@@ -804,9 +827,13 @@ func (p lanePricer) releaseNetworkMicros(ctx context.Context, o Observation, sou
 		return 0, err
 	}
 	steps = append(steps, step.Request)
+	delegate, err := p.manifest.delegateKey()
+	if err != nil {
+		return 0, err
+	}
 	var total usdMicros
 	for _, request := range steps {
-		message, err := compileStepMessageForDelegate(p.manifest.vault, request, mustKey(backyardDelegate))
+		message, err := compileStepMessageForDelegate(p.manifest.vault, request, delegate)
 		if err != nil {
 			return 0, err
 		}

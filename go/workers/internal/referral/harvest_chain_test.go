@@ -54,11 +54,15 @@ func TestHarvestSignedWireUsesDeployedProtocolTreasuryAndSingleOrdinarySigner(t 
 		t.Fatal("unexpected signers or harvest instructions")
 	}
 	// Addresses independently derived from the SDK 2.1.1 seeds and
-	// finalized mainnet Protocol account at slot 471449340.
+	// finalized mainnet Protocol account at slot 471449340, with rotated J4dw admin ATA.
+	adminATA, err := feeTreasuryFor(feeAdmin)
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := []string{q.payer.String(), harvestManager.String(), feeAdmin.String(), "C7sE3MjSAqqF7TgXn1VsNQPWem1gdhqv3ZYV9TNfSjY9",
 		"4sycXz9Xwevedo6eiXR8QEhY8yrQrkNS4G1deY9tAD2Y", earnmax.Vault.String(), earnmax.LPMint.String(),
 		"HHM86gQUM7rN8bz2VPWhqNn7ZcfznLC5KyT7kLs569yq", "5hBYmhggBC1kjojG6BAyoSsUfBFi6S142oM6SCnwqb1o",
-		"ZvsW29zAXZwMayzP9jAVBryRi5rt6X7em5vYdhKGbvZ", "EZyfaXz4VjM4iESubC9U6NPT8fbQy1zbNDC2URpNa4em", solana.TokenProgramID.String()}
+		adminATA.String(), "EZyfaXz4VjM4iESubC9U6NPT8fbQy1zbNDC2URpNa4em", solana.TokenProgramID.String()}
 	harvest := tx.Message.Instructions[2]
 	if tx.Message.AccountKeys[harvest.ProgramIDIndex] != voltr.ProgramID || !bytes.Equal(harvest.Data, []byte{32, 59, 42, 128, 246, 73, 255, 47}) ||
 		len(harvest.Accounts) != len(want) {
@@ -79,9 +83,12 @@ func TestHarvestSignedWireUsesDeployedProtocolTreasuryAndSingleOrdinarySigner(t 
 	if err := ValidateHarvestWire(wire, q.payer, solana.Hash{99}); err == nil {
 		t.Fatal("persisted mismatched blockhash accepted")
 	}
-	for _, privileged := range []solana.PublicKey{feeAdmin, harvestManager, protocolAdmin, protocolTreasury, harvestWorkerDelegate} {
+	configuredDelegateSeed := sha256.Sum256([]byte("configured-fresh-worker-delegate"))
+	configuredDelegate := solana.PrivateKey(ed25519.NewKeyFromSeed(configuredDelegateSeed[:])).PublicKey()
+	t.Setenv("BACKYARD_DELEGATE_PUBLIC_KEY", configuredDelegate.String())
+	for _, privileged := range []solana.PublicKey{feeAdmin, legacyFeeAdmin, harvestManager, protocolAdmin, protocolTreasury, retiredHarvestWorkerDelegate, configuredDelegate} {
 		if ordinaryHarvestPayer(privileged) {
-			t.Fatalf("accepted privileged payer %s", privileged)
+			t.Fatalf("accepted privileged or compromised payer %s", privileged)
 		}
 	}
 	// Retain a valid signature while redirecting the admin mint account.

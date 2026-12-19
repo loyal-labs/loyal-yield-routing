@@ -274,7 +274,12 @@ func prepareStepFromTickObservation(ctx context.Context, rpc *chain.Client, view
 					resultErr = err
 					return
 				}
-				message, err := compileStepMessageForDelegate(v, result.Request, mustKey(backyardDelegate))
+				delegate, err := manifest.delegateKey()
+				if err != nil {
+					resultErr = err
+					return
+				}
+				message, err := compileStepMessageForDelegate(v, result.Request, delegate)
 				if err != nil {
 					resultErr = err
 					return
@@ -288,7 +293,11 @@ func prepareStepFromTickObservation(ctx context.Context, rpc *chain.Client, view
 			}
 		}
 	}()
-	if observation.policies, err = observeInstalledPolicies(ctx, rpc, v, s.Slot); err != nil {
+	delegate, err := manifest.delegateKey()
+	if err != nil {
+		return Observation{}, StepExecutionEvidence{}, err
+	}
+	if observation.policies, err = observeInstalledPolicies(ctx, rpc, v, delegate, s.Slot); err != nil {
 		return Observation{}, StepExecutionEvidence{}, err
 	}
 	st, err := readStepState(v, accounts, route, s.Slot)
@@ -477,7 +486,11 @@ func assembleStep(ctx context.Context, rpc *chain.Client, view *View, client *ju
 		}
 		request.Hastra, conversionRequest = &e.Request, e.Request
 	} else {
-		maxAccounts, err := stepSwapMaxAccounts(v, request, conversion)
+		delegate, err := manifest.delegateKey()
+		if err != nil {
+			return StepExecutionEvidence{}, 0, err
+		}
+		maxAccounts, err := stepSwapMaxAccounts(v, delegate, request, conversion)
 		if err != nil {
 			return StepExecutionEvidence{}, 0, err
 		}
@@ -509,7 +522,11 @@ func assembleStep(ctx context.Context, rpc *chain.Client, view *View, client *ju
 			return StepExecutionEvidence{}, 0, err
 		}
 	}
-	if _, err := compileStepMessageForDelegate(v, request, mustKey(backyardDelegate)); err != nil {
+	delegate, err := manifest.delegateKey()
+	if err != nil {
+		return StepExecutionEvidence{}, 0, err
+	}
+	if _, err := compileStepMessageForDelegate(v, request, delegate); err != nil {
 		return StepExecutionEvidence{}, 0, staleHoldFrom(err, "step_does_not_compile")
 	}
 	effect := func(custody, mint, program string, before, after uint64) ExpectedAccountEffect {
@@ -623,7 +640,11 @@ func assembleMove(ctx context.Context, rpc *chain.Client, manifest RouteManifest
 	}
 	closing.ObligationReserves = topology
 	request := StepRequest{Open: open, Close: &closing}
-	if _, err := compileStepMessageForDelegate(v, request, mustKey(backyardDelegate)); err != nil {
+	delegate, err := manifest.delegateKey()
+	if err != nil {
+		return StepExecutionEvidence{}, heldExitBasis{}, err
+	}
+	if _, err := compileStepMessageForDelegate(v, request, delegate); err != nil {
 		return StepExecutionEvidence{}, heldExitBasis{}, staleHoldFrom(err, "step_does_not_compile")
 	}
 	entrySt, err := readStepState(v, accounts, destination, s.Slot)

@@ -32,6 +32,14 @@ func observeQuotingRouteSnapshot(ctx context.Context, rpc *chain.Client, view *V
 	if rpc == nil || view == nil {
 		return Observation{}, nil, fmt.Errorf("RPC client and account view are required")
 	}
+	delegate, err := manifest.delegateKey()
+	if err != nil {
+		delegate, err = view.delegateKey()
+		if err != nil {
+			return Observation{}, nil, err
+		}
+	}
+	manifest.delegate = delegate
 	v := manifest.vault
 	return observeConfirmedRouteSnapshotWithAccounts(ctx, manifest, routeObservationRuntime{
 		minSlot: ownWriteSlot,
@@ -41,17 +49,17 @@ func observeQuotingRouteSnapshot(ctx context.Context, rpc *chain.Client, view *V
 			return view.readWithReceipts(ctx, v, addresses, minSlot, optionalReadAddresses(v, addresses)...)
 		},
 		refreshValuation: func(ctx context.Context, routes []RuntimeRoute, addresses []string, minSlot int64) (int64, []ConfirmedAccount, error) {
-			return simulateRouteValuationRefresh(ctx, v, rpc, routes, addresses, minSlot)
+			return simulateRouteValuationRefresh(ctx, v, rpc, delegate, routes, addresses, minSlot)
 		},
 		stageAllowance: func(ctx context.Context, slot, chainNow int64) (*StageAllowance, error) {
-			return observeStageAllowance(ctx, rpc, v, slot, chainNow)
+			return observeStageAllowance(ctx, rpc, v, delegate, slot, chainNow)
 		},
 		renewPolicyOnce: func(ctx context.Context, slot int64) (bool, error) {
-			policies, err := observeInstalledPolicies(ctx, rpc, v, slot)
+			policies, err := observeInstalledPolicies(ctx, rpc, v, delegate, slot)
 			return err == nil && policies[termRolloverPolicyKey].matches == 1, err
 		},
 		feeAllowance: func(ctx context.Context, slot, at, cap int64) (*StageAllowance, error) {
-			p, err := installedFeePolicy(ctx, rpc, v, slot, cap)
+			p, err := installedFeePolicy(ctx, rpc, v, delegate, slot, cap)
 			if err != nil {
 				return nil, err
 			}
@@ -211,7 +219,11 @@ func observeRouteSnapshotOnce(ctx context.Context, manifest RouteManifest, runti
 		}
 		if refreshErr == nil {
 			runtime.state.refreshFailed.clear()
-			if err := validateRouteValuationCapture(refreshedSlot, refreshedAccounts, captureAddresses, slot); err != nil {
+			delegate, err := manifest.delegateKey()
+			if err != nil {
+				return Observation{}, nil, err
+			}
+			if err := validateRouteValuationCapture(refreshedSlot, refreshedAccounts, captureAddresses, delegate, slot); err != nil {
 				return Observation{}, nil, err
 			}
 			if strategyReceiptIntegrityFault(accountAt(refreshedAccounts, v.strategyReceipt)) {
@@ -934,11 +946,11 @@ func (n *changeNote) changed(detail string) bool {
 	return true
 }
 
-func observeStageAllowance(ctx context.Context, rpc *chain.Client, v *Vault, slot, chainNow int64) (*StageAllowance, error) {
+func observeStageAllowance(ctx context.Context, rpc *chain.Client, v *Vault, delegate publicKey, slot, chainNow int64) (*StageAllowance, error) {
 	if chainNow <= 0 {
 		return nil, fmt.Errorf("confirmed batch has no usable Clock sysvar")
 	}
-	policies, err := observeInstalledPolicies(ctx, rpc, v, slot)
+	policies, err := observeInstalledPolicies(ctx, rpc, v, delegate, slot)
 	if err != nil {
 		return nil, err
 	}

@@ -65,7 +65,7 @@ func runBackyard(ctx context.Context, owner string, facts *engine.Facts, metrics
 	if err != nil {
 		return err
 	}
-	view, err := backyard.OpenView(ctx, cluster, laserstream, vault)
+	view, err := backyard.OpenViewForDelegate(ctx, cluster, laserstream, vault, credentials.DelegatePublicKey())
 	if err != nil {
 		return err
 	}

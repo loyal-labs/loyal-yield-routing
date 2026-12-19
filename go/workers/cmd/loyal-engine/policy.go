@@ -115,6 +115,9 @@ func runPolicy(ctx context.Context, args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
+		if err := validatePolicySettingsSigner(settings, signer.PublicKey()); err != nil {
+			return err
+		}
 		return policy.Remove(ctx, c, out, settings, signer, policies, *send)
 	}
 	var build func(payer solana.PublicKey) policy.Build
@@ -161,8 +164,11 @@ func runPolicy(ctx context.Context, args []string, out io.Writer) error {
 	case "backyard":
 		literal, err := backyard.PolicyLiteral(*vaultFlag, *literalFlag)
 		if *literalFlag == string(backyard.PayPerformanceFee) {
-			if settings.String() != "5YQ78RwqukvCcykpmjmgRFmbEUeAgLpuVDxx1xNZnHD6" || *delegateFlag != "62JLkPeE4oG65LRB3W3m52RVicmYq3xFHdv7TecCsPj5" {
-				return fmt.Errorf("Looping fee policy must use the approved Settings and delegate")
+			if settings.String() != backyardSettingsPDA {
+				return fmt.Errorf("Looping fee policy must use the approved Settings")
+			}
+			if _, err := backyard.ParseDelegatePublicKey(*delegateFlag); err != nil {
+				return fmt.Errorf("Looping fee policy must use an approved non-compromised --delegate: %w", err)
 			}
 			literal, err = backyard.PerformanceFeePolicy(*vaultFlag, *weeklyFeeCap)
 		}
@@ -179,15 +185,15 @@ func runPolicy(ctx context.Context, args []string, out io.Writer) error {
 	}
 	switch act {
 	case "apply":
-		delegate, err := solana.PublicKeyFromBase58(*delegateFlag)
-		if err != nil {
-			return fmt.Errorf("--delegate: %w", err)
-		}
 		replace, err := publicKeyList("--replace", *replaceFlag)
 		if err != nil {
 			return err
 		}
 		signer, err := credentialKeypair("POLICY_SETTINGS_SIGNER")
+		if err != nil {
+			return err
+		}
+		delegate, err := validatePolicyApplyTarget(settings, *delegateFlag, signer.PublicKey())
 		if err != nil {
 			return err
 		}
@@ -197,9 +203,35 @@ func runPolicy(ctx context.Context, args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
+		if backyard.IsCompromisedSolanaKey(delegate.PublicKey().String()) {
+			return errors.New("POLICY_DELEGATE is a compromised/revoked key")
+		}
 		return policy.Check(ctx, c, out, settings, build(delegate.PublicKey()), delegate, *only, *send)
 	}
 	return errors.New(policyUsage)
+}
+
+const backyardSettingsPDA = "5YQ78RwqukvCcykpmjmgRFmbEUeAgLpuVDxx1xNZnHD6"
+
+func validatePolicySettingsSigner(settings, signer solana.PublicKey) error {
+	if backyard.IsCompromisedSolanaKey(signer.String()) {
+		return errors.New("POLICY_SETTINGS_SIGNER is a compromised/revoked key")
+	}
+	if settings.String() == backyardSettingsPDA && signer.String() != backyard.BackyardSettingsSigner {
+		return fmt.Errorf("POLICY_SETTINGS_SIGNER for Backyard Settings must be %s", backyard.BackyardSettingsSigner)
+	}
+	return nil
+}
+
+func validatePolicyApplyTarget(settings solana.PublicKey, delegateFlag string, signer solana.PublicKey) (solana.PublicKey, error) {
+	if err := validatePolicySettingsSigner(settings, signer); err != nil {
+		return solana.PublicKey{}, err
+	}
+	delegateStr, err := backyard.ParseDelegatePublicKey(delegateFlag)
+	if err != nil {
+		return solana.PublicKey{}, fmt.Errorf("--delegate: %w", err)
+	}
+	return solana.PublicKeyFromBase58(delegateStr)
 }
 
 type publicKeys []solana.PublicKey

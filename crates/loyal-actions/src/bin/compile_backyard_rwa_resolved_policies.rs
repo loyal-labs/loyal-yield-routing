@@ -19,8 +19,13 @@ use solana_sdk::{
 use std::{io::Read, str::FromStr};
 
 const SETTINGS: &str = "5YQ78RwqukvCcykpmjmgRFmbEUeAgLpuVDxx1xNZnHD6";
-const AUTHORITY: &str = "BAqgbERmvUViqDSx961xpRBHGt68SpACiWL4t9696qZZ";
-const DELEGATED_SIGNER: &str = "62JLkPeE4oG65LRB3W3m52RVicmYq3xFHdv7TecCsPj5";
+const AUTHORITY: &str = "J4dwgp9ahWd3Mm4zjo34hx3EkLUNZiH3av9aKEqKbDJV";
+const DELEGATE_ENV: &str = "BACKYARD_DELEGATE_PUBLIC_KEY";
+// Compromised and on-chain revoked Solana keys (2026-12-18/19). Fail closed if supplied.
+const COMPROMISED_KEYS: [&str; 2] = [
+    "62JLkPeE4oG65LRB3W3m52RVicmYq3xFHdv7TecCsPj5",
+    "BAqgbERmvUViqDSx961xpRBHGt68SpACiWL4t9696qZZ",
+];
 const PACKET_LIMIT: usize = 1_232;
 const EXPECTED_NAMES: [&str; 14] = [
     "lane/OnRe/ONyc/USDC",
@@ -1565,7 +1570,37 @@ fn compile_phase_two(
     })
 }
 
-fn compile(input: Input, source_sha256: String, mode: CompileMode) -> Result<Output, String> {
+fn resolve_delegated_signer(cli_delegate: Option<&str>) -> Result<String, String> {
+    let raw = cli_delegate
+        .map(str::to_owned)
+        .or_else(|| std::env::var(DELEGATE_ENV).ok())
+        .unwrap_or_default();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(format!(
+            "delegated signer is required via --delegate <PUBKEY> or {DELEGATE_ENV}"
+        ));
+    }
+    if COMPROMISED_KEYS.contains(&trimmed) {
+        return Err(format!(
+            "compromised/revoked key {trimmed} is forbidden as delegated signer"
+        ));
+    }
+    Ok(key(trimmed, "delegated signer")?.to_string())
+}
+
+fn compile(
+    input: Input,
+    source_sha256: String,
+    mode: CompileMode,
+    expected_delegated_signer: &str,
+) -> Result<Output, String> {
+    if expected_delegated_signer.is_empty()
+        || COMPROMISED_KEYS.contains(&expected_delegated_signer)
+        || COMPROMISED_KEYS.contains(&input.delegated_signer.as_str())
+    {
+        return Err("compromised/revoked or missing delegated signer is forbidden".to_owned());
+    }
     let policy_seed_before = input
         .policy_seed_before
         .parse::<u64>()
@@ -1576,7 +1611,7 @@ fn compile(input: Input, source_sha256: String, mode: CompileMode) -> Result<Out
             || input.resolution_sha256.len() != 64
             || input.settings != SETTINGS
             || input.authority != AUTHORITY
-            || input.delegated_signer != DELEGATED_SIGNER
+            || input.delegated_signer != expected_delegated_signer
             || input.account_index != 0
         {
             return Err("resolved compiler identity boundary is incomplete or drifted".to_owned());
@@ -1598,7 +1633,7 @@ fn compile(input: Input, source_sha256: String, mode: CompileMode) -> Result<Out
         || input.resolution_sha256.len() != 64
         || input.settings != SETTINGS
         || input.authority != AUTHORITY
-        || input.delegated_signer != DELEGATED_SIGNER
+        || input.delegated_signer != expected_delegated_signer
         || input.account_index != 0
         || (mode == CompileMode::PhaseTwo
             && (input.settings_context_slot.unwrap_or_default() == 0
@@ -1731,25 +1766,42 @@ fn compile(input: Input, source_sha256: String, mode: CompileMode) -> Result<Out
 }
 
 fn main() -> Result<(), String> {
-    let args = std::env::args().skip(1).collect::<Vec<_>>();
-    let mode = match args.as_slice() {
-        [] => CompileMode::PhaseTwo,
-        [flag] if flag == "--phase1" => CompileMode::PhaseOne,
-        [flag] if flag == "--phase1-forward-jupiter-rollover" => {
-            CompileMode::PhaseOneForwardRollover
+    let mut mode = CompileMode::PhaseTwo;
+    let mut mode_set = false;
+    let mut cli_delegate: Option<String> = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--phase1" if !mode_set => {
+                mode = CompileMode::PhaseOne;
+                mode_set = true;
+            }
+            "--phase1-forward-jupiter-rollover" if !mode_set => {
+                mode = CompileMode::PhaseOneForwardRollover;
+                mode_set = true;
+            }
+            "--delegate" if cli_delegate.is_none() => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| "--delegate requires a public key".to_owned())?;
+                cli_delegate = Some(value);
+            }
+            _ => {
+                return Err(
+                    "usage: compile-backyard-rwa-resolved-policies [--phase1|--phase1-forward-jupiter-rollover] [--delegate <PUBKEY>]"
+                        .to_owned(),
+                )
+            }
         }
-        _ => return Err(
-            "usage: compile-backyard-rwa-resolved-policies [--phase1|--phase1-forward-jupiter-rollover]"
-                .to_owned(),
-        ),
-    };
+    }
+    let expected_delegate = resolve_delegated_signer(cli_delegate.as_deref())?;
     let mut source = Vec::new();
     std::io::stdin()
         .read_to_end(&mut source)
         .map_err(|error| error.to_string())?;
     let input: Input = serde_json::from_slice(&source)
         .map_err(|error| format!("invalid resolved policy input: {error}"))?;
-    let output = compile(input, sha256(&source), mode)?;
+    let output = compile(input, sha256(&source), mode, &expected_delegate)?;
     println!(
         "{}",
         serde_json::to_string(&output).map_err(|error| error.to_string())?
@@ -1917,7 +1969,7 @@ mod tests {
             resolution_sha256: "22".repeat(32),
             settings: SETTINGS.to_owned(),
             authority: AUTHORITY.to_owned(),
-            delegated_signer: DELEGATED_SIGNER.to_owned(),
+            delegated_signer: key_for(7),
             account_index: 0,
             policy_seed_before: "66".to_owned(),
             settings_context_slot: Some(123),
@@ -2011,13 +2063,24 @@ mod tests {
 
     #[test]
     fn phase_two_accepts_a_dynamic_confirmed_seed_before_signing() {
+        let test_delegate = key_for(7);
         for seed in ["66", "123"] {
             let mut value = phase_two_input(true);
             value.policy_seed_before = seed.to_owned();
             assert!(matches!(
-                compile(value, "33".repeat(32), CompileMode::PhaseTwo),
+                compile(value, "33".repeat(32), CompileMode::PhaseTwo, &test_delegate),
                 Err(error) if error.contains("SOLANA_TESTING_PK is required")
             ));
+        }
+    }
+
+    #[test]
+    fn compiler_rejects_compromised_delegated_signers() {
+        for compromised in COMPROMISED_KEYS {
+            assert!(resolve_delegated_signer(Some(compromised)).is_err());
+            let mut value = phase_two_input(true);
+            value.delegated_signer = compromised.to_owned();
+            assert!(compile(value, "33".repeat(32), CompileMode::PhaseTwo, compromised).is_err());
         }
     }
 
@@ -2184,7 +2247,7 @@ mod tests {
         let mut value = phase_two_input(true);
         value.settings_context_slot = None;
         assert!(matches!(
-            compile(value, "33".repeat(32), CompileMode::PhaseTwo),
+            compile(value, "33".repeat(32), CompileMode::PhaseTwo, &key_for(7)),
             Err(error) if error.contains("requires the confirmed Settings observation slot")
         ));
     }
@@ -2194,7 +2257,7 @@ mod tests {
         let mut value = phase_two_input(true);
         value.policies[0].constraints[0].operation = Some("withdraw".to_owned());
         assert!(matches!(
-            compile(value, "33".repeat(32), CompileMode::PhaseTwo),
+            compile(value, "33".repeat(32), CompileMode::PhaseTwo, &key_for(7)),
             Err(error) if error.contains("operations must be deposit, borrow, repay, withdraw")
         ));
     }
@@ -2205,6 +2268,7 @@ mod tests {
             phase_two_input(false),
             "33".repeat(32),
             CompileMode::PhaseTwo,
+            &key_for(7),
         );
         assert!(matches!(result, Err(error) if error.contains("Kamino readiness")));
     }
@@ -2227,7 +2291,7 @@ mod tests {
                 swap_edges: vec![],
             })
             .collect();
-        let output = compile(value, "44".repeat(32), CompileMode::PhaseOne)
+        let output = compile(value, "44".repeat(32), CompileMode::PhaseOne, &key_for(7))
             .expect("phase one input compiles");
         assert_eq!(output.phase, "phase1");
         assert_eq!(output.policies.len(), 5);
@@ -2245,8 +2309,13 @@ mod tests {
             constraints: vec![constraint(1), constraint(2)],
             swap_edges: vec![],
         }];
-        let output = compile(value, "55".repeat(32), CompileMode::PhaseOneForwardRollover)
-            .expect("forward rollover compiles");
+        let output = compile(
+            value,
+            "55".repeat(32),
+            CompileMode::PhaseOneForwardRollover,
+            &key_for(7),
+        )
+        .expect("forward rollover compiles");
         assert_eq!(output.phase, "phase1-forward-jupiter-rollover");
         assert_eq!(output.policies.len(), 1);
         assert_eq!(output.policies[0].seed, "66");

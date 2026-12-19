@@ -99,7 +99,10 @@ func PerformanceFeePolicy(vault string, weeklyCapRaw int64) (squads.Policy, erro
 	return p, nil
 }
 
-func installedFeePolicy(ctx context.Context, rpc *chain.Client, v *Vault, slot, cap int64) (squads.Installed, error) {
+func installedFeePolicy(ctx context.Context, rpc *chain.Client, v *Vault, delegate publicKey, slot, cap int64) (squads.Installed, error) {
+	if err := validateDelegateKey(delegate); err != nil {
+		return squads.Installed{}, err
+	}
 	literal, err := PerformanceFeePolicy(v.Name, cap)
 	if err != nil {
 		return squads.Installed{}, err
@@ -108,7 +111,7 @@ func installedFeePolicy(ctx context.Context, rpc *chain.Client, v *Vault, slot, 
 	if err != nil {
 		return squads.Installed{}, unavailable(err)
 	}
-	found, n := squads.FindPolicy(policies, solanaKey(backyardSettings), solanaKey(backyardDelegate), literal)
+	found, n := squads.FindPolicy(policies, solanaKey(backyardSettings), solana.PublicKey(delegate), literal)
 	if n != 1 {
 		return squads.Installed{}, staleHold("looping_fee_policy_not_unique")
 	}
@@ -165,22 +168,28 @@ type installedPolicy struct {
 	matches int
 }
 
-func observeInstalledPolicies(ctx context.Context, rpc *chain.Client, v *Vault, minSlot int64) (installedPolicies, error) {
+func observeInstalledPolicies(ctx context.Context, rpc *chain.Client, v *Vault, delegate publicKey, minSlot int64) (installedPolicies, error) {
+	if err := validateDelegateKey(delegate); err != nil {
+		return nil, err
+	}
 	installed, err := squads.Policies(ctx, rpc, solanaKey(backyardSettings), uint64(max(minSlot, 0)))
 	if err != nil {
 		return nil, unavailable(err)
 	}
-	return findInstalledPolicies(v, installed)
+	return findInstalledPolicies(v, delegate, installed)
 }
 
-func findInstalledPolicies(v *Vault, installed []squads.Installed) (installedPolicies, error) {
+func findInstalledPolicies(v *Vault, delegate publicKey, installed []squads.Installed) (installedPolicies, error) {
+	if err := validateDelegateKey(delegate); err != nil {
+		return nil, err
+	}
 	literals, err := backyardPolicies(v)
 	if err != nil {
 		return nil, err
 	}
 	out := installedPolicies{}
 	for key, literal := range literals {
-		found, matches := squads.FindPolicy(installed, solanaKey(backyardSettings), solanaKey(backyardDelegate), literal)
+		found, matches := squads.FindPolicy(installed, solanaKey(backyardSettings), solana.PublicKey(delegate), literal)
 		out[key] = installedPolicy{found, matches}
 	}
 	return out, nil

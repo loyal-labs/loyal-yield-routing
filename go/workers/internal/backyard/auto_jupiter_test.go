@@ -112,7 +112,7 @@ func TestAutoQuoteEvidenceThroughInstalledPolicy(t *testing.T) {
 	if destination.Address != route.CollateralCustody || destination.AfterRaw != 985_050 {
 		t.Fatalf("destination effect drifted: %+v", destination)
 	}
-	if _, err := compileJupiterMessageForDelegate(rwa, request, mustKey(backyardDelegate)); err != nil {
+	if _, err := compileJupiterMessageForDelegate(rwa, request, testBackyardDelegatePub); err != nil {
 		t.Fatalf("quote-path request did not compile through the installed policy: %v", err)
 	}
 	// The same decision without its swap policy installed holds by name.

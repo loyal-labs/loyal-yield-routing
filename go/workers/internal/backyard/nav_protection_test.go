@@ -103,13 +103,13 @@ func TestUnknownNAVPreservesMandatoryRiskAndBlocksAddsReports(t *testing.T) {
 func TestReportBuilderRequiresCertificateAndPlainStageDoesNot(t *testing.T) {
 	r := bridgeTestRequest(ReportNAV, 0)
 	r.net = nil
-	if _, err := compileBridgeMessageForDelegate(rwa, r, mustKey(backyardDelegate)); err == nil {
+	if _, err := compileBridgeMessageForDelegate(rwa, r, testBackyardDelegatePub); err == nil {
 		t.Fatal("numeric report bypass")
 	}
 	r = bridgeTestRequest(StageSquadsToVoltr, 1)
 	r.net = nil
 	r.Report = BridgeReport{}
-	if _, err := compileBridgeMessageForDelegate(rwa, r, mustKey(backyardDelegate)); err != nil {
+	if _, err := compileBridgeMessageForDelegate(rwa, r, testBackyardDelegatePub); err != nil {
 		t.Fatal("plain custody stage requires net", err)
 	}
 	v := *rwa
@@ -120,7 +120,7 @@ func TestReportBuilderRequiresCertificateAndPlainStageDoesNot(t *testing.T) {
 	}
 	r = bridgeTestRequest(ReportNAV, 0)
 	r.net.validUntil = time.Now().Add(-time.Second)
-	if _, err := compileBridgeMessageForDelegate(rwa, r, mustKey(backyardDelegate)); err == nil {
+	if _, err := compileBridgeMessageForDelegate(rwa, r, testBackyardDelegatePub); err == nil {
 		t.Fatal("expired before fresh sign")
 	}
 }
