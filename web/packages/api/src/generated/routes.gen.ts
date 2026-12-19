@@ -65,6 +65,7 @@ export type Post = {
   "/api/smart-accounts/earn-max/invite": Types.InviteStatus;
   "/api/smart-accounts/earn-max/withdrawal-claim-attempt": Types.WithdrawalAttemptOutputBody;
   "/api/smart-accounts/earn-max/withdrawal-consent": Types.WithdrawalApprovalOutputBody;
+  "/api/smart-accounts/earn/policy/rotate/prepare": Types.EarnPolicyRotatePrepareResponse;
   "/api/smart-accounts/earn/session": Types.EarnSessionResponse;
   "/api/smart-accounts/yield-optimization/autodeposit/close/confirm": Types.AutodepositTargetResponse;
   "/api/smart-accounts/yield-optimization/autodeposit/floor/confirm": Types.AutodepositFloorConfirmResponse;

@@ -1027,6 +1027,32 @@ export type EarnPolicyRefundVaultEntry = {
     totalRefundableLamports: number;
 };
 
+export type EarnPolicyRotatePrepareResponse = {
+    additionalRemovals?: Array<DepositWirePreparedOperation> | null;
+    atomicSingleTx: boolean;
+    estimatedRefundLamports: number;
+    finalizePrepared?: DepositWirePreparedOperation;
+    newPolicySigner: string;
+    persistence?: EarnPolicyPersistence;
+    prepared: DepositWirePreparedOperation;
+    retiredPolicyAddresses: Array<string> | null;
+    retiredSigner: string;
+    retiredSigners?: Array<string> | null;
+    settingsPda: string;
+    transactions: Array<EarnPolicyRotateTransaction> | null;
+    vaultIndex: number;
+    vaultPubkey: string;
+};
+
+export type EarnPolicyRotateTransaction = {
+    createdPolicyAccount?: string;
+    createdPolicySeed?: string;
+    operation: DepositWirePreparedOperation;
+    removedPolicyAccounts: Array<string> | null;
+    serializedBytes: number;
+    stage: string;
+};
+
 export type EarnPolicySeedRef = {
     account: string;
     id: string;
@@ -1307,9 +1333,11 @@ export type EarnStateResponse = {
     };
     onboarding: EarnStateOnboarding;
     policy: EarnStatePolicy | null;
+    policyRotationRequired?: boolean;
     policySignerPublicKey: string;
     position: EarnStatePosition | null;
     programId: string;
+    retiredPolicyAddresses?: Array<string> | null;
     settingsPda: string;
     vault: EarnStateVault;
 };
@@ -4593,6 +4621,48 @@ export type GetEarnTransactionsResponses = {
 };
 
 export type GetEarnTransactionsResponse = GetEarnTransactionsResponses[keyof GetEarnTransactionsResponses];
+
+export type PostEarnPolicyRotatePrepareData = {
+    body?: never;
+    headers?: {
+        Authorization?: string;
+        Cookie?: string;
+        'X-Forwarded-Host'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/smart-accounts/earn/policy/rotate/prepare';
+};
+
+export type PostEarnPolicyRotatePrepareErrors = {
+    /**
+     * Unauthorized
+     */
+    401: RouteError;
+    /**
+     * Conflict
+     */
+    409: RouteError;
+    /**
+     * Internal Server Error
+     */
+    500: RouteError;
+    /**
+     * Service Unavailable
+     */
+    503: RouteError;
+};
+
+export type PostEarnPolicyRotatePrepareError = PostEarnPolicyRotatePrepareErrors[keyof PostEarnPolicyRotatePrepareErrors];
+
+export type PostEarnPolicyRotatePrepareResponses = {
+    /**
+     * OK
+     */
+    200: EarnPolicyRotatePrepareResponse;
+};
+
+export type PostEarnPolicyRotatePrepareResponse = PostEarnPolicyRotatePrepareResponses[keyof PostEarnPolicyRotatePrepareResponses];
 
 export type PostEarnSessionData = {
     body?: EarnSessionRequest;
