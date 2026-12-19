@@ -73,6 +73,7 @@ def baseline_state():
                         'Statement': [
                             {'Effect': 'Allow', 'Action': 's3:ListBucket', 'Resource': f'arn:aws:s3:::{BUCKET}'},
                             {'Effect': 'Allow', 'Action': ['s3:GetObject', 's3:PutObject'], 'Resource': f'arn:aws:s3:::{BUCKET}/*'},
+                            {'Sid': 'LatestSymlinkOnly', 'Effect': 'Allow', 'Action': 's3:DeleteObject', 'Resource': f'arn:aws:s3:::{BUCKET}/loyal/backup/loyal/latest'},
                         ],
                     }
                 },
@@ -479,11 +480,20 @@ class VerifyLoyalHostTest(unittest.TestCase):
         self.assert_fails_check(st, 'iam_least_privilege', host='loyal-agent-mcp')
 
     def test_fail_s3_delete_object_present(self):
-        st = baseline_state()
-        st['roles'][MAIN_ROLE]['inline']['pgbackrest-s3']['Statement'].append(
-            {'Effect': 'Allow', 'Action': 's3:DeleteObject', 'Resource': f'arn:aws:s3:::{BUCKET}/*'}
-        )
-        self.assert_fails_check(st, 'iam_least_privilege')
+        for bad_stmt in (
+            {'Effect': 'Allow', 'Action': 's3:DeleteObject', 'Resource': f'arn:aws:s3:::{BUCKET}/*'},
+            {'Effect': 'Allow', 'Action': 's3:DeleteObject', 'Resource': f'arn:aws:s3:::{BUCKET}/loyal/backup/loyal/*'},
+            {'Effect': 'Allow', 'Action': 's3:DeleteObject', 'Resource': f'arn:aws:s3:::{BUCKET}/loyal/backup.info'},
+            {'Effect': 'Allow', 'Action': 's3:DeleteObject', 'Resource': [f'arn:aws:s3:::{BUCKET}/loyal/backup/loyal/latest', f'arn:aws:s3:::{BUCKET}/loyal/backup.info']},
+            {'Effect': 'Allow', 'Action': 's3:DeleteObjectVersion', 'Resource': f'arn:aws:s3:::{BUCKET}/loyal/backup/loyal/latest'},
+            {'Effect': 'Allow', 'Action': 's3:DeleteObjects', 'Resource': f'arn:aws:s3:::{BUCKET}/loyal/backup/loyal/latest'},
+            {'Effect': 'Allow', 'Action': 's3:DeleteObject*', 'Resource': f'arn:aws:s3:::{BUCKET}/loyal/backup/loyal/latest'},
+            {'Effect': 'Allow', 'Action': 's3:DeleteObject', 'NotResource': f'arn:aws:s3:::{BUCKET}/loyal/backup.info'},
+        ):
+            with self.subTest(stmt=bad_stmt):
+                st = baseline_state()
+                st['roles'][MAIN_ROLE]['inline']['pgbackrest-s3']['Statement'].append(bad_stmt)
+                self.assert_fails_check(st, 'iam_least_privilege')
 
     def test_fail_kms_on_loyal_main(self):
         st = baseline_state()
@@ -633,17 +643,55 @@ class VerifyLoyalHostTest(unittest.TestCase):
         })
         self.assert_fails_check(st, 'cloudtrail_clean')
 
-    def test_fail_cloudtrail_backup_delete_via_cloudwatch_logs(self):
+    def test_pass_cloudtrail_backup_delete_latest_key_only(self):
         st = baseline_state()
         st['cloudwatch_logs']['s3_delete'].append({
             'message': json.dumps({
                 'eventSource': 's3.amazonaws.com',
                 'eventName': 'DeleteObject',
-                'requestParameters': {'bucketName': BUCKET},
-                'resources': [{'ARN': f'arn:aws:s3:::{BUCKET}/loyal/backup.info'}],
+                'requestParameters': {'bucketName': BUCKET, 'key': 'loyal/backup/loyal/latest'},
+                'resources': [{'ARN': f'arn:aws:s3:::{BUCKET}/loyal/backup/loyal/latest'}],
             })
         })
-        self.assert_fails_check(st, 'cloudtrail_clean')
+        rc, receipt, _, combined, _ = self.run_verifier(st, host='loyal-main')
+        self.assertEqual(rc, 0, combined)
+        self.assertEqual(receipt['verdict'], 'PASS')
+
+    def test_fail_cloudtrail_backup_delete_via_cloudwatch_logs(self):
+        for bad_event in (
+            {
+                'eventSource': 's3.amazonaws.com',
+                'eventName': 'DeleteObject',
+                'requestParameters': {'bucketName': BUCKET, 'key': 'loyal/backup.info'},
+                'resources': [{'ARN': f'arn:aws:s3:::{BUCKET}/loyal/backup.info'}],
+            },
+            {
+                'eventSource': 's3.amazonaws.com',
+                'eventName': 'DeleteObject',
+                'requestParameters': {'bucketName': BUCKET, 'key': 'loyal/backup/loyal/latest', 'versionId': 'v1'},
+                'resources': [{'ARN': f'arn:aws:s3:::{BUCKET}/loyal/backup/loyal/latest'}],
+            },
+            {
+                'eventSource': 's3.amazonaws.com',
+                'eventName': 'DeleteObjectVersion',
+                'requestParameters': {'bucketName': BUCKET, 'key': 'loyal/backup/loyal/latest'},
+                'resources': [{'ARN': f'arn:aws:s3:::{BUCKET}/loyal/backup/loyal/latest'}],
+            },
+            {
+                'eventSource': 's3.amazonaws.com',
+                'eventName': 'DeleteObjects',
+                'requestParameters': {'bucketName': BUCKET},
+            },
+            {
+                'eventSource': 's3.amazonaws.com',
+                'eventName': 'DeleteObject',
+                'requestParameters': {'bucketName': BUCKET},
+            },
+        ):
+            with self.subTest(event=bad_event):
+                st = baseline_state()
+                st['cloudwatch_logs']['s3_delete'].append({'message': json.dumps(bad_event)})
+                self.assert_fails_check(st, 'cloudtrail_clean')
 
     def test_invalid_args_emit_json_and_exit_2(self):
         cases = [
@@ -770,6 +818,11 @@ else:
             self.assertIn('<= 22', filters['loyal-audit-sg-modify-public-ssh']['filterPattern'])
             self.assertIn('>= 22', filters['loyal-audit-sg-modify-public-ssh']['filterPattern'])
             self.assertIn('ModifySecurityGroupRulesRequest', filters['loyal-audit-sg-modify-public-ssh']['filterPattern'])
+            s3_del_pattern = filters['loyal-audit-backup-s3-delete']['filterPattern']
+            self.assertIn('loyal/backup/loyal/latest', s3_del_pattern)
+            self.assertIn('DeleteObjectVersion', s3_del_pattern)
+            self.assertIn('DeleteObjects', s3_del_pattern)
+            self.assertIn('versionId = "*"', s3_del_pattern)
 
             filters_file = tdir / 'filters.json'
             filters_file.write_text(json.dumps(filters))

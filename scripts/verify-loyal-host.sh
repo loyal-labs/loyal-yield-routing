@@ -29,6 +29,8 @@ TEAM_SH = os.environ["VERIFY_TEAM_SH"]
 CURL_BIN = os.environ["VERIFY_CURL_BIN"]
 
 BACKUP_BUCKET = "loyal-pgbackrest-v2-026852303320"
+LATEST_BACKUP_KEY = "loyal/backup/loyal/latest"
+LATEST_BACKUP_ARN = f"arn:aws:s3:::{BACKUP_BUCKET}/{LATEST_BACKUP_KEY}"
 OBSERVABILITY_URL = "https://observability.askloyal.com"
 MCP_READYZ_URL = "https://mcp.askloyal.com/readyz"
 OLD_JWT_PROBE_URL = "https://app.askloyal.com/api/smart-accounts/overview/base"
@@ -295,7 +297,7 @@ def fetch_role_policies(role_name):
 def check_iam_least_privilege():
     main_role, mcp_role = resolve_box_roles()
 
-    # 1. loyal-main role: zero s3:DeleteObject* and zero kms:*
+    # 1. loyal-main role: zero wildcard/bulk s3:Delete*, only optional single-key s3:DeleteObject on latest pointer, and zero kms:*
     backrest_docs = fetch_role_policies(main_role)
     if not backrest_docs:
         return False, f"{main_role} has no policies"
@@ -307,8 +309,14 @@ def check_iam_least_privilege():
                 return False, f"{main_role} ({source}) uses forbidden NotAction"
             for act in as_list(stmt.get("Action")):
                 al = str(act).lower()
-                if al == "*" or al == "s3:*" or al.startswith("s3:delete"):
+                if al == "*" or al == "s3:*":
                     return False, f"{main_role} ({source}) allows forbidden action {act}"
+                if al.startswith("s3:delete"):
+                    if al != "s3:deleteobject" or "NotResource" in stmt:
+                        return False, f"{main_role} ({source}) allows forbidden action {act}"
+                    res = as_list(stmt.get("Resource"))
+                    if not res or any(str(r) != LATEST_BACKUP_ARN for r in res):
+                        return False, f"{main_role} ({source}) allows {act} outside {LATEST_BACKUP_ARN}"
                 if al.startswith("kms:"):
                     return False, f"{main_role} ({source}) allows forbidden KMS action {act}"
 
@@ -766,15 +774,24 @@ def check_cloudtrail_clean(since_utc, since_ms):
         detail = parse_cw_ct_event(ev)
         del_name = detail.get("eventName")
         if detail.get("eventSource") == "s3.amazonaws.com" and del_name in ("DeleteObject", "DeleteObjectVersion", "DeleteObjects"):
-            bucket = (detail.get("requestParameters") or {}).get("bucketName")
+            rp = detail.get("requestParameters") or {}
+            bucket = rp.get("bucketName")
             res_arns = [str(r.get("ARN") or "") for r in as_list(detail.get("resources")) if isinstance(r, dict)]
             matches_bucket = (
                 bucket == BACKUP_BUCKET
                 or any(arn == f"arn:aws:s3:::{BACKUP_BUCKET}" or arn.startswith(f"arn:aws:s3:::{BACKUP_BUCKET}/") for arn in res_arns)
                 or (not bucket and not res_arns)
             )
-            if matches_bucket:
-                return False, f"backup {del_name} on {BACKUP_BUCKET} in {LOG_GROUP} since {since_utc}"
+            if not matches_bucket:
+                continue
+            if del_name == "DeleteObject" and not rp.get("versionId"):
+                key = rp.get("key")
+                object_arns = [a for a in res_arns if a.startswith(f"arn:aws:s3:::{BACKUP_BUCKET}/")]
+                key_ok = (key == LATEST_BACKUP_KEY) or (key is None and object_arns == [LATEST_BACKUP_ARN])
+                arns_ok = (not object_arns) or all(a == LATEST_BACKUP_ARN for a in object_arns)
+                if key_ok and arns_ok:
+                    continue
+            return False, f"backup {del_name} on {BACKUP_BUCKET} in {LOG_GROUP} since {since_utc}"
 
     return True, f"0 unauthorized kms:Sign and 0 backup S3 deletes in {LOG_GROUP} since {since_utc}"
 

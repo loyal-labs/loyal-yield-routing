@@ -239,13 +239,13 @@ ensure_filter_and_alarm \
   "Triggers on kms:Sign calls outside the loyal-agent-mcp-ssm IAM role or outside a KMS VPC endpoint." \
   "$FILTER_KMS_SIGN"
 
-# (b) s3:DeleteObject / s3:DeleteObjectVersion / s3:DeleteObjects on the Object-Lock pgBackRest bucket
-FILTER_S3_DELETE='{ ($.eventSource = "s3.amazonaws.com") && (($.eventName = "DeleteObject") || ($.eventName = "DeleteObjectVersion") || ($.eventName = "DeleteObjects")) && ($.requestParameters.bucketName = "loyal-pgbackrest-v2-026852303320") }'
+# (b) s3:DeleteObject / s3:DeleteObjectVersion / s3:DeleteObjects on the Object-Lock pgBackRest bucket (excluding non-versioned DeleteObject on loyal/backup/loyal/latest)
+FILTER_S3_DELETE='{ ($.eventSource = "s3.amazonaws.com") && ($.requestParameters.bucketName = "loyal-pgbackrest-v2-026852303320") && (($.eventName = "DeleteObjectVersion") || ($.eventName = "DeleteObjects") || (($.eventName = "DeleteObject") && (($.requestParameters.key NOT EXISTS) || ($.requestParameters.key != "loyal/backup/loyal/latest") || ($.requestParameters.versionId = "*")))) }'
 ensure_filter_and_alarm \
   "loyal-audit-backup-s3-delete" \
   "BackupBucketDeleteObjectCount" \
   "loyal-audit-backup-s3-delete" \
-  "Triggers on any S3 DeleteObject, DeleteObjectVersion, or DeleteObjects call targeting loyal-pgbackrest-v2-026852303320." \
+  "Triggers on S3 DeleteObjectVersion, DeleteObjects, or DeleteObject outside non-versioned loyal/backup/loyal/latest on loyal-pgbackrest-v2-026852303320." \
   "$FILTER_S3_DELETE"
 
 # (c1) ec2:AuthorizeSecurityGroupIngress / ModifySecurityGroupRules exposing tcp/22 to 0.0.0.0/0 or ::/0
