@@ -45,7 +45,7 @@ jest.mock("react-native", () => ({
     addEventListener: () => ({ remove() {} }),
   },
   Platform: {
-    OS: process.env.TEST_MOBILE_PLATFORM === "android" ? "android" : "ios",
+    OS: process.env.TEST_MOBILE_PLATFORM === "ios" ? "ios" : "android",
     Version: 35,
     constants: {},
     select: (options: { default?: unknown }) => options.default,
@@ -191,7 +191,7 @@ test("the native SDK sends existing and bridge events and enforces account and c
         maskAllImages: true,
         maskAllTextInputs: true,
         maskAllSandboxedViews: true,
-        captureTouches: true,
+        captureTouches: process.env.TEST_MOBILE_PLATFORM === "ios",
         captureLog: false,
         captureNetworkTelemetry: false,
       },

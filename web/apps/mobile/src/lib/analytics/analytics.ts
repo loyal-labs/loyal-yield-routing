@@ -68,7 +68,8 @@ function getClient(): PostHog | undefined {
         maskAllTextInputs: true,
         maskAllImages: true,
         maskAllSandboxedViews: true,
-        captureTouches: true,
+        // Android records taps inside masked views until the native recorder stops.
+        captureTouches: Platform.OS === "ios",
         captureLog: false,
         captureNetworkTelemetry: false,
       },
