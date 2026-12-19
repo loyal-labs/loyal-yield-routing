@@ -1,10 +1,10 @@
 # Dedicated Cloudflare Tunnel config for the private loyal-agent-mcp host.
 # loyal-agent-mcp has zero public IP, zero EIP, and zero inbound security group rules;
 # outbound cloudflared carries https://mcp.askloyal.com to 127.0.0.1:10085.
-# OPERATOR-FILLED: replace __AGENT_MCP_TUNNEL_UUID__ with the newly created
-# dedicated tunnel UUID (separate from loyal-main's tunnel) and install its
-# credentials JSON at /etc/cloudflared/loyal-agent-mcp.json (0600).
-tunnel: __AGENT_MCP_TUNNEL_UUID__
+# Dedicated rotated tunnel UUID (loyal-agent-mcp, separate from loyal-main's
+# loyal-workers-v2 tunnel); install its credentials JSON at
+# /etc/cloudflared/loyal-agent-mcp.json (0600).
+tunnel: 62f518ba-f880-42d7-88f8-765e4c0e022d
 credentials-file: /etc/cloudflared/loyal-agent-mcp.json
 ingress:
   - hostname: mcp.askloyal.com

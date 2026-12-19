@@ -36,7 +36,7 @@ export WG_PRIVATE_KEY DEPLOY_HOST WG_PUBLIC_KEY
 WG_PRIVATE_KEY=$(wg genkey)
 client_public=$(printf '%s\n' "$WG_PRIVATE_KEY" | wg pubkey)
 DEPLOY_HOST=192.0.2.1
-sed -e "s|CI_PUBLIC_KEY|$client_public|" -e '/^PreUp =/d' -e '/^PostUp =/d' \
+sed -e "s|^PublicKey = .*|PublicKey = $client_public|" -e '/^PreUp =/d' -e '/^PostUp =/d' \
   "$root/deploy/hetzner/ci-network/loyal-ci.conf" > "$temporary/loyal-ci.conf"
 chmod 600 "$temporary/loyal-ci.conf"
 ip netns exec "$server" nft -f "$root/deploy/hetzner/ci-network/loyal-ci.nft"

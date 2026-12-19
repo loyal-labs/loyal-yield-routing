@@ -33,15 +33,22 @@ ExecStart=/opt/loyal/bin/loyal-env-launcher \
   --keys CLICKSTACK_WEBHOOK_SECRET,TELEGRAM_BOT_TOKEN,TELEGRAM_CHAT_ID,SLACK_WEBHOOK_URL \
   -- /usr/bin/docker run --rm --name loyal-clickstack-relay \
   --network loyal-observability \
+  --network-alias loyal-clickstack-telegram-relay \
   --memory 512m --pids-limit 512 \
-  -p 127.0.0.1:10099:10000 \
+  -p 127.0.0.1:10100:10000 \
   -e HOST=0.0.0.0 \
   -e PORT=10000 \
   -e CLICKSTACK_WEBHOOK_SECRET \
   -e TELEGRAM_BOT_TOKEN \
   -e TELEGRAM_CHAT_ID \
   -e SLACK_WEBHOOK_URL \
+  -e ALERT_COLUMNS=Timestamp,ServiceName,SeverityText,Body,env,flow,stage,error_code,exception_type,exception_message,wallet \
+  -e CARDINALITY_COLUMNS=wallet \
+  -e COOLDOWN_SECONDS=3600 \
+  -e DAILY_RECAP_AT=06:00 \
   -e DAILY_RECAP_ENABLED=false \
+  -e RESTART_GRACE_SECONDS=120 \
+  -e TRACE_LOGS=false \
   sha256:0000000000000000000000000000000000000000000000000000000000000000
 ExecStop=/usr/bin/docker stop -t 15 loyal-clickstack-relay
 

@@ -1,5 +1,5 @@
 # Audited ClickStack observability container unit for loyal-main.
-# Serves UI/API on loopback 127.0.0.1:8081 ONLY (fronted by Cloudflare Tunnel +
+# Serves UI/API on loopback 127.0.0.1:18080 ONLY (fronted by Cloudflare Tunnel +
 # Cloudflare Access Zero Trust at https://observability.askloyal.com; NEVER on Caddy :443).
 #
 # OPERATOR-FILLED (snapshot-audited before cutover):
@@ -36,12 +36,18 @@ ExecStart=/opt/loyal/bin/loyal-env-launcher \
   -- /usr/bin/docker run --rm --name loyal-clickstack \
   --network loyal-observability \
   --cpus 4 --memory 8g --pids-limit 2048 \
-  -p 127.0.0.1:8081:8080 \
+  -p 127.0.0.1:18080:8080 \
   -p 127.0.0.1:4318:4318 \
+  -e PORT=8080 \
+  -e HYPERDX_APP_PORT=8081 \
+  -e HYPERDX_APP_LISTEN_HOSTNAME=127.0.0.1 \
+  -e CLICKSTACK_INTERNAL_SMOKE_ENABLED=true \
+  -e USAGE_STATS_ENABLED=false \
   -e FRONTEND_URL=https://observability.askloyal.com \
   -e EXPRESS_SESSION_SECRET \
   -e INGESTION_API_KEY \
   -v /srv/loyal-clickstack:/var/lib/clickhouse \
+  -v /etc/loyal-clickstack/system-log-ttl.xml:/etc/clickhouse-server/config.d/zz-loyal-system-log-ttl.xml:ro \
   sha256:0000000000000000000000000000000000000000000000000000000000000000
 ExecStop=/usr/bin/docker stop -t 30 loyal-clickstack
 

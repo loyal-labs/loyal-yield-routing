@@ -4,10 +4,29 @@
 # (see deploy/hetzner/cloudflared/config.yml), never on public port 443.
 {
 	admin 127.0.0.1:2019
+	servers {
+		protocols h1 h2
+	}
 }
 
 realtime.askloyal.com {
-	reverse_proxy 127.0.0.1:10000 {
-		flush_interval -1
+	tls {
+		issuer acme {
+			disable_tlsalpn_challenge
+		}
+	}
+	@realtime path /events /readyz /healthz
+	handle @realtime {
+		reverse_proxy 127.0.0.1:10000 {
+			flush_interval -1
+			transport http {
+				versions 1.1
+				compression off
+				dial_timeout 3s
+			}
+		}
+	}
+	handle {
+		respond 404
 	}
 }

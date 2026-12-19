@@ -467,6 +467,7 @@ cmd_configs() {
 
   local required_files=(
     "$DIR/caddy/Caddyfile"
+    "$DIR/clickstack/system-log-ttl.xml"
     "$REPO/deploy/hetzner/cloudflared/config.yml"
     "$DIR/postgres/loyal.conf"
     "$DIR/pgbouncer/loyal.ini"
@@ -474,6 +475,7 @@ cmd_configs() {
     "$REPO/deploy/hetzner/monitoring/alertmanager.yml"
     "$REPO/deploy/hetzner/monitoring/loyal.rules.yml"
     "$REPO/deploy/hetzner/monitoring/alertmanager.service.d/telegram.conf"
+    "$REPO/deploy/hetzner/monitoring/alertmanager.service.d/xstock-telegram.conf"
     "$REPO/deploy/hetzner/collector/otelcol.yaml"
     "$REPO/deploy/hetzner/collector/otelcol-contrib.service.d/loyal.conf"
     "$REPO/deploy/hetzner/ci-network/loyal-ci.conf"
@@ -507,7 +509,8 @@ cmd_configs() {
   if ((DRY)); then
     echo "[dry-run] configs target=$BOX vpc_ip=${vpc_ip:-<from-IMDSv2>}"
     echo "  would install /etc/caddy/Caddyfile (from deploy/aws/caddy/Caddyfile: realtime.askloyal.com only)"
-    echo "  would install /etc/cloudflared/config.yml (from deploy/hetzner/cloudflared/config.yml: includes observability.askloyal.com -> 127.0.0.1:8081)"
+    echo "  would install /etc/cloudflared/config.yml (from deploy/hetzner/cloudflared/config.yml: includes observability.askloyal.com -> 127.0.0.1:18080)"
+    echo "  would install /etc/loyal-clickstack/system-log-ttl.xml (3-day ClickHouse system log TTL)"
     echo "  would bootstrap Debian PostgreSQL 18 cluster files (/etc/postgresql/18/main/{postgresql.conf,pg_hba.conf,pg_ident.conf,start.conf}) + conf.d/loyal.conf (listen_addresses = 127.0.0.1)"
     echo "  would bootstrap fresh local TLS CA + server cert/key at /etc/loyal-db/tls/{ca.crt,server.crt,server.key} (0640 root:postgres on key) if missing"
     echo "  would install /etc/pgbouncer/loyal.ini (127.0.0.1 + private VPC IP :6432, client_tls_sslmode = require, client_tls_protocols = secure) + bootstrap /etc/pgbouncer/loyal-users.txt if missing"
@@ -525,7 +528,7 @@ cmd_configs() {
   ci_exec_text=$(render_loyal_ci_exec)
 
   payload_json=$(python3 -I - "$REPO" "$DIR" "$vpc_ip" "$sudoers_text" "$sshd_text" "$ci_exec_text" "${systemd_units[@]}" <<'PY'
-import base64, json, os, sys
+import base64, glob, json, os, sys
 
 repo, aws_dir, vpc_ip, sudoers_text, sshd_text, ci_exec_text = sys.argv[1:7]
 units = sys.argv[7:]
@@ -539,6 +542,7 @@ def text_b64(text):
 
 files = [
     {"dst": "/etc/caddy/Caddyfile", "mode": "0644", "own": "root:root", "b64": read_b64(os.path.join(aws_dir, "caddy/Caddyfile"))},
+    {"dst": "/etc/loyal-clickstack/system-log-ttl.xml", "mode": "0644", "own": "root:root", "b64": read_b64(os.path.join(aws_dir, "clickstack/system-log-ttl.xml"))},
     {"dst": "/etc/cloudflared/config.yml", "mode": "0644", "own": "root:root", "b64": read_b64(os.path.join(repo, "deploy/hetzner/cloudflared/config.yml"))},
     {"dst": "/etc/postgresql/18/main/conf.d/loyal.conf", "mode": "0644", "own": "postgres:postgres", "b64": read_b64(os.path.join(aws_dir, "postgres/loyal.conf"))},
     {"dst": "/etc/pgbouncer/loyal.ini", "mode": "0640", "own": "root:postgres", "b64": read_b64(os.path.join(aws_dir, "pgbouncer/loyal.ini")), "sub_vpc": True},
@@ -546,6 +550,7 @@ files = [
     {"dst": "/etc/prometheus/alertmanager.yml", "mode": "0644", "own": "root:root", "b64": read_b64(os.path.join(repo, "deploy/hetzner/monitoring/alertmanager.yml"))},
     {"dst": "/etc/prometheus/loyal.rules.yml", "mode": "0644", "own": "root:root", "b64": read_b64(os.path.join(repo, "deploy/hetzner/monitoring/loyal.rules.yml"))},
     {"dst": "/etc/systemd/system/prometheus-alertmanager.service.d/telegram.conf", "mode": "0644", "own": "root:root", "b64": read_b64(os.path.join(repo, "deploy/hetzner/monitoring/alertmanager.service.d/telegram.conf"))},
+    {"dst": "/etc/systemd/system/prometheus-alertmanager.service.d/xstock-telegram.conf", "mode": "0644", "own": "root:root", "b64": read_b64(os.path.join(repo, "deploy/hetzner/monitoring/alertmanager.service.d/xstock-telegram.conf"))},
     {"dst": "/etc/otelcol-contrib/loyal.yaml", "mode": "0644", "own": "root:root", "b64": read_b64(os.path.join(repo, "deploy/hetzner/collector/otelcol.yaml"))},
     {"dst": "/etc/systemd/system/otelcol-contrib.service.d/loyal.conf", "mode": "0644", "own": "root:root", "b64": read_b64(os.path.join(repo, "deploy/hetzner/collector/otelcol-contrib.service.d/loyal.conf"))},
     # WireGuard CI deploy network (wg-quick@loyal-ci)
@@ -554,53 +559,58 @@ files = [
     {"dst": "/etc/systemd/system/wg-quick@loyal-ci.service.d/credentials.conf", "mode": "0644", "own": "root:root", "b64": read_b64(os.path.join(repo, "deploy/hetzner/ci-network/credentials.conf"))},
 ]
 
-# Audited 50-credentials.conf drop-ins so 100% of non-tunnel manifest rows are bound.
-for unit_dir in (
-    "loyal-web.service.d",
-    "loyal-web-cron@.service.d",
-    "loyal-admin.service.d",
-    "loyal-retail.service.d",
-    "loyal-backyard.service.d",
-):
-    src = os.path.join(aws_dir, "boxes/loyal-main.units", unit_dir, "50-credentials.conf")
+# All audited systemd drop-ins under deploy/aws/boxes/loyal-main.units/*.service.d/*.conf.
+for src in sorted(glob.glob(os.path.join(aws_dir, "boxes/loyal-main.units", "*.service.d", "*.conf"))):
+    unit_dir = os.path.basename(os.path.dirname(src))
+    conf_name = os.path.basename(src)
     files.append({
-        "dst": f"/etc/systemd/system/{unit_dir}/50-credentials.conf",
+        "dst": f"/etc/systemd/system/{unit_dir}/{conf_name}",
         "mode": "0644",
         "own": "root:root",
         "b64": read_b64(src),
     })
 
-# Mandatory /etc/loyal/*.env templates (staged only if missing so operator edits are preserved).
+# Mandatory /etc/loyal/*.env templates (non-secret; staged only if missing so operator edits are preserved).
 env_templates = {
     "/etc/loyal/loyal-backyard.env": (
         "# Non-secret host configuration for loyal-backyard.service.\n"
-        "# Operator-filled before enabling cutover (see deploy/hetzner/README.md):\n"
-        "# BACKYARD_LASERSTREAM_ENDPOINT=\n"
+        "# Keep BACKYARD_RWA_SELECTOR_LIVE=0 until Rodion policy bundles are active on-chain, then flip to 1.\n"
         "BACKYARD_RWA_SELECTOR_LIVE=0\n"
+        "BACKYARD_RWA_SELECTOR_SHADOW=0\n"
+        "BACKYARD_LASERSTREAM_ENDPOINT=https://laserstream-mainnet-ewr.helius-rpc.com\n"
     ),
     "/etc/loyal/loyal-earn-max.env": (
         "# Non-secret host configuration for loyal-earn-max.service.\n"
-        "# Operator-filled before enabling cutover (see deploy/hetzner/README.md):\n"
-        "# BACKYARD_LASERSTREAM_ENDPOINT=\n"
+        "# Keep BACKYARD_RWA_SELECTOR_LIVE=0 until Rodion policy bundles are active on-chain, then flip to 1.\n"
         "BACKYARD_RWA_SELECTOR_LIVE=0\n"
+        "BACKYARD_RWA_SELECTOR_SHADOW=0\n"
+        "BACKYARD_LASERSTREAM_ENDPOINT=https://laserstream-mainnet-ewr.helius-rpc.com\n"
     ),
     "/etc/loyal/loyal-observer.env": (
         "# Non-secret host configuration for loyal-observer.service.\n"
-        "# Operator-filled before enabling cutover (see deploy/hetzner/README.md):\n"
-        "# LASERSTREAM_ENDPOINT=\n"
-        "# EARN_MAX_DELEGATE=\n"
+        "LASERSTREAM_ENDPOINT=https://laserstream-mainnet-ewr.helius-rpc.com\n"
+        "EARN_MAX_DELEGATE=AZCAa9wd3KyDw96K5NEJPzkYUknb9eBWJECHeDg3eUAU\n"
+        "KAMINO_API_BASE=https://api.kamino.finance\n"
+        "BALANCE_SWEEP_TARGET_REFRESH_SECONDS=300\n"
+        "OBSERVER_READ_MODELS_ENABLED=true\n"
     ),
     "/etc/loyal/loyal-referral-harvest.env": (
         "# Non-secret host configuration for loyal-referral-harvest.service.\n"
-        "# Empty HARVEST_EXECUTION_ARGUMENT runs simulation mode until cutover.\n"
+        "# Empty HARVEST_EXECUTION_ARGUMENT runs simulation mode unless overridden by 50-execute.conf.\n"
+        "REFERRAL_HARVEST_PAYER=GsxHdMD9j95TgjKCgngWsJcKcY8PYAHW1nSg2UgaAUqe\n"
         "HARVEST_EXECUTION_ARGUMENT=\n"
     ),
     "/etc/loyal/loyal-retail.env": (
         "# Non-secret host configuration for loyal-retail.service.\n"
-        "# Operator-filled before enabling cutover (see deploy/hetzner/systemd/loyal-retail.service):\n"
-        "RETAIL_CROSS_MINT_ENABLED=false\n"
+        "# Keep reconcile-only / cross-mint false until cutover, then restore active / true.\n"
+        "RETAIL_FAMILIES=multiply,lookup,autodeposit,fleet\n"
         "RETAIL_LOOKUP_MODE=reconcile-only\n"
-        "RETAIL_FAMILIES=autodeposit,fleet,multiply,lookup\n"
+        "RETAIL_LOOKUP_MAX_LAMPORTS=2000000000\n"
+        "RETAIL_LOOKUP_BUDGET_WINDOW=24h\n"
+        "RETAIL_CROSS_MINT_ENABLED=false\n"
+        "EARN_ROUTER_ENABLE_CROSS_MINT_JUPITER=true\n"
+        "BACKYARD_VOLTR_ORCHESTRATION_ENABLED=true\n"
+        "BACKYARD_VOLTR_FLEET_VAULT_ID=9071\n"
     ),
 }
 for dst, body in env_templates.items():
@@ -1504,7 +1514,7 @@ cmd_verify_staged() {
   if ((DRY)); then
     echo "[dry-run] verify-staged target=$BOX manifest=$manifest ($count credentials)"
     echo "  ok local: Caddyfile serves realtime.askloyal.com only (zero observability/ClickStack)"
-    echo "  ok local: cloudflared/config.yml routes observability.askloyal.com -> 127.0.0.1:8081"
+    echo "  ok local: cloudflared/config.yml routes observability.askloyal.com -> 127.0.0.1:18080"
     echo "  ok local: postgres/loyal.conf binds 127.0.0.1 only; pgbouncer/loyal.ini enforces client_tls_sslmode = require and client_tls_protocols = secure"
     echo "  ok local: manifest validated ($count entries, zero .a347/.owner Neon entries)"
     echo "  would verify on $BOX: all $count sealed credentials exist (0600 root:root) and decrypt (rc=0, values never printed)"

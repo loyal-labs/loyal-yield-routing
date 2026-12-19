@@ -99,6 +99,8 @@ for pattern in scan_globs:
                 if not s.startswith("LoadCredentialEncrypted="):
                     continue
                 val = s.split("=", 1)[1]
+                if not val:
+                    continue
                 name, sep, cpath = val.partition(":")
                 if not sep:
                     sys.exit(f"FAIL: malformed LoadCredentialEncrypted in {unit_file}: {s}")
@@ -111,8 +113,8 @@ unbound = sorted(non_tunnel_entries - bound_entries)
 if unbound:
     sys.exit(f"FAIL: {len(unbound)} non-tunnel manifest row(s) unbound by any staged unit/drop-in: {unbound[:5]}")
 
-if len(non_tunnel_entries) != 73:
-    sys.exit(f"FAIL: expected 73 non-tunnel manifest rows, found {len(non_tunnel_entries)}")
+if len(non_tunnel_entries) != 77:
+    sys.exit(f"FAIL: expected 77 non-tunnel manifest rows, found {len(non_tunnel_entries)}")
 
 print(f"ok (a): {checked_refs} LoadCredentialEncrypted refs covered; 100% ({len(non_tunnel_entries)}/{len(non_tunnel_entries)}) non-tunnel manifest rows bound; 0 .a347/.owner entries")
 PY
@@ -178,20 +180,28 @@ assert_not_contains "$CLEAN_OUT" "$SECRET_VAL" "clean secret must never be print
 [[ -f $SSH_CALLED ]] || fail "ssh should have been invoked for clean secret"
 echo "ok (a2): stale Neon paths (.a347/.owner) and compromised SHA-256 denylist fail closed without printing secrets"
 
-# (b) Caddyfile has realtime.askloyal.com and zero observability/ClickStack/sslip.io routes
+# (b) Caddyfile has realtime.askloyal.com (with SSE hardening) and zero observability/ClickStack/sslip.io routes
 CADDY_TEXT=$(cat "$HERE/caddy/Caddyfile")
 assert_contains "$CADDY_TEXT" "realtime.askloyal.com" "Caddyfile"
+assert_contains "$CADDY_TEXT" "protocols h1 h2" "Caddyfile"
+assert_contains "$CADDY_TEXT" "disable_tlsalpn_challenge" "Caddyfile"
+assert_contains "$CADDY_TEXT" "@realtime path /events /readyz /healthz" "Caddyfile"
 assert_contains "$CADDY_TEXT" "reverse_proxy 127.0.0.1:10000" "Caddyfile"
-if grep -Eiq "observability\.askloyal\.com|sslip\.io|127\.0\.0\.1:8081|127\.0\.0\.1:8080|clickstack\.askloyal" <<<"$CADDY_TEXT"; then
+assert_contains "$CADDY_TEXT" "versions 1.1" "Caddyfile"
+assert_contains "$CADDY_TEXT" "compression off" "Caddyfile"
+if grep -Eiq "observability\.askloyal\.com|sslip\.io|127\.0\.0\.1:18080|127\.0\.0\.1:8081|127\.0\.0\.1:8080|clickstack\.askloyal" <<<"$CADDY_TEXT"; then
   fail "Caddyfile must not expose observability/ClickStack/sslip.io routes"
 fi
-echo "ok (b): deploy/aws/caddy/Caddyfile serves realtime.askloyal.com only (0 observability/ClickStack routes)"
+echo "ok (b): deploy/aws/caddy/Caddyfile serves hardened realtime.askloyal.com only (0 observability/ClickStack routes)"
 
-# (c) cloudflared/config.yml routes observability.askloyal.com -> http://127.0.0.1:8081
-# and cloudflared-agent-mcp.yml routes mcp.askloyal.com -> http://127.0.0.1:10085
+# (c) cloudflared/config.yml routes observability.askloyal.com -> http://127.0.0.1:18080 with rotated loyal-workers-v2 UUID,
+# cloudflared-agent-mcp.yml routes mcp.askloyal.com -> http://127.0.0.1:10085 with rotated loyal-agent-mcp UUID,
+# and loyal-ci.conf uses the rotated CI WireGuard public key.
 CF_TEXT=$(cat "$REPO/deploy/hetzner/cloudflared/config.yml")
+assert_contains "$CF_TEXT" "tunnel: 4c89bcef-c5e3-4825-b402-4c0e401f92f4" "cloudflared/config.yml rotated tunnel UUID"
+assert_not_contains "$CF_TEXT" "6db5af77-f25b-40de-85aa-89ff2151a053" "cloudflared/config.yml no legacy tunnel UUID"
 assert_contains "$CF_TEXT" "hostname: observability.askloyal.com" "cloudflared/config.yml"
-assert_contains "$CF_TEXT" "service: http://127.0.0.1:8081" "cloudflared/config.yml"
+assert_contains "$CF_TEXT" "service: http://127.0.0.1:18080" "cloudflared/config.yml"
 assert_contains "$CF_TEXT" "Cloudflare Access" "cloudflared/config.yml"
 assert_contains "$CF_TEXT" "Phase 0.5" "cloudflared/config.yml"
 assert_contains "$CF_TEXT" "hostname: askloyal.com" "cloudflared/config.yml"
@@ -200,10 +210,20 @@ assert_contains "$CF_TEXT" "hostname: stats.askloyal.com" "cloudflared/config.ym
 assert_contains "$CF_TEXT" "hostname: tgbot.askloyal.com" "cloudflared/config.yml"
 
 CF_MCP_TEXT=$(cat "$HERE/cloudflared-agent-mcp.yml")
+assert_contains "$CF_MCP_TEXT" "tunnel: 62f518ba-f880-42d7-88f8-765e4c0e022d" "cloudflared-agent-mcp.yml rotated tunnel UUID"
 assert_contains "$CF_MCP_TEXT" "hostname: mcp.askloyal.com" "cloudflared-agent-mcp.yml"
 assert_contains "$CF_MCP_TEXT" "service: http://127.0.0.1:10085" "cloudflared-agent-mcp.yml"
 assert_contains "$CF_MCP_TEXT" "http_status:404" "cloudflared-agent-mcp.yml"
-echo "ok (c): cloudflared configs route observability.askloyal.com -> 127.0.0.1:8081 and mcp.askloyal.com -> 127.0.0.1:10085"
+
+WG_TEXT=$(cat "$REPO/deploy/hetzner/ci-network/loyal-ci.conf")
+assert_contains "$WG_TEXT" "PublicKey = X0PF+p3KAcySsQ78lpt1K9DNeq7s36rUCiM7B2t6tCY=" "loyal-ci.conf rotated CI WireGuard pubkey"
+
+AM_TEXT=$(cat "$REPO/deploy/hetzner/monitoring/alertmanager.yml")
+assert_contains "$AM_TEXT" "chat_id: -1004343837447" "alertmanager.yml loyal chat_id"
+assert_not_contains "$AM_TEXT" "-1000000000000" "alertmanager.yml no placeholder chat_id"
+assert_contains "$AM_TEXT" "chat_id: 714862471" "alertmanager.yml xstock chat_id"
+assert_contains "$AM_TEXT" "xstock_telegram_bot_token" "alertmanager.yml xstock token"
+echo "ok (c): cloudflared configs (rotated UUIDs, 18080/10085), WireGuard CI pubkey, and Alertmanager chat_ids verified"
 
 # (d) All 11 DB-backed systemd units include Wants=loyal-pgbouncer.service and
 # After=network-online.target postgresql@18-main.service loyal-pgbouncer.service;
@@ -235,6 +255,9 @@ echo "ok (d): all ${#DB_UNITS[@]} DB-backed systemd units order after postgresql
 # ClickStack/relay real launcher/volume/CMD contracts, and all 9 audited unit templates.
 PG_CONF=$(cat "$HERE/postgres/loyal.conf")
 assert_contains "$PG_CONF" "listen_addresses = '127.0.0.1'" "postgres/loyal.conf"
+assert_contains "$PG_CONF" "shared_preload_libraries = 'timescaledb,pg_stat_statements'" "postgres/loyal.conf pg_stat_statements"
+assert_contains "$PG_CONF" "log_parameter_max_length = 0" "postgres/loyal.conf log hygiene"
+assert_contains "$PG_CONF" "log_parameter_max_length_on_error = 0" "postgres/loyal.conf log hygiene on error"
 PGB_INI=$(cat "$HERE/pgbouncer/loyal.ini")
 assert_contains "$PGB_INI" "listen_addr = 127.0.0.1,__LOYAL_MAIN_VPC_IP__" "pgbouncer/loyal.ini"
 assert_contains "$PGB_INI" "listen_port = 6432" "pgbouncer/loyal.ini"
@@ -243,10 +266,13 @@ assert_contains "$PGB_INI" "client_tls_protocols = secure" "pgbouncer/loyal.ini"
 assert_not_contains "$PGB_INI" "client_tls_protocols = tlsv1.2" "pgbouncer/loyal.ini no legacy tlsv1.2-only pin"
 assert_contains "$PGB_INI" "client_tls_cert_file = /etc/loyal-db/tls/server.crt" "pgbouncer/loyal.ini"
 assert_contains "$PGB_INI" "client_tls_key_file = /etc/loyal-db/tls/server.key" "pgbouncer/loyal.ini"
+assert_contains "$PGB_INI" "statement_timeout,idle_in_transaction_session_timeout" "pgbouncer/loyal.ini ignore_startup_parameters"
 
 CS_UNIT=$(cat "$HERE/boxes/loyal-main.units/loyal-clickstack.service")
 assert_contains "$CS_UNIT" "BindReadOnlyPaths=-/run/loyal-clickstack/envelope.json:/run/loyal-credential.json" "clickstack launcher bind"
 assert_contains "$CS_UNIT" "--keys EXPRESS_SESSION_SECRET,INGESTION_API_KEY" "clickstack launcher keys"
+assert_contains "$CS_UNIT" "-p 127.0.0.1:18080:8080" "clickstack port 18080"
+assert_contains "$CS_UNIT" "/etc/loyal-clickstack/system-log-ttl.xml:/etc/clickhouse-server/config.d/zz-loyal-system-log-ttl.xml:ro" "clickstack system-log-ttl mount"
 assert_not_contains "$CS_UNIT" "--envelope" "clickstack no fake --envelope flag"
 assert_contains "$CS_UNIT" "-v /srv/loyal-clickstack:/var/lib/clickhouse" "clickstack clickhouse mount"
 assert_not_contains "$CS_UNIT" "/srv/loyal-clickstack:/data" "clickstack must not mount /data"
@@ -255,8 +281,18 @@ assert_not_contains "$CS_UNIT" "000000000000000000000000000000000000000000000000
 RELAY_UNIT=$(cat "$HERE/boxes/loyal-main.units/loyal-clickstack-relay.service")
 assert_contains "$RELAY_UNIT" "BindReadOnlyPaths=-/run/loyal-clickstack-relay/envelope.json:/run/loyal-credential.json" "relay launcher bind"
 assert_contains "$RELAY_UNIT" "--keys CLICKSTACK_WEBHOOK_SECRET,TELEGRAM_BOT_TOKEN,TELEGRAM_CHAT_ID,SLACK_WEBHOOK_URL" "relay launcher keys"
+assert_contains "$RELAY_UNIT" "--network-alias loyal-clickstack-telegram-relay" "relay docker network alias"
+assert_contains "$RELAY_UNIT" "-p 127.0.0.1:10100:10000" "relay loopback port 10100"
 assert_not_contains "$RELAY_UNIT" "--envelope" "relay no fake --envelope flag"
 assert_not_contains "$RELAY_UNIT" "0000000000000000000000000000000000000000000000000000000000000000 --service" "relay must not override Docker CMD with --service"
+
+OBS_UNIT=$(cat "$HERE/boxes/loyal-main.units/loyal-observer-private-receiver.service")
+assert_contains "$OBS_UNIT" "LoadCredentialEncrypted=observer-tls-key:/etc/credstore.encrypted/loyal-observer-tls-key" "observer receiver cred name"
+assert_contains "$OBS_UNIT" "/opt/loyal-observer-monitor/observer-monitor/push/private-tls/server.py" "observer receiver entrypoint"
+
+SW_UNIT=$(cat "$HERE/boxes/loyal-main.units/loyal-squads-watch-receiver.service")
+assert_contains "$SW_UNIT" "LoadCredentialEncrypted=observer-tls-key:/etc/credstore.encrypted/loyal-observer-tls-key" "squads-watch receiver cred name"
+assert_contains "$SW_UNIT" "/opt/loyal-squads-watch-recovery-v2/transport.py receive" "squads-watch receiver entrypoint"
 
 AUDITED_UNITS=(
   loyal-pgbouncer.service
@@ -393,11 +429,25 @@ by_dst = {f["dst"]: f for f in payload["files"]}
 
 # 1. Verify all 5 50-credentials.conf drop-ins + all 5 /etc/loyal/*.env templates + wg-quick@loyal-ci + PG18 cluster + pgbouncer users
 required_dsts = [
+    "/etc/loyal-clickstack/system-log-ttl.xml",
+    "/etc/systemd/system/prometheus-alertmanager.service.d/telegram.conf",
+    "/etc/systemd/system/prometheus-alertmanager.service.d/xstock-telegram.conf",
     "/etc/systemd/system/loyal-web.service.d/50-credentials.conf",
+    "/etc/systemd/system/loyal-web.service.d/60-production-routing.conf",
+    "/etc/systemd/system/loyal-web.service.d/88-resend.conf",
     "/etc/systemd/system/loyal-web-cron@.service.d/50-credentials.conf",
+    "/etc/systemd/system/loyal-web-cron@.service.d/60-onesignal.conf",
+    "/etc/systemd/system/loyal-web-cron@earn-max-referral-facts.service.d/99-referral-readers.conf",
+    "/etc/systemd/system/loyal-web-cron@earn-max-referral-fees.service.d/99-referral-readers.conf",
     "/etc/systemd/system/loyal-admin.service.d/50-credentials.conf",
+    "/etc/systemd/system/loyal-admin.service.d/52-resend.conf",
+    "/etc/systemd/system/loyal-admin.service.d/60-env.conf",
+    "/etc/systemd/system/loyal-admin.service.d/61-config.conf",
+    "/etc/systemd/system/loyal-telegram.service.d/60-env.conf",
+    "/etc/systemd/system/loyal-referral-harvest.service.d/50-execute.conf",
     "/etc/systemd/system/loyal-retail.service.d/50-credentials.conf",
     "/etc/systemd/system/loyal-backyard.service.d/50-credentials.conf",
+    "/etc/systemd/system/postgresql@18-main.service.d/pg-volume.conf",
     "/etc/loyal/loyal-backyard.env",
     "/etc/loyal/loyal-earn-max.env",
     "/etc/loyal/loyal-observer.env",
@@ -416,6 +466,28 @@ required_dsts = [
 for dst in required_dsts:
     if dst not in by_dst:
         sys.exit(f"FAIL: configs bundle missing staged file: {dst}")
+
+# Verify rotated pubkeys and zero compromised keys across staged .env and admin drop-ins
+obs_env = base64.b64decode(by_dst["/etc/loyal/loyal-observer.env"]["b64"]).decode()
+if "EARN_MAX_DELEGATE=AZCAa9wd3KyDw96K5NEJPzkYUknb9eBWJECHeDg3eUAU\n" not in obs_env:
+    sys.exit("FAIL: loyal-observer.env missing rotated EARN_MAX_DELEGATE")
+if "62JLkPeE4oG65LRB3W3m52RVicmYq3xFHdv7TecCsPj5" in obs_env:
+    sys.exit("FAIL: loyal-observer.env contains compromised 62JLk pubkey")
+harvest_env = base64.b64decode(by_dst["/etc/loyal/loyal-referral-harvest.env"]["b64"]).decode()
+if "REFERRAL_HARVEST_PAYER=GsxHdMD9j95TgjKCgngWsJcKcY8PYAHW1nSg2UgaAUqe\n" not in harvest_env:
+    sys.exit("FAIL: loyal-referral-harvest.env missing rotated REFERRAL_HARVEST_PAYER")
+admin_env = base64.b64decode(by_dst["/etc/systemd/system/loyal-admin.service.d/60-env.conf"]["b64"]).decode()
+if "LOYAL_ADMIN_SOLANA_RPC_URL" in admin_env and "Environment=" in admin_env and "Environment=LOYAL_ADMIN_SOLANA_RPC_URL" in admin_env:
+    sys.exit("FAIL: loyal-admin 60-env.conf must NOT inline plaintext LOYAL_ADMIN_SOLANA_RPC_URL")
+admin_cfg = base64.b64decode(by_dst["/etc/systemd/system/loyal-admin.service.d/61-config.conf"]["b64"]).decode()
+for bad_pk in ("62JLkPeE4oG65LRB3W3m52RVicmYq3xFHdv7TecCsPj5", "BAqgbERmvUViqDSx961xpRBHGt68SpACiWL4t9696qZZ", "HHUxegEQvi7ffJiTmPfBDUvFSA3GrgPmwEyccLsbKsMT"):
+    if bad_pk in admin_cfg:
+        sys.exit(f"FAIL: loyal-admin 61-config.conf contains compromised pubkey {bad_pk}")
+web_agent = base64.b64decode(by_dst["/etc/systemd/system/loyal-web.service.d/87-agent-access.conf"]["b64"]).decode()
+if "AGENT_COSIGNER_PUBKEY=3SdAMA9EFTpfHojTrov49Mb1YfhSWSXuvu3KC13iY6MG\n" not in web_agent:
+    sys.exit("FAIL: loyal-web 87-agent-access.conf missing rotated KMS AGENT_COSIGNER_PUBKEY")
+if "3uEhUJv2tPPdef48NTt3gXUmQt1DfaEZHJkqs4rLkmYg" in web_agent:
+    sys.exit("FAIL: loyal-web 87-agent-access.conf contains old pre-rotation AGENT_COSIGNER_PUBKEY")
 
 pg_conf = base64.b64decode(by_dst["/etc/postgresql/18/main/postgresql.conf"]["b64"]).decode()
 if "data_directory = '/srv/postgresql/18/main'" not in pg_conf or "include_dir = 'conf.d'" not in pg_conf:
@@ -455,7 +527,10 @@ for dst, entry in by_dst.items():
     for line in text.splitlines():
         s = line.strip()
         if s.startswith("LoadCredentialEncrypted="):
-            n, _, p = s.split("=", 1)[1].partition(":")
+            val = s.split("=", 1)[1]
+            if not val:
+                continue
+            n, _, p = val.partition(":")
             staged_bound.add((n, p))
 
 missing_from_bundle = sorted(manifest_non_tunnel - staged_bound)
@@ -555,7 +630,7 @@ finally:
     if os.path.exists(stage_dir):
         shutil.rmtree(stage_dir, ignore_errors=True)
 
-print(f"ok (g): configs streams over stdin (argv={len(argv_raw)}B < 4096B), binds 100% ({len(manifest_non_tunnel)}/73) manifest creds, sets valid env defaults, bootstraps PG18/TLS/wg/arm64-images, checks sshd -T, and enforces 7-subcommand loyal-ci-exec + visudo-clean sudoers")
+print(f"ok (g): configs streams over stdin (argv={len(argv_raw)}B < 4096B), binds 100% ({len(manifest_non_tunnel)}/77) manifest creds, sets valid env defaults, bootstraps PG18/TLS/wg/arm64-images, checks sshd -T, and enforces 7-subcommand loyal-ci-exec + visudo-clean sudoers")
 PY
 
 # (h) pitr-restore writes source v1 pgbackrest.conf, verifies PG18/TLS files, enforces --archive-mode=off,
