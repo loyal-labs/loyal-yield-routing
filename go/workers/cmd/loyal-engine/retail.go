@@ -423,6 +423,7 @@ func runRetail(ctx context.Context, owner string, facts *engine.Facts, metrics e
 		return err
 	}
 	gasSpend := newGasSpendLane(families, facts, cfg.privyAppID, cfg.privyAppSecret)
+	retiredKeys := newRetiredKeyMonitorLane(families, cluster, yieldPool, facts)
 	lanes := []engine.Lane{metrics}
 	for _, family := range families {
 		switch family {
@@ -448,6 +449,9 @@ func runRetail(ctx context.Context, owner string, facts *engine.Facts, metrics e
 	}
 	if gasSpend != nil {
 		lanes = append(lanes, gasSpend)
+	}
+	if retiredKeys != nil {
+		lanes = append(lanes, retiredKeys)
 	}
 	err = engine.Run(ctx, lanes...)
 	if cause := context.Cause(ctx); errors.Is(cause, errFamilyLockLost) {

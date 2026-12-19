@@ -1416,3 +1416,110 @@ tests:
         impact: Funds left unmoved on those wallets go unnoticed while the reads fail, and their last known series stays as it was.
         action: Read the retail engine's 'bridge incoming scan incomplete' warning for the error and Privy status. Check Privy rate limits and that the address still exists as an Ethereum wallet in the Privy app.
         recovery: Confirm the failed-addresses gauge is back to 0 on the next scan.
+- name: retired_key_balance_increase_pages_immediately_for_62JLk_and_BAqg
+  interval: 1m
+  input_series:
+  - series: loyal_retired_key_balance_lamports{pubkey="62JLkPeE4oG65LRB3W3m52RVicmYq3xFHdv7TecCsPj5"}
+    values: '0x5 1000000 0x10'
+  - series: loyal_retired_key_balance_lamports{pubkey="BAqgbERmvUViqDSx961xpRBHGt68SpACiWL4t9696qZZ"}
+    values: '0x16'
+  - series: loyal_retired_key_balance_lamports{pubkey="J4dwgp9ahWd3Mm4zjo34hx3EkLUNZiH3av9aKEqKbDJV"}
+    values: '0x5 5000000x11'
+  alert_rule_test:
+  - eval_time: 5m
+    alertname: LoyalRetiredKeyBalanceIncrease
+    exp_alerts: []
+  - eval_time: 6m
+    alertname: LoyalRetiredKeyBalanceIncrease
+    exp_alerts:
+    - exp_labels:
+        severity: page
+        pubkey: 62JLkPeE4oG65LRB3W3m52RVicmYq3xFHdv7TecCsPj5
+      exp_annotations:
+        summary: Retired compromised key 62JLkPeE4oG65LRB3W3m52RVicmYq3xFHdv7TecCsPj5 holds non-zero SOL balance
+        trigger: Observed lamports on retired compromised key 62JLkPeE4oG65LRB3W3m52RVicmYq3xFHdv7TecCsPj5 were above 0 within the last 5 minutes.
+        impact: A compromised and permanently retired key holds a non-zero SOL balance, which can fund unauthorized transactions.
+        action: Immediately inspect recent Solana transactions and current SOL balance on 62JLkPeE4oG65LRB3W3m52RVicmYq3xFHdv7TecCsPj5, identify any funding source or remaining balance, verify no worker or script still references this key, and escalate to incident response.
+        recovery: Confirm the balance on 62JLkPeE4oG65LRB3W3m52RVicmYq3xFHdv7TecCsPj5 is drained to 0, any inflow source is eliminated, and no unauthorized transaction executed under 62JLkPeE4oG65LRB3W3m52RVicmYq3xFHdv7TecCsPj5.
+  - eval_time: 9m
+    alertname: LoyalRetiredKeyBalanceIncrease
+    exp_alerts:
+    - exp_labels:
+        severity: page
+        pubkey: 62JLkPeE4oG65LRB3W3m52RVicmYq3xFHdv7TecCsPj5
+      exp_annotations:
+        summary: Retired compromised key 62JLkPeE4oG65LRB3W3m52RVicmYq3xFHdv7TecCsPj5 holds non-zero SOL balance
+        trigger: Observed lamports on retired compromised key 62JLkPeE4oG65LRB3W3m52RVicmYq3xFHdv7TecCsPj5 were above 0 within the last 5 minutes.
+        impact: A compromised and permanently retired key holds a non-zero SOL balance, which can fund unauthorized transactions.
+        action: Immediately inspect recent Solana transactions and current SOL balance on 62JLkPeE4oG65LRB3W3m52RVicmYq3xFHdv7TecCsPj5, identify any funding source or remaining balance, verify no worker or script still references this key, and escalate to incident response.
+        recovery: Confirm the balance on 62JLkPeE4oG65LRB3W3m52RVicmYq3xFHdv7TecCsPj5 is drained to 0, any inflow source is eliminated, and no unauthorized transaction executed under 62JLkPeE4oG65LRB3W3m52RVicmYq3xFHdv7TecCsPj5.
+  - eval_time: 12m
+    alertname: LoyalRetiredKeyBalanceIncrease
+    exp_alerts: []
+- name: retired_key_falling_nonzero_balance_pages_accurately
+  interval: 1m
+  input_series:
+  - series: loyal_retired_key_balance_lamports{pubkey="BAqgbERmvUViqDSx961xpRBHGt68SpACiWL4t9696qZZ"}
+    values: '5000 4000 4000 0x10'
+  alert_rule_test:
+  - eval_time: 1m
+    alertname: LoyalRetiredKeyBalanceIncrease
+    exp_alerts:
+    - exp_labels:
+        severity: page
+        pubkey: BAqgbERmvUViqDSx961xpRBHGt68SpACiWL4t9696qZZ
+      exp_annotations:
+        summary: Retired compromised key BAqgbERmvUViqDSx961xpRBHGt68SpACiWL4t9696qZZ holds non-zero SOL balance
+        trigger: Observed lamports on retired compromised key BAqgbERmvUViqDSx961xpRBHGt68SpACiWL4t9696qZZ were above 0 within the last 5 minutes.
+        impact: A compromised and permanently retired key holds a non-zero SOL balance, which can fund unauthorized transactions.
+        action: Immediately inspect recent Solana transactions and current SOL balance on BAqgbERmvUViqDSx961xpRBHGt68SpACiWL4t9696qZZ, identify any funding source or remaining balance, verify no worker or script still references this key, and escalate to incident response.
+        recovery: Confirm the balance on BAqgbERmvUViqDSx961xpRBHGt68SpACiWL4t9696qZZ is drained to 0, any inflow source is eliminated, and no unauthorized transaction executed under BAqgbERmvUViqDSx961xpRBHGt68SpACiWL4t9696qZZ.
+  - eval_time: 9m
+    alertname: LoyalRetiredKeyBalanceIncrease
+    exp_alerts: []
+- name: retired_key_transaction_activity_pages_immediately
+  interval: 1m
+  input_series:
+  - series: loyal_retired_key_transactions_total{pubkey="BAqgbERmvUViqDSx961xpRBHGt68SpACiWL4t9696qZZ"}
+    values: '0x3 1x10'
+  - series: loyal_retired_key_transactions_total{pubkey="62JLkPeE4oG65LRB3W3m52RVicmYq3xFHdv7TecCsPj5"}
+    values: '0x13'
+  alert_rule_test:
+  - eval_time: 3m
+    alertname: LoyalRetiredKeyTransactionActivity
+    exp_alerts: []
+  - eval_time: 4m
+    alertname: LoyalRetiredKeyTransactionActivity
+    exp_alerts:
+    - exp_labels:
+        severity: page
+        pubkey: BAqgbERmvUViqDSx961xpRBHGt68SpACiWL4t9696qZZ
+      exp_annotations:
+        summary: Transaction activity observed on retired compromised key BAqgbERmvUViqDSx961xpRBHGt68SpACiWL4t9696qZZ
+        trigger: At least one Solana transaction involving retired compromised key BAqgbERmvUViqDSx961xpRBHGt68SpACiWL4t9696qZZ was recorded in the last 10 minutes.
+        impact: An attacker or misconfigured service may be signing or submitting transactions using a compromised key.
+        action: Immediately pull the transaction signature on BAqgbERmvUViqDSx961xpRBHGt68SpACiWL4t9696qZZ, inspect all affected Squads Settings and vaults, verify all active policies have been rotated off 62JLk, and revoke any remaining access.
+        recovery: Verify the transaction was analyzed, all affected accounts are secured, and no further activity occurs on BAqgbERmvUViqDSx961xpRBHGt68SpACiWL4t9696qZZ.
+- name: legacy_policy_users_remaining_warns_until_zero
+  interval: 1m
+  input_series:
+  - series: loyal_retail_legacy_policy_users_remaining
+    values: '3725x20 0x20'
+  alert_rule_test:
+  - eval_time: 10m
+    alertname: LoyalLegacyPolicyUsersRemaining
+    exp_alerts: []
+  - eval_time: 16m
+    alertname: LoyalLegacyPolicyUsersRemaining
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+      exp_annotations:
+        summary: 3725 Earn accounts still have legacy 62JLk policies
+        trigger: loyal_retail_legacy_policy_users_remaining stayed above 0 for 15 minutes.
+        impact: Remaining users with active 62JLk-delegated Squads policies cannot be rebalanced by the new router signer until they sign atomic policy rotation.
+        action: Track rotation burn-down progress across the affected cohort, verify POST /api/smart-accounts/earn/policy/rotate/prepare is healthy, and continue user rotation outreach until the count reaches 0.
+        recovery: Confirm loyal_retail_legacy_policy_users_remaining reaches 0 on a fresh on-chain scan.
+  - eval_time: 21m
+    alertname: LoyalLegacyPolicyUsersRemaining
+    exp_alerts: []

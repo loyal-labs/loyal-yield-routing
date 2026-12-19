@@ -71,6 +71,9 @@ func (s *Store) planLookupVaultRequest(ctx context.Context, request LookupPlanni
 		if err != nil {
 			return err
 		}
+		if isRetiredLookupAuthority(f.authority) || isRetiredLookupAuthority(f.payer) {
+			return errRetiredLookupAuthority
+		}
 		if bank.authority != f.authority || f.payer != f.authority || policy.HardCapacity != f.policy.HardCapacity || policy.LargestAtomicExpansion != f.policy.LargestAtomicExpansion || policy.SafetyMargin != f.policy.SafetyMargin || water != policy.HardCapacity-policy.LargestAtomicExpansion-policy.SafetyMargin {
 			return errors.New("lookup durable family planner policy or authority changed")
 		}
@@ -86,7 +89,7 @@ func (s *Store) planLookupVaultRequest(ctx context.Context, request LookupPlanni
 		if err = fleet.LockLookupRows(ctx, tx, fleet.LookupLockPlan{Bindings: fleet.LookupRows{IDs: bindingIDs}}); err != nil {
 			return err
 		}
-		if _, err = tx.Exec(ctx, `UPDATE loyal_yield.lookup_table_vault_bindings SET lifecycle_state='failed',deactivated_at=COALESCE(deactivated_at,clock_timestamp()),updated_at=clock_timestamp() WHERE family_id=$1 AND vault_id=$2 AND binding_ordinal=0 AND lifecycle_state IN ('preparing','warming') AND (manifest_id<>$3 OR desired_head_revision<>$4)`, f.id, request.VaultID, manifest.ID, revision); err != nil {
+		if _, err = tx.Exec(ctx, `UPDATE loyal_yield.lookup_table_vault_bindings b SET lifecycle_state='failed',deactivated_at=COALESCE(deactivated_at,clock_timestamp()),updated_at=clock_timestamp() WHERE b.family_id=$1 AND b.vault_id=$2 AND b.binding_ordinal=0 AND b.lifecycle_state IN ('preparing','warming') AND (b.manifest_id<>$3 OR b.desired_head_revision<>$4 OR EXISTS(SELECT 1 FROM loyal_yield.route_lookup_tables t WHERE t.id=b.route_lookup_table_id AND (t.frozen_retired_authority OR t.authority<>$5 OR t.payer<>$6 OR t.authority=ANY($7) OR t.payer=ANY($7))))`, f.id, request.VaultID, manifest.ID, revision, f.authority, f.payer, retiredLookupAuthorities); err != nil {
 			return err
 		}
 		if len(manifest.Addresses) == 0 {
@@ -120,20 +123,29 @@ func (s *Store) planLookupVaultRequest(ctx context.Context, request LookupPlanni
 		if err = fleet.LockLookupRows(ctx, tx, fleet.LookupLockPlan{Tables: fleet.LookupRows{IDs: tableIDs}}); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT t.id,t.family_id,t.generation,t.shard_ordinal,t.reserved_address_count,t.allocation_high_water,(SELECT count(DISTINCT vault_id) FROM loyal_yield.lookup_table_vault_bindings WHERE route_lookup_table_id=t.id AND lifecycle_state IN ('preparing','warming','active','standby','retiring')),t.accepting_allocations AND (t.allocation_kind='vault_shard' OR t.id=$2),t.desired_state,COALESCE((SELECT array_agg(address ORDER BY ordinal) FROM loyal_yield.lookup_table_addresses WHERE route_lookup_table_id=t.id),'{}'::text[]),COALESCE((SELECT array_agg(DISTINCT a.address ORDER BY a.address) FROM loyal_yield.lookup_table_operations o JOIN loyal_yield.lookup_table_operation_addresses a ON a.operation_id=o.id WHERE o.route_lookup_table_id=t.id AND o.operation_state NOT IN ('complete','permanent_failure','cancelled')),'{}'::text[]) `+planningTables, f.id, currentTable)
+		rows, err := tx.Query(ctx, `SELECT t.id,t.family_id,t.generation,t.shard_ordinal,t.reserved_address_count,t.allocation_high_water,(SELECT count(DISTINCT vault_id) FROM loyal_yield.lookup_table_vault_bindings WHERE route_lookup_table_id=t.id AND lifecycle_state IN ('preparing','warming','active','standby','retiring')),NOT t.frozen_retired_authority AND NOT (t.authority = ANY($3)) AND NOT (t.payer = ANY($3)) AND t.accepting_allocations AND (t.allocation_kind='vault_shard' OR t.id=$2),t.desired_state,t.frozen_retired_authority,t.authority,t.payer,COALESCE((SELECT array_agg(address ORDER BY ordinal) FROM loyal_yield.lookup_table_addresses WHERE route_lookup_table_id=t.id),'{}'::text[]),COALESCE((SELECT array_agg(DISTINCT a.address ORDER BY a.address) FROM loyal_yield.lookup_table_operations o JOIN loyal_yield.lookup_table_operation_addresses a ON a.operation_id=o.id WHERE o.route_lookup_table_id=t.id AND o.operation_state NOT IN ('complete','permanent_failure','cancelled')),'{}'::text[]) `+planningTables, f.id, currentTable, retiredLookupAuthorities)
 		if err != nil {
 			return err
 		}
 		var candidates []LookupShardCandidate
 		for rows.Next() {
 			var c LookupShardCandidate
-			if err = rows.Scan(&c.TableID, &c.FamilyID, &c.Generation, &c.ShardOrdinal, &c.ReservedCount, &c.HighWater, &c.BoundVaults, &c.Accepting, &c.Lifecycle, &c.Confirmed, &c.Pending); err != nil {
+			var frozen bool
+			var tableAuthority, tablePayer string
+			if err = rows.Scan(&c.TableID, &c.FamilyID, &c.Generation, &c.ShardOrdinal, &c.ReservedCount, &c.HighWater, &c.BoundVaults, &c.Accepting, &c.Lifecycle, &frozen, &tableAuthority, &tablePayer, &c.Confirmed, &c.Pending); err != nil {
 				rows.Close()
 				return err
 			}
-			if c.TableID == currentTable && currentState == "active" && (c.Generation != f.activeGeneration || c.Lifecycle != "active") {
-				c.Lifecycle = "failed"
-				c.Accepting = false
+			if c.TableID == currentTable {
+				if currentState == "active" && (c.Generation != f.activeGeneration || c.Lifecycle != "active") {
+					c.Lifecycle = "failed"
+					c.Accepting = false
+				}
+				if (frozen || tableAuthority != f.authority || tablePayer != f.payer) &&
+					(currentState != "active" || currentManifest != manifest.ID || currentRevision != revision) {
+					c.Lifecycle = "failed"
+					c.Accepting = false
+				}
 			}
 			candidates = append(candidates, c)
 		}
@@ -201,10 +213,10 @@ func (s *Store) planLookupVaultRequest(ctx context.Context, request LookupPlanni
 		}
 		result.TableID = allocation.TableID
 		mode := "packed_shard"
-		var tableAddress, tableKind string
+		var tableAddress, tableKind, tableAuthority, tablePayer string
 		var epoch int64
 		var generation, shard int32
-		err = tx.QueryRow(ctx, `SELECT table_address,allocation_kind,mutation_epoch,generation,shard_ordinal FROM loyal_yield.route_lookup_tables WHERE id=$1`, allocation.TableID).Scan(&tableAddress, &tableKind, &epoch, &generation, &shard)
+		err = tx.QueryRow(ctx, `SELECT table_address,allocation_kind,authority,payer,mutation_epoch,generation,shard_ordinal FROM loyal_yield.route_lookup_tables WHERE id=$1`, allocation.TableID).Scan(&tableAddress, &tableKind, &tableAuthority, &tablePayer, &epoch, &generation, &shard)
 		if err != nil {
 			return err
 		}
@@ -250,7 +262,7 @@ func (s *Store) planLookupVaultRequest(ctx context.Context, request LookupPlanni
 					frontier = *verified
 				}
 				key := lookupHashValues("vault-active-physical-verify", request.Cluster, fmt.Sprint(allocation.TableID), fmt.Sprint(epoch), fmt.Sprint(result.BindingID), fmt.Sprint(revision), fmt.Sprint(frontier), prefixHash)
-				intent := LookupIntent{Cluster: request.Cluster, FamilyID: f.id, TableID: allocation.TableID, Kind: LookupVerify, TableAddress: tableAddress, Authority: f.authority, Payer: f.payer, Generation: generation, MutationEpoch: epoch}
+				intent := LookupIntent{Cluster: request.Cluster, FamilyID: f.id, TableID: allocation.TableID, Kind: LookupVerify, TableAddress: tableAddress, Authority: tableAuthority, Payer: tablePayer, Generation: generation, MutationEpoch: epoch}
 				result.OperationID, err = enqueueLookupTx(ctx, tx, lookupQueuedOperation{intent: intent, shard: shard, manifestID: &manifest.ID, bindingID: &result.BindingID, desiredHash: manifest.Hash, context: []byte(`{}`), key: key})
 				if err != nil {
 					return err

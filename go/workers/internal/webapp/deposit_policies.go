@@ -135,6 +135,10 @@ func (h earnRoutes) registerPoliciesPrepare(api huma.API) {
 }
 
 func (h earnRoutes) earnPoliciesPrepare(ctx context.Context, in *earnPoliciesPrepareInput) (*earnPoliciesPrepareOutput, error) {
+	if h.policySignerCompromised() {
+		return nil, earnError(http.StatusServiceUnavailable, "policy_signer_compromised",
+			"Earn policy signer is configured to a retired compromised key and cannot serve requests.")
+	}
 	account, err := h.account(ctx, in.SessionInput)
 	if err != nil {
 		var refused *routeError
@@ -146,14 +150,20 @@ func (h earnRoutes) earnPoliciesPrepare(ctx context.Context, in *earnPoliciesPre
 		}
 		return nil, depositPrepareFailed(err)
 	}
+	if err := h.requireActivePolicySigner(); err != nil {
+		return nil, err
+	}
 
-	settings, err := depositSettingsFor(ctx, h.Chain, account.Settings)
+	settings, retired, _, err := h.scanRetiredPoliciesWithAccounts(ctx, account.Settings)
 	if err != nil {
 		var refused *routeError
 		if errors.As(err, &refused) {
 			return nil, refused
 		}
 		return nil, depositPrepareUnavailable(account, err)
+	}
+	if len(retired) > 0 {
+		return nil, earnPolicyRotationRequiredError("This Earn account has active policies signed by a retired router key and must be rotated before creating new policies.")
 	}
 	response, err := depositPreparePolicyResponse(account, settings, h.PolicySigner)
 	if err != nil {
@@ -193,11 +203,11 @@ func depositPrepareFailed(err error) error {
 
 func depositPreparePolicyResponse(account EarnAccount, settings squads.Settings, policySigner solana.PublicKey) (*EarnPolicyPrepareResponse, error) {
 	seed := squads.NextPolicySeed(settings)
-	if seed > depositMaxPolicySeed {
+	if seed > maxScannablePolicySeed {
 		return nil, earnError(http.StatusInternalServerError, "prepare_failed", "Policy seed is too large for this client.")
 	}
 	setupSeed := seed + 1
-	if setupSeed > depositMaxPolicySeed {
+	if setupSeed > maxScannablePolicySeed {
 		return nil, earnError(http.StatusInternalServerError, "prepare_failed", "Policy seed is too large for this client.")
 	}
 

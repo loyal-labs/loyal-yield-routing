@@ -56,6 +56,9 @@ type Facts struct {
 	bridgeScanFailed             *prometheus.GaugeVec
 	earnUnscopedCurrentSnapshots prometheus.Gauge
 	earnPrincipalDrift           *prometheus.GaugeVec
+	retiredKeyBalance            *prometheus.GaugeVec
+	retiredKeyTransactions       *prometheus.CounterVec
+	retailLegacyPolicyUsers      *prometheus.GaugeVec
 	unmovedMu                    sync.Mutex
 	unmovedSeries                map[string]map[incomingSeries]struct{}
 }
@@ -196,13 +199,23 @@ func NewFacts(registerer prometheus.Registerer) *Facts {
 		earnPrincipalDrift: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "loyal_earn_principal_exceeds_current_positions", Help: "Active Earn positions whose principal_amount_raw exceeds current_amount_raw by more than $1, split by cohort (post_observer or legacy).",
 		}, []string{"cohort"}),
+		retiredKeyBalance: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "loyal_retired_key_balance_lamports", Help: "Observed SOL balance in lamports on a permanently retired compromised key.",
+		}, []string{"pubkey"}),
+		retiredKeyTransactions: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "loyal_retired_key_transactions_total", Help: "Solana transactions observed involving a permanently retired compromised key since worker start.",
+		}, []string{"pubkey"}),
+		retailLegacyPolicyUsers: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "loyal_retail_legacy_policy_users_remaining", Help: "Active Earn smart accounts still holding a legacy retired-signer Squads route policy; no series until the first successful read.",
+		}, nil),
 		unmovedSeries: map[string]map[incomingSeries]struct{}{},
 	}
 	registerer.MustRegister(f.withdrawalAttention, f.withdrawalObserved, f.navReported, f.landed, f.failed, f.inflight, f.progress, f.lane, f.payer, f.oldestDue, f.fleetReplans, f.fleetSimulations, f.fleetMovable,
 		f.vaultRecovery, f.vaultValue, f.vaultShareValue, f.vaultShareSupply, f.vaultValued, f.laneDebt, f.laneSafetyMargin, f.laneLiquidation, f.laneRiskObserved,
 		f.leverageRoom, f.leverageGap, f.leverageLanded, f.leverageReaction, f.leverageOutages, f.termDebtDays, f.termRollover, f.stepNoRoom, f.hold, f.privyGasSpend, f.privyGasRead,
 		f.bridgePolled, f.bridgeAdvanced, f.bridgeSeen, f.bridgeRecorded, f.bridgeBatchFailed, f.bridgeDetected, f.bridgeUnmoved, f.bridgeScanned, f.bridgeScanFailed,
-		f.earnUnscopedCurrentSnapshots, f.earnPrincipalDrift)
+		f.earnUnscopedCurrentSnapshots, f.earnPrincipalDrift,
+		f.retiredKeyBalance, f.retiredKeyTransactions, f.retailLegacyPolicyUsers)
 	return f
 }
 
@@ -437,6 +450,26 @@ func (f *Facts) EarnInvariants(unscopedCurrent, postObserverDrift, legacyDrift i
 	f.earnUnscopedCurrentSnapshots.Set(float64(unscopedCurrent))
 	f.earnPrincipalDrift.WithLabelValues("post_observer").Set(float64(postObserverDrift))
 	f.earnPrincipalDrift.WithLabelValues("legacy").Set(float64(legacyDrift))
+}
+
+func (f *Facts) SeedRetiredKeySeries(pubkeys ...string) {
+	for _, pubkey := range pubkeys {
+		f.retiredKeyTransactions.WithLabelValues(pubkey)
+	}
+}
+
+func (f *Facts) RetiredKeyBalance(pubkey string, lamports uint64) {
+	f.retiredKeyBalance.WithLabelValues(pubkey).Set(float64(lamports))
+}
+
+func (f *Facts) RetiredKeyTransactionsAdd(pubkey string, delta int) {
+	if delta > 0 {
+		f.retiredKeyTransactions.WithLabelValues(pubkey).Add(float64(delta))
+	}
+}
+
+func (f *Facts) RetailLegacyPolicyUsersRemaining(count int) {
+	f.retailLegacyPolicyUsers.WithLabelValues().Set(float64(count))
 }
 
 func (f *Facts) SeedFamilySeriesAtZero(families ...Family) {

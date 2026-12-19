@@ -117,6 +117,9 @@ func (w *LookupWorker) tick(ctx context.Context) (worked bool, err error) {
 }
 
 func (w *LookupWorker) prepare(ctx context.Context, op LookupOperation) error {
+	if isRetiredLookupAuthority(op.Intent.Authority) || isRetiredLookupAuthority(op.Intent.Payer) {
+		return errRetiredLookupAuthority
+	}
 	hash, height, bank, err := lookupBlockhash(ctx, w.chain)
 	if err != nil {
 		return err
@@ -215,13 +218,16 @@ func (w *LookupWorker) land(ctx context.Context, op LookupOperation, attempt Loo
 	}
 	var out chain.Outcome
 	var err error
-	if len(target.Wire) > 0 && !w.config.ReconcileOnly {
+	frozenOrRetired := op.TableFrozen || isRetiredLookupAuthority(attempt.Intent.Authority) || isRetiredLookupAuthority(attempt.Intent.Payer)
+	if len(target.Wire) > 0 && !w.config.ReconcileOnly && !frozenOrRetired {
 		landCtx, cancel := context.WithTimeout(ctx, w.config.TickDeadline/2)
 		out, err = chain.Land(landCtx, w.chain, target, chain.LandResendEvery, func(sendCtx context.Context) error {
 			return w.store.RecordLookupSend(sendCtx, op, attempt)
 		})
 		cancel()
 		switch {
+		case errors.Is(err, errRetiredLookupAuthority):
+			out, err = chain.Observe(ctx, w.chain, target)
 		case errors.Is(err, ErrLookupPaused):
 			return w.store.deferLookupRecovery(ctx, op, "signed packet held by source controls", true)
 		case errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil:

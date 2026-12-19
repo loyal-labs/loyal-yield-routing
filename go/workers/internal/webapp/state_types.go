@@ -180,17 +180,19 @@ type EarnStateAutoswapIndex struct {
 }
 
 type EarnStateResponse struct {
-	Autodeposit           *EarnStateAutodeposit   `json:"autodeposit"`
-	Autoswap              *EarnStateAutoswap      `json:"autoswap"`
-	AutoswapIndex         *EarnStateAutoswapIndex `json:"autoswapIndex"`
-	AutoswapAvailable     bool                    `json:"autoswapAvailable"`
-	CanonicalVaultPubkey  string                  `json:"canonicalVaultPubkey"`
-	LoadErrors            map[string]bool         `json:"loadErrors"`
-	Onboarding            EarnStateOnboarding     `json:"onboarding"`
-	Policy                *EarnStatePolicy        `json:"policy"`
-	Position              *EarnStatePosition      `json:"position"`
-	PolicySignerPublicKey string                  `json:"policySignerPublicKey"`
-	ProgramID             string                  `json:"programId"`
-	SettingsPda           string                  `json:"settingsPda"`
-	Vault                 EarnStateVault          `json:"vault"`
+	Autodeposit            *EarnStateAutodeposit   `json:"autodeposit"`
+	Autoswap               *EarnStateAutoswap      `json:"autoswap"`
+	AutoswapIndex          *EarnStateAutoswapIndex `json:"autoswapIndex"`
+	AutoswapAvailable      bool                    `json:"autoswapAvailable"`
+	CanonicalVaultPubkey   string                  `json:"canonicalVaultPubkey"`
+	LoadErrors             map[string]bool         `json:"loadErrors"`
+	Onboarding             EarnStateOnboarding     `json:"onboarding"`
+	Policy                 *EarnStatePolicy        `json:"policy"`
+	PolicyRotationRequired bool                    `json:"policyRotationRequired,omitempty"`
+	Position               *EarnStatePosition      `json:"position"`
+	PolicySignerPublicKey  string                  `json:"policySignerPublicKey"`
+	ProgramID              string                  `json:"programId"`
+	RetiredPolicyAddresses []string                `json:"retiredPolicyAddresses,omitempty"`
+	SettingsPda            string                  `json:"settingsPda"`
+	Vault                  EarnStateVault          `json:"vault"`
 }

@@ -193,3 +193,29 @@ func TestEarnRelayKeepsTheRPCURLsWhenTheAPIKeyIsSet(t *testing.T) {
 		t.Fatalf("Relay APIKey=%q EVMRPC=%v, want the key and the base RPC", relay.APIKey, relay.EVMRPC)
 	}
 }
+
+func TestCompromisedRouterPublicKeyMarksEarnCompromised(t *testing.T) {
+	for _, key := range []string{
+		"62JLkPeE4oG65LRB3W3m52RVicmYq3xFHdv7TecCsPj5",
+		"BAqgbERmvUViqDSx961xpRBHGt68SpACiWL4t9696qZZ",
+	} {
+		t.Run(key[:4], func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "EARN_YIELD_ROUTER_PUBLIC_KEY"), []byte(key), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("CREDENTIALS_DIRECTORY", dir)
+			t.Setenv("LOYAL_WEB_SOLANA_CLUSTER", "mainnet")
+			got := newEarnTemplate(webapp.NewSponsorRefusals(prometheus.NewRegistry()), nil, nil)
+			if got == nil {
+				t.Fatal("expected non-nil Earn template")
+			}
+			if !got.CompromisedPolicySigner {
+				t.Fatalf("expected CompromisedPolicySigner=true for %s", key)
+			}
+			if !got.PolicySigner.IsZero() {
+				t.Fatalf("expected PolicySigner to remain zero for %s, got %s", key, got.PolicySigner)
+			}
+		})
+	}
+}

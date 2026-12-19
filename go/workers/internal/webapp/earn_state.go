@@ -57,8 +57,10 @@ var earnStateYieldGrants = []Grant{
 var earnStateFamily = earnFamily{
 	name:        "earn state",
 	yieldGrants: earnStateYieldGrants,
-	ready:       func(h earnRoutes) bool { return h.signedIn() && h.YieldDB != nil && h.Timescale != nil },
-	register:    earnRoutes.registerState,
+	ready: func(h earnRoutes) bool {
+		return h.signedIn() && h.YieldDB != nil && h.Timescale != nil && !h.policySignerCompromised()
+	},
+	register: earnRoutes.registerState,
 }
 
 type earnStateOutput struct {
@@ -87,6 +89,7 @@ func (h earnRoutes) registerState(api huma.API) {
 	h.registerPosition(api)
 	h.registerReconcile(api)
 	h.registerRealtime(api)
+	h.registerPolicyRotatePrepare(api)
 }
 
 func (h earnRoutes) stateCurrentTotalAmountRaw(ctx context.Context, settings, wallet, vaultPubkey string) (int64, error) {
@@ -109,6 +112,10 @@ func (h earnRoutes) stateCurrentTotalAmountRaw(ctx context.Context, settings, wa
 }
 
 func (h earnRoutes) earnState(ctx context.Context, in *sessionRequest) (*earnStateOutput, error) {
+	if h.policySignerCompromised() {
+		return nil, earnError(http.StatusServiceUnavailable, "policy_signer_compromised",
+			"Earn policy signer is configured to a retired compromised key and cannot serve requests.")
+	}
 	account, err := h.account(ctx, in.SessionInput)
 	if err != nil {
 		return nil, earnUnavailable("earn-state auth", err, "unauthenticated", "No active auth session.")
@@ -214,24 +221,31 @@ func (h earnRoutes) earnState(ctx context.Context, in *sessionRequest) (*earnSta
 	if pair != nil {
 		policyOut = serializeEarnStatePolicy(pair.Route, pair.Setup)
 	}
+	var retiredPolicyAddresses []string
+	if !h.PolicySigner.IsZero() && !isCompromisedPolicySigner(h.PolicySigner) {
+		retiredPolicyAddresses = h.detectRetiredPolicyAddresses(ctx, account, pair)
+	}
+	policyRotationRequired := len(retiredPolicyAddresses) > 0
 	nextStep := stateOnboardingNextStep(attempt, position != nil, pair != nil, pair != nil && pair.Setup != nil)
 
 	return &earnStateOutput{
 		CacheControl: perWalletCacheControl(),
 		Body: EarnStateResponse{
-			Autodeposit:           autodeposit,
-			Autoswap:              autoswap,
-			AutoswapIndex:         autoswapIndex,
-			AutoswapAvailable:     autoswap != nil || (canEnroll && position != nil),
-			CanonicalVaultPubkey:  canonical.String(),
-			LoadErrors:            loadErrors,
-			Onboarding:            serializeEarnStateOnboarding(attempt, nextStep),
-			Policy:                policyOut,
-			Position:              positionOut,
-			PolicySignerPublicKey: h.PolicySigner.String(),
-			ProgramID:             squads.ProgramID.String(),
-			SettingsPda:           settings,
-			Vault:                 EarnStateVault{AccountIndex: int(earnprep.EarnVaultIndex), Pubkey: vaultPubkey},
+			Autodeposit:            autodeposit,
+			Autoswap:               autoswap,
+			AutoswapIndex:          autoswapIndex,
+			AutoswapAvailable:      autoswap != nil || (canEnroll && position != nil),
+			CanonicalVaultPubkey:   canonical.String(),
+			LoadErrors:             loadErrors,
+			Onboarding:             serializeEarnStateOnboarding(attempt, nextStep),
+			Policy:                 policyOut,
+			PolicyRotationRequired: policyRotationRequired,
+			Position:               positionOut,
+			PolicySignerPublicKey:  h.PolicySigner.String(),
+			ProgramID:              squads.ProgramID.String(),
+			RetiredPolicyAddresses: retiredPolicyAddresses,
+			SettingsPda:            settings,
+			Vault:                  EarnStateVault{AccountIndex: int(earnprep.EarnVaultIndex), Pubkey: vaultPubkey},
 		},
 	}, nil
 }

@@ -23,7 +23,12 @@ func (s *Store) nextLookupCleanup(ctx context.Context, cluster string) (*lookupC
  COALESCE((SELECT array_agg(address ORDER BY ordinal) FROM loyal_yield.lookup_table_addresses WHERE route_lookup_table_id=t.id),'{}'::text[])
  FROM loyal_yield.route_lookup_tables t JOIN loyal_yield.lookup_table_families f ON f.id=t.family_id
  WHERE f.cluster=$1 AND f.desired_state IN ('active','retiring') AND t.desired_state IN ('standby','retiring','deactivated')
- AND NOT t.accepting_allocations AND t.last_verified_slot IS NOT NULL
+ AND NOT t.accepting_allocations AND NOT t.frozen_retired_authority
+ AND NOT (t.authority = ANY($2))
+ AND NOT (t.payer = ANY($2))
+ AND NOT (f.provisioning_authority = ANY($2))
+ AND NOT (f.payer = ANY($2))
+ AND t.last_verified_slot IS NOT NULL
  AND (t.rollback_until IS NULL OR t.rollback_until<=clock_timestamp()) AND (f.rollback_until IS NULL OR f.rollback_until<=clock_timestamp())
  AND f.previous_generation IS DISTINCT FROM t.generation
  AND (f.active_generation IS DISTINCT FROM t.generation OR (t.allocation_kind IN ('vault_shard','dedicated_vault') AND t.desired_state IN ('retiring','deactivated')))
@@ -32,7 +37,7 @@ func (s *Store) nextLookupCleanup(ctx context.Context, cluster string) (*lookupC
  AND NOT EXISTS(SELECT 1 FROM loyal_yield.lookup_table_operations o WHERE route_lookup_table_id=t.id AND operation_kind IN ('deactivate','close') AND operation_state='permanent_failure' AND NOT EXISTS(SELECT 1 FROM loyal_yield.lookup_table_terminal_repair_operations WHERE operation_id=o.id))
  AND NOT EXISTS(SELECT 1 FROM loyal_yield.lookup_table_usage_leases WHERE route_lookup_table_id=t.id AND released_at IS NULL AND expires_at>clock_timestamp())
  AND NOT COALESCE((SELECT paused FROM loyal_yield.lookup_table_provisioner_controls WHERE cluster=$1),false)
- ORDER BY t.last_verified_at NULLS FIRST,t.updated_at,t.id LIMIT 1`, cluster).Scan(&c.intent.Cluster, &c.intent.FamilyID, &c.intent.TableID, &c.intent.TableAddress, &c.intent.Authority, &c.intent.Payer, &c.intent.Generation, &c.intent.MutationEpoch, &c.shard, &c.deactivation, &c.intent.Kind, &c.intent.Prefix)
+ ORDER BY t.last_verified_at NULLS FIRST,t.updated_at,t.id LIMIT 1`, cluster, retiredLookupAuthorities).Scan(&c.intent.Cluster, &c.intent.FamilyID, &c.intent.TableID, &c.intent.TableAddress, &c.intent.Authority, &c.intent.Payer, &c.intent.Generation, &c.intent.MutationEpoch, &c.shard, &c.deactivation, &c.intent.Kind, &c.intent.Prefix)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -50,6 +55,9 @@ func (s *Store) nextLookupCleanup(ctx context.Context, cluster string) (*lookupC
 
 func (s *Store) queueLookupCleanup(ctx context.Context, c lookupCleanupCandidate, snapshot LookupSnapshot) (int64, error) {
 	i := c.intent
+	if isRetiredLookupAuthority(i.Authority) || isRetiredLookupAuthority(i.Payer) || isRetiredLookupAuthority(snapshot.Authority) {
+		return 0, errRetiredLookupAuthority
+	}
 	if snapshot.Slot <= 0 || snapshot.Absent || snapshot.Address != i.TableAddress || snapshot.Owner != lookupProgram || snapshot.Authority != i.Authority || snapshot.LastExtendedSlot >= uint64(snapshot.Slot) || !lookupSameAddresses(snapshot.Addresses, i.Prefix) {
 		return 0, errors.New("lookup cleanup has no exact mature account readback")
 	}

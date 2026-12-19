@@ -304,6 +304,9 @@ func newEarnTemplate(refusals *webapp.SponsorRefusals, yieldDB, timescaleDB *pgx
 	}
 	if raw, ok := optionalCredential("Earn transaction routes", "EARN_YIELD_ROUTER_PUBLIC_KEY"); ok && raw != "" {
 		if e.PolicySigner, err = earnprep.ParsePolicySigner(raw); err != nil {
+			if errors.Is(err, earnprep.ErrCompromisedPolicySigner) {
+				e.CompromisedPolicySigner = true
+			}
 			degraded("Earn transaction routes", err)
 		}
 	}

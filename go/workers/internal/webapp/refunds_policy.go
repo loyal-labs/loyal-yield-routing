@@ -131,6 +131,10 @@ func resolvePolicyForClose(ctx context.Context, h earnRoutes, policy, settings s
 }
 
 func (h earnRoutes) preparePolicyRefundKind(ctx context.Context, account EarnAccount, policyAddress string) (*refundPrepareOutput, error) {
+	if h.policySignerCompromised() {
+		return nil, earnError(http.StatusServiceUnavailable, "policy_signer_compromised",
+			"Earn policy signer is configured to a retired compromised key and cannot serve requests.")
+	}
 	policyAccount, err := parseRefundPublicKey(policyAddress, "policyAccount")
 	if err != nil {
 		return nil, err
