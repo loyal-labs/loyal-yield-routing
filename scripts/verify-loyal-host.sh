@@ -438,14 +438,20 @@ try:
 except Exception:
     pass
 if not sshd_val:
+    unreadable = False
     for path in ["/etc/ssh/sshd_config"] + sorted(glob.glob("/etc/ssh/sshd_config.d/*.conf")):
         if not os.path.isfile(path):
             continue
-        with open(path) as fh:
-            for line in fh:
-                s = line.strip()
-                if s and not s.startswith("#") and s.lower().startswith("permitrootlogin "):
-                    sshd_val = s.split(None, 1)[1].strip().lower()
+        try:
+            with open(path) as fh:
+                for line in fh:
+                    s = line.strip()
+                    if s and not s.startswith("#") and s.lower().startswith("permitrootlogin "):
+                        sshd_val = s.split(None, 1)[1].strip().lower()
+        except OSError:
+            unreadable = True
+    if unreadable:
+        sshd_val = "unreadable"
 out["permit_root_login"] = sshd_val
 
 # 2. Failed systemd units
