@@ -63,9 +63,12 @@ const ADAPTOR_SPEC: ProgramSpec = ProgramSpec {
     program_id: "FSj27QT2PtP7365pQRtgSAwSwk5h2m2ATCBoXQjwTSxW",
     artifact_filename: "loyal_voltr_rwa_nav_adaptor.so",
     keypair_filename: "loyal_voltr_rwa_nav_adaptor-keypair.json",
-    elf_sha256: "64c6cd5ef418ca0ffde9e4fd74b3fbe9e096a68a7aca186cd64ea08b12c910f2",
-    elf_len: 102_448,
-    max_data_len: 115_384,
+    // SBPF v3 build (cargo-build-sbf 4.6.0, platform-tools v1.58, --arch v3),
+    // upgraded in place at slot 483605361. Mainnet deploys only SBPF v3 since
+    // slot 479952000, and the loader now sizes ProgramData to the ELF exactly.
+    elf_sha256: "f9640f66d9041ca45e7f906560cfe2e3fdb55fcfd68f5901cca522177456d942",
+    elf_len: 94_264,
+    max_data_len: 94_264,
 };
 
 #[derive(Debug, Serialize)]

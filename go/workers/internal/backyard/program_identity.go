@@ -27,8 +27,8 @@ const (
 	voltrProgramDataSHA256    = voltr.FeeProgramDataSHA256
 	voltrProgramDeploySlot    = int64(voltr.FeeProgramDeploySlot)
 	adaptorProgramDataAddress = "DrvzixaVmAuPVVJPtP5wykb9mvgDWqZbvZau9oiCUpHu"
-	adaptorProgramDataSHA256  = "8361a469833fa17df8f62f9c4b8055aa859552fe8db7610b8fcb3af6ac6eb6d5"
-	adaptorProgramDeploySlot  = int64(443528877)
+	adaptorProgramDataSHA256  = "f9640f66d9041ca45e7f906560cfe2e3fdb55fcfd68f5901cca522177456d942"
+	adaptorProgramDeploySlot  = int64(483605361)
 )
 
 type pinnedProgramIdentity struct {
