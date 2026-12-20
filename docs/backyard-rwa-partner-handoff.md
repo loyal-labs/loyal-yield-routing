@@ -27,7 +27,7 @@ risk-increasing transaction.
 A withdrawal request immediately stops risk increases. The worker unwinds the
 required budget, swaps back when necessary, stages exact USDC to the Voltr
 strategy account, reports NAV through the atomic one-use adaptor ticket, and
-restores Voltr idle. The user can claim after the onchain 600-second wait.
+restores Voltr idle. The user can claim after the on-chain 600-second wait.
 
 NAV is currently computed by the Go worker from its reconciled component
 snapshot and authenticated through the Squads-signed adaptor ticket. It is not
