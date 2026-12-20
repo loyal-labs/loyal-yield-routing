@@ -6,14 +6,22 @@ NAV. A serialized worker supplies the fixed `ReportV1` snapshot; this program
 authenticates its origin and freshness before returning the reported NAV to
 Voltr.
 
-## Immutable config
+## Config
 
 `initialize_config` creates a one-time v2 config bound to the pinned Voltr
 program and one Voltr vault/strategy/strategy-authority PDA. It also freezes the
 Squads program, Settings and Settings authority, vault index and rederived vault
 PDA, asset mint/token program/ATA, maximum NAV, and maximum report age.
 
-There is no config update or mutable rebind instruction. The deployed v2 layout
+There is no general config update. The single exception is
+`rebind_settings_signer`, which takes `[signer, config (writable), settings]`
+and no arguments: a current signer of the bound Squads Settings account, who
+must sign, replaces the stored Settings signer with their own key. It exists
+because the stored signer is otherwise frozen when the Settings signers are
+rotated, which locks every report and capital path. It changes those 32 bytes
+only and grants nothing to a key that the bound Settings does not already list.
+
+The deployed v2 layout
 retains its historical `last_*` fields for compatibility, but they are reserved
 and every one must remain exactly zero.
 
@@ -62,7 +70,7 @@ sequence, and clears its active sequence and digest.
 
 Extra bytes, a zero sequence/slot, any sequence that does not equal its observed
 slot, future/stale slots, over-cap amounts or NAV, and zero digests fail before
-any token CPI. Config remains immutable and read-only. The one-use ticket plus
+any token CPI. Config is read-only on these paths. The one-use ticket plus
 the serialized trusted Squads delegate and database journal are the Phase-1
 replay boundary.
 
@@ -76,3 +84,12 @@ The current external gate is V02's canonical signed-unsent
 Squads -> ArmReport -> Voltr -> adaptor simulation. It must prove that Voltr
 forwards the appended ticket as writable; this program intentionally does not
 fall back to address-only authorization.
+
+## Deployed build
+
+Mainnet accepts only SBPF v3 programs for deployment and upgrade. Build with
+`cargo-build-sbf` 4.6.0 (platform-tools v1.58) and `--arch v3 -- --locked`. The
+program at `FSj27QT2PtP7365pQRtgSAwSwk5h2m2ATCBoXQjwTSxW` is the 94,264-byte
+build with sha256
+`f9640f66d9041ca45e7f906560cfe2e3fdb55fcfd68f5901cca522177456d942`, deployed at
+slot 483605361. The deployer and the Go engine both pin that hash.
