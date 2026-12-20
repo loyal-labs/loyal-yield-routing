@@ -802,6 +802,7 @@ func TestCompromisedPolicySignerFailsClosed(t *testing.T) {
 	}{
 		{name: "62JLk_retired_router", key: retiredCompromisedRouterSigner},
 		{name: "BAqg_retired_authority", key: retiredCompromisedLegacyAuthority},
+		{name: "9DAZ_interim_router", key: retiredCompromisedInterimRouterSigner},
 	}
 
 	for _, tc := range compromisedKeys {
@@ -1294,6 +1295,53 @@ func TestPrepareEarnPolicyRotationReportsActualRetiredSigners(t *testing.T) {
 		}
 		if !slices.Equal(resp.RetiredSigners, []string{want}) {
 			t.Fatalf("RetiredSigners = %v, want [%s]", resp.RetiredSigners, want)
+		}
+	})
+
+	t.Run("interim_9DAZ_pair_rotates_and_deposit_refuses_reuse", func(t *testing.T) {
+		seed2 := uint64(2)
+		routePDA, _, _ := squads.PolicyAddress(account.Settings, 1)
+		setupPDA, _, _ := squads.PolicyAddress(account.Settings, 2)
+		accounts := map[solana.PublicKey]testChainAccount{
+			account.Settings: {
+				owner:    squads.ProgramID,
+				lamports: 3_000_000,
+				data:     encodeTestSquadsSettings(t, account.Wallet, &seed2),
+			},
+			routePDA: {
+				owner:    squads.ProgramID,
+				lamports: 4_500_000,
+				data:     encodeTestSquadsProgramPolicy(t, account.Settings, 1, retiredCompromisedInterimRouterSigner, earnprep.EarnVaultIndex, routeConstraints),
+			},
+			setupPDA: {
+				owner:    squads.ProgramID,
+				lamports: 3_500_000,
+				data:     encodeTestSquadsProgramPolicy(t, account.Settings, 2, retiredCompromisedInterimRouterSigner, earnprep.EarnVaultIndex, setupConstraints),
+			},
+		}
+		routes := earnRoutes{Earn: Earn{
+			Chain:        newMockAccountsChain(t, accounts),
+			Cluster:      Mainnet,
+			PolicySigner: freshSigner,
+		}}
+		_, err := dprepRoutes{earnRoutes: routes}.resolvePolicy(context.Background(), account, solana.TokenProgramID, nil)
+		var refused *routeError
+		if !errors.As(err, &refused) || refused.GetStatus() != http.StatusConflict || refused.Detail.Code != "earn_policy_rotation_required" {
+			t.Fatalf("resolvePolicy(9DAZ pair) err = %T (%v), want 409 earn_policy_rotation_required", err, err)
+		}
+		resp, err := routes.prepareEarnPolicyRotation(context.Background(), account)
+		if err != nil {
+			t.Fatalf("prepareEarnPolicyRotation(9DAZ pair): %v", err)
+		}
+		want := retiredCompromisedInterimRouterSigner.String()
+		if !slices.Equal(resp.RetiredSigners, []string{want}) {
+			t.Fatalf("RetiredSigners = %v, want [%s]", resp.RetiredSigners, want)
+		}
+		if !slices.Equal(resp.RetiredPolicyAddresses, []string{routePDA.String(), setupPDA.String()}) {
+			t.Fatalf("RetiredPolicyAddresses = %v, want route and setup", resp.RetiredPolicyAddresses)
+		}
+		if resp.NewPolicySigner != freshSigner.String() {
+			t.Fatalf("NewPolicySigner = %s, want %s", resp.NewPolicySigner, freshSigner)
 		}
 	})
 

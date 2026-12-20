@@ -21,12 +21,13 @@ import (
 const earnPolicyRotatePreparePath = "/api/smart-accounts/earn/policy/rotate/prepare"
 
 var (
-	retiredCompromisedRouterSigner    = solana.MustPublicKeyFromBase58("62JLkPeE4oG65LRB3W3m52RVicmYq3xFHdv7TecCsPj5")
-	retiredCompromisedLegacyAuthority = solana.MustPublicKeyFromBase58("BAqgbERmvUViqDSx961xpRBHGt68SpACiWL4t9696qZZ")
+	retiredCompromisedRouterSigner        = earnprep.RetiredCompromisedRouterSigner
+	retiredCompromisedLegacyAuthority     = earnprep.CompromisedLegacyAuthority
+	retiredCompromisedInterimRouterSigner = earnprep.CompromisedInterimRouterSigner
 )
 
 func isCompromisedPolicySigner(key solana.PublicKey) bool {
-	return key == retiredCompromisedRouterSigner || key == retiredCompromisedLegacyAuthority
+	return earnprep.IsCompromisedPolicySigner(key)
 }
 
 type Earn struct {
