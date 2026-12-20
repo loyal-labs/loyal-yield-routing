@@ -376,6 +376,8 @@ def rollout(sha, preflight_only=False, services=FAMILIES):
                             '/bin/bash', stage + '/activate-realtime.sh', sha, digests[family], capture=False)
                 else:
                     env = dict(os.environ, LOYAL_DEPLOY_REQUIRE_HEAD='1', LOYAL_DEPLOY_EXPECTED_RELEASE=before['release'])
+                    if use_ci_exec:
+                        env['LOYAL_CI_EXEC'] = '1'
                     deploy_args = ['bash', 'scripts/deploy-workers.sh', family, sha]
                     if verified_worker_migrations and family not in ('web', 'admin', 'stats'):
                         deploy_args.append('--migrations-applied')

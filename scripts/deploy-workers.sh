@@ -165,9 +165,25 @@ if ! live=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" systemctl is-enabl
   echo "$host is not the live Loyal box (cloudflared.service read: '${live//$'\n'/ }'); set LOYAL_WORKERS_SSH to the live box's ssh alias" >&2
   exit 1
 fi
-remote_uid=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" id -u) || { echo "cannot read the login uid on $host" >&2; exit 1; }
+ci_exec_bin=/usr/local/sbin/loyal-ci-exec
+ci_exec_env() {
+  local val=${LOYAL_CI_EXEC:-}
+  val=${val#"${val%%[![:space:]]*}"}
+  val=${val%"${val##*[![:space:]]}"}
+  case "$val" in
+    1 | [Tt][Rr][Uu][Ee] | [Yy][Ee][Ss] | "$ci_exec_bin") return 0 ;;
+    *) return 1 ;;
+  esac
+}
+remote_user=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" id -un) || { echo "cannot read the login user on $host" >&2; exit 1; }
+use_ci_exec=no
+if [[ $remote_user == loyal-ci ]] || ci_exec_env; then
+  use_ci_exec=yes
+fi
 rsudo=()
-[[ $remote_uid == 0 ]] || rsudo=(sudo -n)
+if [[ $use_ci_exec == no && $remote_user != root ]]; then
+  rsudo=(sudo -n)
+fi
 
 facts=$(ssh "$host" ${rsudo[@]+"${rsudo[@]}"} sh -s -- "$rules_file" "$dropin" <<'REMOTE'
 blob() {
@@ -268,15 +284,29 @@ if [[ ${LOYAL_DEPLOY_DRY_RUN:-} == 1 ]]; then
   exit 0
 fi
 
+remote_stage_dir=''
+remove_worktree=no
+# shellcheck disable=SC2329 # Called by the EXIT trap.
+cleanup_deploy() {
+  if [[ -n $remote_stage_dir ]]; then
+    ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" sudo -n "$ci_exec_bin" cleanup-stage "$remote_stage_dir" >/dev/null 2>&1 || true
+  fi
+  if [[ $remove_worktree == yes && -n ${build:-} ]]; then
+    git worktree remove --force "$build/src" >/dev/null 2>&1 || true
+  fi
+  if [[ -n ${build:-} ]]; then
+    rm -rf "$build"
+  fi
+}
 mkdir -p "$HOME/.loyal"
 build=$(mktemp -d "$HOME/.loyal/deploy-build.XXXXXX")
+trap cleanup_deploy EXIT
 if [[ $web_family == yes && -z ${LOYAL_DEPLOY_ARTIFACT_DIR:-} ]]; then
-  trap 'git worktree remove --force "$build/src" >/dev/null 2>&1 || true; rm -rf "$build"' EXIT
+  remove_worktree=yes
   git worktree add --detach --quiet "$build/src" "$sha"
   (cd "$build/src/web" && bun install --frozen-lockfile >/dev/null)
   tree=$build/src
 else
-  trap 'rm -rf "$build"' EXIT
   git archive "$sha" go/workers deploy/hetzner | tar -x -C "$build"
   tree=$build
 fi
@@ -314,37 +344,73 @@ if [[ $running != "$sha" || $mode == stopped ]]; then
   fi
 
   dir=$releases/$sha
-  ssh "$host" ${rsudo[@]+"${rsudo[@]}"} mkdir -p "$dir"
-  put=$dir
-  if [[ ${#rsudo[@]} -gt 0 ]]; then
+  if [[ $use_ci_exec == yes ]]; then
     put=$(ssh "$host" "mktemp -d /tmp/loyal-stage.XXXXXX")
-  fi
-  scp -q "$binary" "$host:$put/$binary_name.tmp"
-  scp -q "$tree/deploy/hetzner/activate.sh" "$host:$put/activate.sh.tmp"
-  if [[ $family == web && -f $tree/deploy/hetzner/retain-web-assets.sh ]]; then
-    assets=$tree/go/workers/cmd/loyal-web/dist/assets
-    if [[ -n ${LOYAL_DEPLOY_ARTIFACT_DIR:-} ]]; then
-      assets=$build/assets
-      cp -a "$artifacts/web-assets" "$assets"
+    if [[ ! $put =~ ^/tmp/loyal-stage\.[A-Za-z0-9]+$ ]]; then
+      echo "unexpected host staging directory '$put'" >&2
+      exit 1
     fi
-    scp -q -r "$assets" "$host:$put/"
-    scp -q "$tree/deploy/hetzner/retain-web-assets.sh" "$host:$put/"
-  fi
-  if [[ $put != "$dir" ]]; then
-    ssh "$host" sudo -n sh -s -- "$put" "$dir" <<'REMOTE'
+    remote_stage_dir=$put
+    scp -q "$binary" "$host:$put/$binary_name"
+    scp -q "$tree/deploy/hetzner/activate.sh" "$host:$put/activate.sh"
+    if [[ $family == web && -f $tree/deploy/hetzner/retain-web-assets.sh ]]; then
+      assets=$tree/go/workers/cmd/loyal-web/dist/assets
+      if [[ -n ${LOYAL_DEPLOY_ARTIFACT_DIR:-} ]]; then
+        assets=$build/assets
+        cp -a "$artifacts/web-assets" "$assets"
+      fi
+      scp -q -r "$assets" "$host:$put/"
+      scp -q "$tree/deploy/hetzner/retain-web-assets.sh" "$host:$put/"
+    fi
+    ssh "$host" sudo -n "$ci_exec_bin" stage-dir "$put" "$family" "$sha"
+    ssh "$host" sudo -n "$ci_exec_bin" cleanup-stage "$put"
+    remote_stage_dir=''
+  else
+    ssh "$host" ${rsudo[@]+"${rsudo[@]}"} mkdir -p "$dir"
+    put=$dir
+    if [[ ${#rsudo[@]} -gt 0 ]]; then
+      put=$(ssh "$host" "mktemp -d /tmp/loyal-stage.XXXXXX")
+    fi
+    scp -q "$binary" "$host:$put/$binary_name.tmp"
+    scp -q "$tree/deploy/hetzner/activate.sh" "$host:$put/activate.sh.tmp"
+    if [[ $family == web && -f $tree/deploy/hetzner/retain-web-assets.sh ]]; then
+      assets=$tree/go/workers/cmd/loyal-web/dist/assets
+      if [[ -n ${LOYAL_DEPLOY_ARTIFACT_DIR:-} ]]; then
+        assets=$build/assets
+        cp -a "$artifacts/web-assets" "$assets"
+      fi
+      scp -q -r "$assets" "$host:$put/"
+      scp -q "$tree/deploy/hetzner/retain-web-assets.sh" "$host:$put/"
+    fi
+    if [[ $put != "$dir" ]]; then
+      ssh "$host" sudo -n sh -s -- "$put" "$dir" <<'REMOTE'
 cp -R "$1"/. "$2"/ && rm -r "$1"
 REMOTE
-  fi
-  ssh "$host" ${rsudo[@]+"${rsudo[@]}"} sh -s -- "$dir" "$binary_name" <<'REMOTE'
+    fi
+    ssh "$host" ${rsudo[@]+"${rsudo[@]}"} sh -s -- "$dir" "$binary_name" <<'REMOTE'
 chmod 555 "$1/$2.tmp" "$1/activate.sh.tmp" &&
   mv -f "$1/$2.tmp" "$1/$2" &&
   mv -f "$1/activate.sh.tmp" "$1/activate.sh"
 REMOTE
+  fi
 
+  if [[ $use_ci_exec == yes && -n ${LOYAL_DEPLOY_EXPECTED_RELEASE:-} && ! $LOYAL_DEPLOY_EXPECTED_RELEASE =~ ^[0-9a-f]{40}$ ]]; then
+    echo "invalid LOYAL_DEPLOY_EXPECTED_RELEASE '$LOYAL_DEPLOY_EXPECTED_RELEASE'" >&2
+    exit 1
+  fi
   set +e
-  ssh "$host" ${rsudo[@]+"${rsudo[@]}"} systemd-run --unit="loyal-deploy-$family-${sha:0:12}" --quiet --wait --pipe --collect \
-    --setenv="LOYAL_DEPLOY_EXPECTED_RELEASE=${LOYAL_DEPLOY_EXPECTED_RELEASE:-}" \
-    /bin/sh "$dir/activate.sh" "$family" "$sha" "$sum" "$mode"
+  if [[ $use_ci_exec == yes ]]; then
+    if [[ -n ${LOYAL_DEPLOY_EXPECTED_RELEASE:-} ]]; then
+      ssh "$host" env "LOYAL_DEPLOY_EXPECTED_RELEASE=$LOYAL_DEPLOY_EXPECTED_RELEASE" \
+        sudo -n "$ci_exec_bin" activate "$family" "$sha" "$sum" "$mode"
+    else
+      ssh "$host" sudo -n "$ci_exec_bin" activate "$family" "$sha" "$sum" "$mode"
+    fi
+  else
+    ssh "$host" ${rsudo[@]+"${rsudo[@]}"} systemd-run --unit="loyal-deploy-$family-${sha:0:12}" --quiet --wait --pipe --collect \
+      --setenv="LOYAL_DEPLOY_EXPECTED_RELEASE=${LOYAL_DEPLOY_EXPECTED_RELEASE:-}" \
+      /bin/sh "$dir/activate.sh" "$family" "$sha" "$sum" "$mode"
+  fi
   status=$?
   set -e
   if [[ $status -ne 0 ]]; then
@@ -357,10 +423,18 @@ if [[ $install_rules != yes ]]; then
   exit "$rules_exit"
 fi
 upload=$(ssh "$host" "mktemp -d /tmp/loyal-monitoring.XXXXXX")
+if [[ ! $upload =~ ^/tmp/loyal-monitoring\.[A-Za-z0-9]+$ ]]; then
+  echo "unexpected monitoring staging directory '$upload'" >&2
+  exit 1
+fi
 scp -q -r "$tree/deploy/hetzner/monitoring" "$tree/deploy/hetzner/install-rules.sh" "$host:$upload/"
 set +e
-ssh "$host" ${rsudo[@]+"${rsudo[@]}"} systemd-run --unit="loyal-deploy-rules-${sha:0:12}" --quiet --wait --pipe --collect \
-  /bin/sh "$upload/install-rules.sh" "$sha" "${host_blob:-none}" "$upload"
+if [[ $use_ci_exec == yes ]]; then
+  ssh "$host" sudo -n "$ci_exec_bin" install-rules "$upload" "$sha" "${host_blob:-none}"
+else
+  ssh "$host" ${rsudo[@]+"${rsudo[@]}"} systemd-run --unit="loyal-deploy-rules-${sha:0:12}" --quiet --wait --pipe --collect \
+    /bin/sh "$upload/install-rules.sh" "$sha" "${host_blob:-none}" "$upload"
+fi
 status=$?
 set -e
 if [[ $status -ne 0 ]]; then

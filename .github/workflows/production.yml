@@ -251,7 +251,7 @@ jobs:
           DEPLOY_KEY: ${{ secrets.LOYAL_WORKERS_DEPLOY_KEY }}
           KNOWN_HOSTS: ${{ secrets.LOYAL_WORKERS_KNOWN_HOSTS }}
           DEPLOY_HOST: ${{ vars.LOYAL_WORKERS_HOST }}
-          DEPLOY_USER: ${{ vars.LOYAL_WORKERS_SSH_USER || 'ubuntu' }}
+          DEPLOY_USER: ${{ vars.LOYAL_WORKERS_SSH_USER || 'loyal-ci' }}
         run: |
           set -eu
           if [[ -z "$DEPLOY_KEY" || -z "$KNOWN_HOSTS" || -z "$DEPLOY_HOST" ]]; then
@@ -259,12 +259,12 @@ jobs:
             exit 1
           fi
           [[ "$DEPLOY_HOST" =~ ^[a-zA-Z0-9.-]+$ ]] || exit 1
-          # Default to ubuntu until scripts/deploy-workers.sh supports loyal-ci-exec.
-          # PR 6 stacks on PR 2 (deploy/aws/loyal-main-rebuild.sh), which provisions loyal-ci + /etc/sudoers.d/loyal-ci and sets PermitRootLogin no.
+          # Production CI deploys are restricted to the non-root loyal-ci account provisioned by
+          # deploy/aws/loyal-main-rebuild.sh (/usr/local/sbin/loyal-ci-exec + /etc/sudoers.d/loyal-ci, PermitRootLogin no).
           case "$DEPLOY_USER" in
-            ubuntu | loyal-ci) ;;
+            loyal-ci) ;;
             *)
-              echo "Refusing unsupported deploy SSH user '$DEPLOY_USER' (allowed: ubuntu, loyal-ci)" >&2
+              echo "Refusing unsupported deploy SSH user '$DEPLOY_USER' (allowed: loyal-ci)" >&2
               exit 1
               ;;
           esac
@@ -276,6 +276,8 @@ jobs:
           printf '%s\n' "$DEPLOY_KEY" | ssh-add - >/dev/null 2>&1
           printf 'SSH_AUTH_SOCK=%s\nSSH_AGENT_PID=%s\n' "$SSH_AUTH_SOCK" "$SSH_AGENT_PID" >> "$GITHUB_ENV"
       - name: Preflight, deploy and observe each service
+        env:
+          LOYAL_CI_EXEC: '1'
         run: python3 scripts/production-rollout.py "$GITHUB_SHA" --services-json "$SERVICES"
       - name: Remove deployment access
         if: always()

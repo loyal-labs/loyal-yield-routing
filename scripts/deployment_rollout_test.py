@@ -22,10 +22,14 @@ with (root / 'calls').open('a') as log:
     log.write(json.dumps([name, *args]) + '\n')
 old, new = 'a' * 40, 'b' * 40
 mode, family = os.environ.get('ROLLOUT_TEST_MODE', ''), os.environ.get('ROLLOUT_TEST_FAMILY', 'web')
+ssh_user = os.environ.get('ROLLOUT_TEST_SSH_USER', 'root')
 binary = 'loyal-engine' if family in ('backyard', 'earn-max', 'retail') else 'loyal-' + family
 if name == 'git':
     if args[0] == 'rev-parse':
         print('f' * 40 if ':deploy/' in args[-1] else old if args[-1] == 'origin/main' and mode == 'stale' else new)
+    elif args[0] == 'log' and mode == 'rules-changed':
+        print(old)
+        print(':100644 100644 ' + '0' * 40 + ' ' + 'e' * 40 + ' M\tdeploy/hetzner/monitoring/loyal.rules.yml')
     elif args[0] == 'archive':
         sys.stdout.buffer.write((root / 'source.tar').read_bytes())
     elif args[0] == 'diff' and mode == 'migration':
@@ -41,10 +45,18 @@ elif name == 'ssh':
     if args[-2:] == ['is-enabled', 'cloudflared.service']:
         print('disabled' if mode == 'retired-box' else 'enabled')
         sys.exit(1 if mode == 'retired-box' else 0)
-    if args[-1] == 'id' or args[-2:] == ['id', '-u']:
-        print(0)
-    if args[1:5] == ['sh', '-s', '--', '/etc/prometheus/loyal.rules.yml']:
-        print('0\nx86_64\nrules ' + 'f' * 40)
+    if args[-2:] == ['id', '-un']:
+        print(ssh_user)
+    elif args[-1] == 'id' or args[-2:] == ['id', '-u']:
+        print(0 if ssh_user == 'root' else 1001)
+    elif args[-1] == 'mktemp -d /tmp/loyal-stage.XXXXXX':
+        print('/tmp/loyal-stage.TEST')
+    elif args[-1] == 'mktemp -d /tmp/loyal-monitoring.XXXXXX':
+        print('/tmp/loyal-monitoring.TEST')
+    elif 'sh' in args and '/etc/prometheus/loyal.rules.yml' in args:
+        uid = 0 if (ssh_user == 'root' or 'sudo' in args) else 1001
+        blob = 'e' * 40 if mode == 'rules-changed' else 'f' * 40
+        print(f'{uid}\nx86_64\nrules {blob}')
         print(f'ExecStart=/opt/loyal/releases/{family}/{old}/{binary}')
 elif name == 'scp':
     pass
@@ -97,8 +109,9 @@ class DeploymentTest(unittest.TestCase):
                    ROLLOUT_TEST_FAMILY=family, ROLLOUT_TEST_MODE=mode)
         return root, env
 
-    def deploy(self, family='web', mode='ok', legacy_key_fails=False):
+    def deploy(self, family='web', mode='ok', legacy_key_fails=False, ssh_user='root', env_override=None):
         root, env = self.prepare(family, mode)
+        env['ROLLOUT_TEST_SSH_USER'] = ssh_user
         scripts = root / 'scripts'
         scripts.mkdir()
         source = (ROOT / 'scripts/deploy-workers.sh').read_text().replace('$HOME/.loyal', str(root / 'build'))
@@ -110,7 +123,8 @@ class DeploymentTest(unittest.TestCase):
             + ('exit 1\n' if legacy_key_fails else 'echo workers-v2-verified-test\n'))
         (scripts / 'ci-tree-key.sh').chmod(0o700)
         with tarfile.open(root / 'source.tar', 'w') as archive:
-            for name in ('deploy/hetzner/activate.sh', 'deploy/hetzner/install-rules.sh', 'deploy/hetzner/retain-web-assets.sh'):
+            for name in ('deploy/hetzner/activate.sh', 'deploy/hetzner/install-rules.sh', 'deploy/hetzner/retain-web-assets.sh',
+                         'deploy/hetzner/monitoring/loyal.rules.yml'):
                 content = b'#!/bin/sh\nexit 0\n'
                 info = tarfile.TarInfo(name)
                 info.size = len(content)
@@ -123,6 +137,8 @@ class DeploymentTest(unittest.TestCase):
         (artifacts / 'web-assets/chunk.js').write_text('verified assets')
         env.update(LOYAL_DEPLOY_ARTIFACT_DIR=str(artifacts), LOYAL_DEPLOY_REQUIRE_HEAD='1',
                    LOYAL_DEPLOY_EXPECTED_RELEASE='c' * 40 if mode == 'concurrent-release' else OLD)
+        if env_override:
+            env.update(env_override)
         result = subprocess.run(['bash', str(scripts / 'deploy-workers.sh'), family, NEW],
                                 env=env, capture_output=True, text=True, timeout=10)
         calls = [json.loads(line) for line in (root / 'calls').read_text().splitlines()]
@@ -178,6 +194,61 @@ class DeploymentTest(unittest.TestCase):
         self.assertEqual(len(gh_calls), 1)
         self.assertIn('.workflow_run.head_branch == "main"', gh_calls[0][-1])
         self.assertIn('.workflow_run.head_sha == "' + NEW + '"', gh_calls[0][-1])
+
+    def test_loyal_ci_routes_all_privileged_deploy_commands_through_ci_exec(self):
+        ci_exec = '/usr/local/sbin/loyal-ci-exec'
+        expected_sum = hashlib.sha256(NEW.encode()).hexdigest()
+        for family in ('web', 'retail', 'telegram'):
+            with self.subTest(family=family):
+                result, calls = self.deploy(family, ssh_user='loyal-ci')
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                ssh_calls = [call for call in calls if call[0] == 'ssh']
+                scp_calls = [call for call in calls if call[0] == 'scp']
+                for call in ssh_calls:
+                    self.assertNotIn('systemd-run', call, f'loyal-ci must never run systemd-run directly: {call}')
+                    if 'sudo' in call:
+                        sudo_idx = call.index('sudo')
+                        self.assertEqual(call[sudo_idx:sudo_idx + 3], ['sudo', '-n', ci_exec],
+                                         f'loyal-ci sudo must only invoke loyal-ci-exec: {call}')
+                self.assertIn(['ssh', 'loyal-main', 'sudo', '-n', ci_exec, 'stage-dir', '/tmp/loyal-stage.TEST', family, NEW], ssh_calls)
+                self.assertIn(['ssh', 'loyal-main', 'sudo', '-n', ci_exec, 'cleanup-stage', '/tmp/loyal-stage.TEST'], ssh_calls)
+                self.assertIn([
+                    'ssh', 'loyal-main', 'env', f'LOYAL_DEPLOY_EXPECTED_RELEASE={OLD}',
+                    'sudo', '-n', ci_exec, 'activate', family, NEW, expected_sum, 'running',
+                ], ssh_calls)
+                binary = 'loyal-engine' if family == 'retail' else 'loyal-' + family
+                self.assertTrue(any(call[-1] == f'loyal-main:/tmp/loyal-stage.TEST/{binary}' for call in scp_calls), scp_calls)
+                self.assertTrue(any(call[-1] == 'loyal-main:/tmp/loyal-stage.TEST/activate.sh' for call in scp_calls), scp_calls)
+                self.assertFalse(any(call[-1].endswith('.tmp') for call in scp_calls), scp_calls)
+                if family == 'web':
+                    self.assertTrue(any(call[-1] == 'loyal-main:/tmp/loyal-stage.TEST/' and '-r' in call for call in scp_calls), scp_calls)
+
+    def test_loyal_ci_routes_monitoring_rules_through_ci_exec(self):
+        ci_exec = '/usr/local/sbin/loyal-ci-exec'
+        result, calls = self.deploy('retail', mode='rules-changed', ssh_user='loyal-ci')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        ssh_calls = [call for call in calls if call[0] == 'ssh']
+        for call in ssh_calls:
+            self.assertNotIn('systemd-run', call, f'loyal-ci must never run systemd-run directly: {call}')
+            if 'sudo' in call:
+                sudo_idx = call.index('sudo')
+                self.assertEqual(call[sudo_idx:sudo_idx + 3], ['sudo', '-n', ci_exec],
+                                 f'loyal-ci sudo must only invoke loyal-ci-exec: {call}')
+        self.assertIn(['ssh', 'loyal-main', 'sudo', '-n', ci_exec, 'install-rules', '/tmp/loyal-monitoring.TEST', NEW, 'e' * 40], ssh_calls)
+
+    def test_loyal_ci_exec_env_override_and_ubuntu_manual_deploy(self):
+        ci_exec = '/usr/local/sbin/loyal-ci-exec'
+        result, calls = self.deploy('retail', ssh_user='ubuntu', env_override={'LOYAL_CI_EXEC': '1'})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        ssh_calls = [call for call in calls if call[0] == 'ssh']
+        self.assertTrue(any(ci_exec in call and 'activate' in call for call in ssh_calls), ssh_calls)
+        self.assertFalse(any('systemd-run' in call for call in ssh_calls), ssh_calls)
+
+        result_manual, calls_manual = self.deploy('retail', ssh_user='ubuntu')
+        self.assertEqual(result_manual.returncode, 0, result_manual.stdout + result_manual.stderr)
+        ssh_manual = [call for call in calls_manual if call[0] == 'ssh']
+        self.assertFalse(any(ci_exec in call for call in ssh_manual), ssh_manual)
+        self.assertTrue(any('systemd-run' in call and 'sudo' in call for call in ssh_manual), ssh_manual)
 
     def realtime(self, mode='ok', expected=OLD):
         root, env = self.prepare('realtime', mode)
