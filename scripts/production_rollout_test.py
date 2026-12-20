@@ -719,6 +719,7 @@ class PipelineTest(unittest.TestCase):
             (directory / binary).write_text('artifact')
         realtime_digest = hashlib.sha256(b'artifact').hexdigest()
         ssh_calls = []
+        deploy_envs = []
         deployed = set()
         watch_calls = 0
 
@@ -730,6 +731,7 @@ class PipelineTest(unittest.TestCase):
                 return 'A\tmigrations/yield/0153_example_fix.sql'
             if args[:2] == ('bash', 'scripts/deploy-workers.sh'):
                 deployed.add(args[2])
+                deploy_envs.append((args[2], kwargs.get('env', {})))
                 return ''
             if args[:2] == ('bash', '-c'):
                 return 'amd64'
@@ -787,11 +789,13 @@ class PipelineTest(unittest.TestCase):
                 error = None
             except RuntimeError as caught:
                 error = caught
+        self.last_deploy_envs = deploy_envs
         return ssh_calls, realtime_digest, error
 
     def test_loyal_ci_routes_all_privileged_commands_through_ci_exec(self):
         ssh_calls, realtime_digest, error = self.exercise_ssh_user('loyal-ci', ['backyard', 'realtime'])
         self.assertIsNone(error)
+        self.assertEqual([(fam, env.get('LOYAL_CI_EXEC')) for fam, env in self.last_deploy_envs], [('backyard', '1')])
         tokens_list = [tokens for tokens, _ in ssh_calls]
         ci_exec = '/usr/local/sbin/loyal-ci-exec'
         forbidden_direct = {'systemd-run', 'python3', 'rm', 'tee', 'cp', 'mkdir'}

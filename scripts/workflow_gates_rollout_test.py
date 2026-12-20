@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 
 import yaml
@@ -77,13 +78,14 @@ class WorkflowGates(unittest.TestCase):
         ssh_step = ssh_steps[0]
         self.assertEqual(
             ssh_step.get('env', {}).get('DEPLOY_USER'),
-            "${{ vars.LOYAL_WORKERS_SSH_USER || 'ubuntu' }}",
+            "${{ vars.LOYAL_WORKERS_SSH_USER || 'loyal-ci' }}",
         )
         self.assertIn('User %s', ssh_step['run'])
         self.assertIn('"$DEPLOY_USER"', ssh_step['run'])
-        self.assertIn('ubuntu | loyal-ci', ssh_step['run'])
+        self.assertIn('loyal-ci)', ssh_step['run'])
+        self.assertNotIn('ubuntu | loyal-ci', ssh_step['run'])
         self.assertNotIn('User root', ssh_step['run'])
-        for bad_user in ('root', 'ec2-user', '', 'ubuntu\nUser root'):
+        for bad_user in ('root', 'ubuntu', 'ec2-user', '', 'loyal-ci\nUser root'):
             with self.subTest(bad_user=bad_user):
                 res = subprocess.run(
                     ['bash', '-c', ssh_step['run']],
@@ -100,6 +102,45 @@ class WorkflowGates(unittest.TestCase):
                 )
                 self.assertNotEqual(res.returncode, 0)
                 self.assertIn('Refusing unsupported deploy SSH user', res.stderr)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake_bin = tmp_path / 'bin'
+            fake_bin.mkdir()
+            (fake_bin / 'ssh-agent').write_text('#!/bin/sh\necho "SSH_AUTH_SOCK=/tmp/fake.sock; export SSH_AUTH_SOCK; SSH_AGENT_PID=12345; export SSH_AGENT_PID;"\n')
+            (fake_bin / 'ssh-agent').chmod(0o700)
+            (fake_bin / 'ssh-add').write_text('#!/bin/sh\ncat >/dev/null\n')
+            (fake_bin / 'ssh-add').chmod(0o700)
+            gh_env = tmp_path / 'github_env'
+            gh_env.write_text('')
+            res = subprocess.run(
+                ['bash', '-c', ssh_step['run']],
+                cwd=ROOT,
+                env=dict(
+                    os.environ,
+                    HOME=str(tmp_path),
+                    GITHUB_ENV=str(gh_env),
+                    PATH=f"{fake_bin}:{os.environ['PATH']}",
+                    DEPLOY_KEY='dummy-key',
+                    KNOWN_HOSTS='loyal.example ssh-ed25519 AAAA',
+                    DEPLOY_HOST='loyal.example',
+                    DEPLOY_USER='loyal-ci',
+                ),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            ssh_cfg = (tmp_path / '.ssh/config').read_text()
+            self.assertIn('  User loyal-ci\n', ssh_cfg)
+            self.assertNotIn('User ubuntu', ssh_cfg)
+            self.assertNotIn('User root', ssh_cfg)
+
+        rollout_steps = [
+            step for step in JOBS['deploy']['steps']
+            if step.get('name') == 'Preflight, deploy and observe each service'
+        ]
+        self.assertEqual(len(rollout_steps), 1)
+        self.assertEqual(str(rollout_steps[0].get('env', {}).get('LOYAL_CI_EXEC')), '1')
 
     def test_contracts_runs_verify_loyal_host_test(self):
         contract_runs = [step.get('run', '') for step in JOBS['contracts']['steps']]
