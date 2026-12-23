@@ -153,7 +153,7 @@ export function ConsentPairingView({
                   <p className="text-[10px] font-medium text-muted-foreground uppercase">
                     Confirm code
                   </p>
-                  <p className="font-mono font-semibold text-[15px] text-foreground tracking-wider">
+                  <p className="ph-no-capture font-mono font-semibold text-[15px] text-foreground tracking-wider">
                     {pairingCode}
                   </p>
                 </div>

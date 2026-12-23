@@ -316,6 +316,90 @@ describe("PostHog replay cohort and network redaction", () => {
     expect(initialNav?.name).toContain("code=%5BREDACTED%5D");
     expect(initialNav?.name).toContain("tab=earn");
   });
+
+  test("sanitizeCapturedNetworkRequest never records agent keys, pairing codes, or OAuth approvals", () => {
+    const createKey = sanitizeCapturedNetworkRequest({
+      name: "https://app.askloyal.com/api/agent/keys",
+      entryType: "resource",
+      startTime: 1,
+      duration: 30,
+      method: "POST",
+      status: 200,
+      requestBody: '{"name":"Dot","allowInternal":true}',
+      responseBody: '{"plainKey":"loyal_ak_s3cretPart-1","keyPrefix":"loyal_ak_s3c"}',
+    } as CapturedNetworkRequest);
+    expect(createKey?.name).toBe("https://app.askloyal.com/api/agent/keys");
+    expect(createKey?.requestBody).toBeUndefined();
+    expect(createKey?.responseBody).toBeUndefined();
+
+    const pairLookup = sanitizeCapturedNetworkRequest({
+      name: "https://app.askloyal.com/api/agent/pair/WXYZ-1234",
+      entryType: "resource",
+      startTime: 2,
+      duration: 10,
+      method: "GET",
+      status: 200,
+      responseBody: '{"userCode":"WXYZ-1234"}',
+    } as CapturedNetworkRequest);
+    expect(pairLookup?.name).not.toContain("WXYZ-1234");
+    expect(pairLookup?.responseBody).toBeUndefined();
+
+    const pairApprove = sanitizeCapturedNetworkRequest({
+      name: "https://app.askloyal.com/api/agent/pair/approve",
+      entryType: "resource",
+      startTime: 3,
+      duration: 10,
+      method: "POST",
+      status: 200,
+    } as CapturedNetworkRequest);
+    expect(pairApprove?.name).toBe(
+      "https://app.askloyal.com/api/agent/pair/approve"
+    );
+
+    const oauthApprove = sanitizeCapturedNetworkRequest({
+      name: "https://app.askloyal.com/api/agent/oauth/approve",
+      entryType: "resource",
+      startTime: 4,
+      duration: 10,
+      method: "POST",
+      status: 200,
+      responseBody: '{"redirectUrl":"https://claude.ai/cb?code=abc&state=xyz"}',
+    } as CapturedNetworkRequest);
+    expect(oauthApprove?.responseBody).toBeUndefined();
+
+    const pairingPage = sanitizeCapturedNetworkRequest({
+      name: "https://app.askloyal.com/oauth/authorize?mode=pairing&user_code=WXYZ-1234",
+      entryType: "navigation",
+      startTime: 0,
+      duration: 100,
+      isInitial: true,
+    } as CapturedNetworkRequest);
+    expect(pairingPage?.name).not.toContain("WXYZ-1234");
+    expect(pairingPage?.name).toContain("mode=pairing");
+
+    const pairRedirectPage = sanitizeCapturedNetworkRequest({
+      name: "https://app.askloyal.com/app/agents/pair/WXYZ-1234",
+      entryType: "navigation",
+      startTime: 0,
+      duration: 100,
+      isInitial: true,
+    } as CapturedNetworkRequest);
+    expect(pairRedirectPage?.name).not.toContain("WXYZ-1234");
+
+    const elsewhere = sanitizeCapturedNetworkRequest({
+      name: "https://app.askloyal.com/api/portfolio",
+      entryType: "resource",
+      startTime: 5,
+      duration: 10,
+      method: "GET",
+      status: 200,
+      responseBody:
+        '{"note":"loyal_ak_s3cretPart-1","plain_key":"x","user_code":"WXYZ-1234"}',
+    } as CapturedNetworkRequest);
+    expect(elsewhere?.responseBody).not.toContain("loyal_ak_s3cretPart-1");
+    expect(elsewhere?.responseBody).not.toContain("WXYZ-1234");
+    expect(elsewhere?.responseBody).toContain("[REDACTED_AGENT_KEY]");
+  });
 });
 
 describe("PostHog browser analytics client boundaries", () => {
