@@ -1,7 +1,7 @@
 "use client";
 
 import { PolicyUpdateBanner } from "./policy-update-banner";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 
 import {
   AutodepositToggle,
@@ -47,6 +47,7 @@ export function EarnPositionPane({
   onSelectTransaction,
   onViewAllActivity,
   onWithdraw,
+  securityNotice,
   selectedChartTab,
   selectedTransactionId,
 }: {
@@ -62,6 +63,7 @@ export function EarnPositionPane({
   onSelectTransaction: (item: EarnTransactionItem) => void;
   onViewAllActivity: () => void;
   onWithdraw: (sourceKey?: string) => void;
+  securityNotice?: ReactNode;
   selectedChartTab: ChartTab | null;
   selectedTransactionId: string | null;
 }) {
@@ -221,6 +223,9 @@ export function EarnPositionPane({
               })()}
             </div>
           </div>
+          {securityNotice ? (
+            <div className="w-full px-2">{securityNotice}</div>
+          ) : null}
 
           <div className="w-full p-2">
             <div className="flex w-full items-center rounded-2xl px-4">

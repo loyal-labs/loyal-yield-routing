@@ -1,0 +1,16 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="128" height="128" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="shield-2, safety, privacy">
+<path id="vector" d="M58.2719 10.0867C61.9327 8.53361 66.0673 8.53361 69.7281 10.0867L103.061 24.2281C108.481 26.5271 112 31.8433 112 37.73V69.335C112 95.8447 90.5097 117.335 64 117.335C37.4903 117.335 16 95.8447 16 69.335V37.73C16 31.8434 19.5195 26.5271 24.9386 24.2281L58.2719 10.0867Z" fill-rule="evenodd" clip-rule="evenodd" fill="#F9363C"/>
+<g id="Eye">
+<path id="Vector" d="M64.0007 48C80.201 48 93.334 59.9391 93.334 74.6667H34.6673C34.6673 59.9391 47.8003 48 64.0007 48Z" fill="white"/>
+<g id="Mask group">
+<mask id="mask0_0_13" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="34" y="48" width="60" height="27">
+<path id="Vector_2" d="M64.0013 48C80.2017 48 93.3346 59.9391 93.3346 74.6667H34.668C34.668 59.9391 47.801 48 64.0013 48Z" fill="white"/>
+</mask>
+<g mask="url(#mask0_0_13)">
+<circle id="Vector_3" cx="64.0013" cy="71.5417" r="13.3333" fill="black"/>
+</g>
+</g>
+</g>
+</g>
+</svg>

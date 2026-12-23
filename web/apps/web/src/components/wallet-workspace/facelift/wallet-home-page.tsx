@@ -212,6 +212,7 @@ export function WalletHomePage({
   onOpenSettings,
   onSelectPage,
   onSetUpAutodeposit,
+  securityNotice,
   showActivityBadge,
   showEarnMax,
   showSettingsBadge = false,
@@ -227,6 +228,7 @@ export function WalletHomePage({
   isEarnMaxBalanceLoading: boolean;
   onSelectPage: (page: WorkspacePage) => void;
   onSetUpAutodeposit: () => void;
+  securityNotice?: ReactNode;
   showActivityBadge: boolean;
   showEarnMax: boolean;
   showSettingsBadge?: boolean;
@@ -462,6 +464,9 @@ export function WalletHomePage({
               </div>
             </div>
 
+            {securityNotice ? (
+              <div className="w-full shrink-0 px-4 pb-2">{securityNotice}</div>
+            ) : null}
             <div className="w-full shrink-0 px-4">
               <AddEmailNudge />
             </div>

@@ -305,6 +305,11 @@ type EarnStateResponse = {
     principalAmountRaw: string;
     status: string;
   } | null;
+  // Both served by the Go API only, and omitted while nothing needs rotating.
+  // Required without addresses means a rotation stopped halfway: the retired
+  // policies are gone, but the new setup policy is still missing.
+  policyRotationRequired?: boolean;
+  retiredPolicyAddresses?: string[] | null;
   settingsPda: string;
   vault: {
     accountIndex: 1;
@@ -482,7 +487,10 @@ export type EarnDepositRequest = {
 
 export type EarnPolicyRotationResult = {
   success: boolean;
+  /** Transactions that confirmed, also when a later one failed. */
   signatures?: string[];
+  /** The owner declined in the wallet; not a failure to report. */
+  canceled?: boolean;
   error?: string;
 };
 
@@ -1066,6 +1074,10 @@ export type SmartAccountSidebarData = {
   earnOnboarding: EarnStateResponse["onboarding"] | null;
   earnPolicy: EarnStateResponse["policy"];
   earnPolicySignerPublicKey: string | null;
+  /** The server has rotation transactions for the owner to sign. */
+  earnPolicyRotationRequired: boolean;
+  /** On-chain Earn policies that still name a retired router key. */
+  earnRetiredPolicyAddresses: readonly string[];
   earnVaultPubkey: string | null;
   earnStateLoadErrors: EarnStateResponse["loadErrors"];
   hasEarnStateResolved: boolean;
@@ -6247,6 +6259,7 @@ export function useSmartAccountSidebarData(
         );
         return {
           success: false,
+          canceled: isWalletCancellationError(err),
           error: err instanceof Error ? err.message : "Earn policy update failed.",
           signatures,
         };
@@ -8507,6 +8520,8 @@ export function useSmartAccountSidebarData(
     earnOnboarding: earnState?.onboarding ?? null,
     earnPolicy,
     earnPolicySignerPublicKey: earnState?.policySignerPublicKey ?? null,
+    earnPolicyRotationRequired: earnState?.policyRotationRequired ?? false,
+    earnRetiredPolicyAddresses: earnState?.retiredPolicyAddresses ?? [],
     earnVaultPubkey: earnState?.vault.pubkey ?? null,
     earnStateLoadErrors: earnState?.loadErrors ?? {},
     hasEarnStateResolved,
