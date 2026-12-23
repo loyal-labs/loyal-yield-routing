@@ -27,6 +27,7 @@ import { UnshieldSheet } from "@/components/wallet/UnshieldSheet";
 import { WalletHomeHeader } from "@/components/wallet/WalletHomeHeader";
 import { BridgeOutSheet } from "@/features/bridge-out/BridgeOutSheet";
 import { useEarnMax } from "@/features/earn-max/EarnMaxProvider";
+import { SecurityUpdateCard } from "@/features/policy-updates";
 import { IncomingBridge } from "@/features/receive/incoming/IncomingBridge";
 import {
   holdingUsdValue,
@@ -478,6 +479,8 @@ export default function WalletScreen() {
               </View>
             )}
           </View>
+
+          <SecurityUpdateCard />
 
           <View style={styles.actionsRow}>
             <WalletAction

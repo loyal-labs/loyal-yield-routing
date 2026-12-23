@@ -1,6 +1,10 @@
 import { EarnMaxProvider } from "@/features/earn-max/EarnMaxProvider";
 import { TabBar } from "@/components/TabBar";
 import { ActivityProvider } from "@/features/activity/model/ActivityProvider";
+import {
+  PolicyUpdatesProvider,
+  SecurityUpdateSheet,
+} from "@/features/policy-updates";
 import { router, Tabs } from "expo-router";
 import { useEffect, useRef } from "react";
 import { AppState } from "react-native";
@@ -36,27 +40,30 @@ export default function TabsLayout() {
 
   return (
     <EarnMaxProvider>
-      <ActivityProvider>
-        <Tabs
-          tabBar={(props) => <TabBar {...props} />}
-          screenOptions={{
-            headerShown: false,
-            animation: "shift",
-          }}
-        >
-          <Tabs.Screen name="index" />
-          <Tabs.Screen name="referrals" />
-          <Tabs.Screen name="wallet" options={{ href: null }} />
-          <Tabs.Screen name="earn" options={{ href: null }} />
-          <Tabs.Screen name="earn-max" options={{ href: null }} />
-          <Tabs.Screen name="quests" />
-          <Tabs.Screen name="activity" />
-          <Tabs.Screen name="browser" />
-          <Tabs.Screen name="library" />
-          <Tabs.Screen name="profile" />
-          <Tabs.Screen name="summaries" options={{ href: null }} />
-        </Tabs>
-      </ActivityProvider>
+      <PolicyUpdatesProvider>
+        <ActivityProvider>
+          <Tabs
+            tabBar={(props) => <TabBar {...props} />}
+            screenOptions={{
+              headerShown: false,
+              animation: "shift",
+            }}
+          >
+            <Tabs.Screen name="index" />
+            <Tabs.Screen name="referrals" />
+            <Tabs.Screen name="wallet" options={{ href: null }} />
+            <Tabs.Screen name="earn" options={{ href: null }} />
+            <Tabs.Screen name="earn-max" options={{ href: null }} />
+            <Tabs.Screen name="quests" />
+            <Tabs.Screen name="activity" />
+            <Tabs.Screen name="browser" />
+            <Tabs.Screen name="library" />
+            <Tabs.Screen name="profile" />
+            <Tabs.Screen name="summaries" options={{ href: null }} />
+          </Tabs>
+        </ActivityProvider>
+        <SecurityUpdateSheet />
+      </PolicyUpdatesProvider>
     </EarnMaxProvider>
   );
 }

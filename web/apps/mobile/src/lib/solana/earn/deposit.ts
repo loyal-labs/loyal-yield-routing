@@ -31,6 +31,7 @@ import {
 } from "./earn-api";
 import { EARN_PRODUCT_DECIMALS } from "./earn-product-mints";
 import { ensureEarnSession } from "./earn-session";
+import { executeEarnPolicyRotation } from "./policy-rotation";
 import {
   signAndSendPreparedOperations,
   type HydratedPreparedOperation,
@@ -321,14 +322,20 @@ async function runEarnDeposit(
   try {
     prepared = await prepare();
   } catch (error) {
-    if (
-      !(error instanceof EarnApiError) ||
-      error.code !== "earn_policy_update_required"
-    ) {
+    if (!(error instanceof EarnApiError)) {
       throw error;
     }
-    console.log("[earn-deposit] route policy predates Token-2022; updating");
-    await runEarnPolicyUpdate(args.signer);
+    if (error.code === "earn_policy_rotation_required") {
+      // Policies name a retired router key; the home screen's security update
+      // normally handles this first, but a deposit must not dead-end on it.
+      console.log("[earn-deposit] policies name a retired signer; rotating");
+      await executeEarnPolicyRotation(args.signer);
+    } else if (error.code === "earn_policy_update_required") {
+      console.log("[earn-deposit] route policy predates Token-2022; updating");
+      await runEarnPolicyUpdate(args.signer);
+    } else {
+      throw error;
+    }
     prepared = await prepare();
   }
   if (!prepared.policySetupPrepared) {

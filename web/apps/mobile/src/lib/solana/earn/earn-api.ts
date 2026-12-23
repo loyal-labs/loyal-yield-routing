@@ -14,6 +14,7 @@ import type {
   EarnPolicyConfirmRequest,
   EarnPolicyPrepareResponse,
   EarnPolicyRefundPrepareResponse,
+  EarnPolicyRotatePrepareResponse,
   EarnWithdrawConfirmRequest,
   EarnWithdrawPrepareResponse,
   EarnPolicyRefundScanResponse,
@@ -150,6 +151,35 @@ export async function confirmEarnPolicy(args: {
   if (!res.ok) {
     await throwEarnError(res, "Failed to confirm Earn policy.");
   }
+}
+
+// Server-built rotation off a retired router key: removes the wallet's Earn
+// policies that name it and installs a pair for the current key. Resolves to
+// null when the server finds nothing left to rotate (a rotation that already
+// landed). `interactive` lets the session mint prompt the wallet, since this
+// only runs after the user tapped "Review and sign" or started a deposit.
+export async function prepareEarnPolicyRotation(
+  walletAddress: string,
+): Promise<EarnPolicyRotatePrepareResponse | null> {
+  const res = await earnWalletRead(
+    walletAddress,
+    `${env.apiBaseUrl}/api/smart-accounts/earn/policy/rotate/prepare`,
+    { interactive: true, method: "POST", timeoutMs: PREPARE_TIMEOUT_MS },
+  );
+  if (!res.ok) {
+    const payload = (await res
+      .clone()
+      .json()
+      .catch(() => null)) as { error?: { code?: string } } | null;
+    if (
+      res.status === 409 &&
+      payload?.error?.code === "policy_rotation_not_required"
+    ) {
+      return null;
+    }
+    return throwEarnError(res, "Failed to prepare the security update.");
+  }
+  return (await res.json()) as EarnPolicyRotatePrepareResponse;
 }
 
 export type EarnWithdrawMode = "partial" | "full";
