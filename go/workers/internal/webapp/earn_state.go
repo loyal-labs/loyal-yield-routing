@@ -221,11 +221,12 @@ func (h earnRoutes) earnState(ctx context.Context, in *sessionRequest) (*earnSta
 	if pair != nil {
 		policyOut = serializeEarnStatePolicy(pair.Route, pair.Setup)
 	}
-	var retiredPolicyAddresses []string
+	var rotation earnPolicyRotationStatus
 	if !h.PolicySigner.IsZero() && !isCompromisedPolicySigner(h.PolicySigner) {
-		retiredPolicyAddresses = h.detectRetiredPolicyAddresses(ctx, account, pair)
+		rotation = h.detectEarnPolicyRotation(ctx, account, pair)
 	}
-	policyRotationRequired := len(retiredPolicyAddresses) > 0
+	retiredPolicyAddresses := rotation.RetiredPolicyAddresses
+	policyRotationRequired := rotation.Required
 	nextStep := stateOnboardingNextStep(attempt, position != nil, pair != nil, pair != nil && pair.Setup != nil)
 
 	return &earnStateOutput{

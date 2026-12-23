@@ -314,10 +314,11 @@ func TestPolicyRotationDetectionRefusesReuseAndFlipsCleanly(t *testing.T) {
 	routes := earnRoutes{Earn: Earn{Chain: client, Cluster: Mainnet, PolicySigner: freshSigner}}
 
 	// (a1) Detect retired 62JLk policies on Settings -> PolicyRotationRequired=true.
-	retiredAddrs := routes.detectRetiredPolicyAddresses(context.Background(), account, nil)
+	detected := routes.detectEarnPolicyRotation(context.Background(), account, nil)
+	retiredAddrs := detected.RetiredPolicyAddresses
 	wantAddrs := []string{routePDA.String(), setupPDA.String()}
-	if !slices.Equal(retiredAddrs, wantAddrs) {
-		t.Fatalf("detectRetiredPolicyAddresses = %v, want %v", retiredAddrs, wantAddrs)
+	if !slices.Equal(retiredAddrs, wantAddrs) || !detected.Required {
+		t.Fatalf("detectEarnPolicyRotation = %+v, want retired %v and Required", detected, wantAddrs)
 	}
 	stateResp := EarnStateResponse{
 		PolicyRotationRequired: len(retiredAddrs) > 0,
@@ -388,9 +389,10 @@ func TestPolicyRotationDetectionRefusesReuseAndFlipsCleanly(t *testing.T) {
 		data:     encodeTestSquadsProgramPolicy(t, account.Settings, 4, freshSigner, earnprep.EarnVaultIndex, setupConstraints),
 	}
 
-	afterAddrs := routes.detectRetiredPolicyAddresses(context.Background(), account, nil)
-	if len(afterAddrs) != 0 {
-		t.Fatalf("expected 0 retired policies after rotation, got %v", afterAddrs)
+	after := routes.detectEarnPolicyRotation(context.Background(), account, nil)
+	afterAddrs := after.RetiredPolicyAddresses
+	if len(afterAddrs) != 0 || after.Required {
+		t.Fatalf("expected no rotation owed after a complete rotation, got %+v", after)
 	}
 	cleanState := EarnStateResponse{
 		PolicyRotationRequired: len(afterAddrs) > 0,
@@ -1006,13 +1008,13 @@ func TestResolveKnownPolicyRejectsWhenOtherRetiredEarnPolicyRemains(t *testing.T
 				t.Fatalf("resolvePolicy(known fresh route while %s policy remains) = %T (%v), want 409 earn_policy_rotation_required", tc.name, err, err)
 			}
 
-			// DB fallback in detectRetiredPolicyAddresses also detects both 62JLk and BAqg.
+			// DB fallback in detectEarnPolicyRotation also detects both 62JLk and BAqg.
 			noChain := earnRoutes{Earn: Earn{Cluster: Mainnet, PolicySigner: freshSigner}}
-			gotFallback := noChain.detectRetiredPolicyAddresses(context.Background(), account, &RoutePolicyPair{
+			gotFallback := noChain.detectEarnPolicyRotation(context.Background(), account, &RoutePolicyPair{
 				Route: RoutePolicy{PolicyAccount: retiredPDA.String(), DelegatedSigners: []string{tc.retired.String()}},
 			})
-			if !slices.Equal(gotFallback, []string{retiredPDA.String()}) {
-				t.Fatalf("DB fallback for %s = %v, want [%s]", tc.name, gotFallback, retiredPDA)
+			if !slices.Equal(gotFallback.RetiredPolicyAddresses, []string{retiredPDA.String()}) || !gotFallback.Required {
+				t.Fatalf("DB fallback for %s = %+v, want [%s] and Required", tc.name, gotFallback, retiredPDA)
 			}
 		})
 	}
@@ -1380,4 +1382,91 @@ func TestPrepareEarnPolicyRotationReportsActualRetiredSigners(t *testing.T) {
 			t.Fatalf("RetiredSigner=%q RetiredSigners=%v, want primary=%q list=%v", resp.RetiredSigner, resp.RetiredSigners, want[0], want)
 		}
 	})
+}
+
+// A rotation interrupted after its first transaction (new route created and
+// retired policies removed) but before setup_finalize leaves nothing retired
+// on chain, yet deposits still lack a setup policy. earn-state must keep
+// reporting the rotation as required, and rotate/prepare must return only the
+// missing setup transaction for the existing route.
+func TestPartialRotationStaysRequiredUntilSetupLands(t *testing.T) {
+	account := testEarnAccount(t)
+	freshSigner := solana.MustPublicKeyFromBase58("9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin")
+
+	routeConstraints, err := EarnRoutePayload(account.Cluster, account.Vault, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setupConstraints, err := EarnSetupPayload(account.Cluster, account.Vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Retired pair at seeds 1-2 was removed by the atomic route tx, which
+	// created the fresh route at seed 3; setup_finalize (seed 4) never landed.
+	seed3 := uint64(3)
+	route3PDA, _, _ := squads.PolicyAddress(account.Settings, 3)
+	setup4PDA, _, _ := squads.PolicyAddress(account.Settings, 4)
+	accounts := map[solana.PublicKey]testChainAccount{
+		account.Settings: {
+			owner:    squads.ProgramID,
+			lamports: 3_000_000,
+			data:     encodeTestSquadsSettings(t, account.Wallet, &seed3),
+		},
+		route3PDA: {
+			owner:    squads.ProgramID,
+			lamports: 4_500_000,
+			data:     encodeTestSquadsProgramPolicy(t, account.Settings, 3, freshSigner, earnprep.EarnVaultIndex, routeConstraints),
+		},
+	}
+	routes := earnRoutes{Earn: Earn{
+		Chain:        newMockAccountsChain(t, accounts),
+		Cluster:      Mainnet,
+		PolicySigner: freshSigner,
+	}}
+
+	partial := routes.detectEarnPolicyRotation(context.Background(), account, nil)
+	if !partial.Required || len(partial.RetiredPolicyAddresses) != 0 {
+		t.Fatalf("partial rotation status = %+v, want Required with no retired addresses", partial)
+	}
+
+	resp, err := routes.prepareEarnPolicyRotation(context.Background(), account)
+	if err != nil {
+		t.Fatalf("prepareEarnPolicyRotation(partial) failed: %v", err)
+	}
+	if len(resp.Transactions) != 1 || resp.Transactions[0].Stage != "setup_finalize" {
+		t.Fatalf("expected only the missing setup_finalize tx, got %+v", resp.Transactions)
+	}
+	if created := resp.Transactions[0].CreatedPolicyAccount; created == nil || *created != setup4PDA.String() {
+		t.Fatalf("setup tx creates %v, want %s", created, setup4PDA)
+	}
+	if resp.Persistence == nil || resp.Persistence.PolicyAccount != route3PDA.String() || resp.Persistence.SetupPolicyAccount != setup4PDA.String() {
+		t.Fatalf("expected persistence for (3,4) pair, got %+v", resp.Persistence)
+	}
+
+	// Once setup lands, nothing is owed and prepare refuses with 409.
+	seed4 := uint64(4)
+	accounts[account.Settings] = testChainAccount{
+		owner:    squads.ProgramID,
+		lamports: 3_000_000,
+		data:     encodeTestSquadsSettings(t, account.Wallet, &seed4),
+	}
+	accounts[setup4PDA] = testChainAccount{
+		owner:    squads.ProgramID,
+		lamports: 3_500_000,
+		data:     encodeTestSquadsProgramPolicy(t, account.Settings, 4, freshSigner, earnprep.EarnVaultIndex, setupConstraints),
+	}
+	done := earnRoutes{Earn: Earn{
+		Chain:        newMockAccountsChain(t, accounts),
+		Cluster:      Mainnet,
+		PolicySigner: freshSigner,
+	}}
+	if status := done.detectEarnPolicyRotation(context.Background(), account, nil); status.Required {
+		t.Fatalf("completed rotation status = %+v, want not required", status)
+	}
+	_, err = done.prepareEarnPolicyRotation(context.Background(), account)
+	var refused *routeError
+	if !errors.As(err, &refused) || refused.GetStatus() != http.StatusConflict || refused.Detail.Code != "policy_rotation_not_required" {
+		t.Fatalf("prepare after completion = %T (%v), want 409 policy_rotation_not_required", err, err)
+	}
 }

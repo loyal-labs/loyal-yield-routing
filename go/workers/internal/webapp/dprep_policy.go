@@ -598,24 +598,32 @@ func hasCompromisedSignerString(signers []string) bool {
 	return false
 }
 
-func (h earnRoutes) detectRetiredPolicyAddresses(ctx context.Context, account EarnAccount, pair *RoutePolicyPair) []string {
+// earnPolicyRotationStatus is what earn-state reports to clients. Required
+// mirrors exactly when prepareEarnPolicyRotation returns transactions instead
+// of 409 policy_rotation_not_required, so a client never shows a "required
+// security update" it cannot complete, and never hides one it still owes:
+// after a partial rotation (route tx landed, setup tx declined) the retired
+// policies are already gone, yet the pair is still incomplete.
+type earnPolicyRotationStatus struct {
+	RetiredPolicyAddresses []string
+	Required               bool
+}
+
+func (h earnRoutes) detectEarnPolicyRotation(ctx context.Context, account EarnAccount, pair *RoutePolicyPair) earnPolicyRotationStatus {
 	if h.Chain != nil {
-		_, retired, _, err := h.scanRetiredPoliciesWithAccounts(ctx, account.Settings)
+		state, err := h.resolveEarnPolicyRotationState(ctx, account)
 		if err == nil {
-			if len(retired) == 0 {
-				return nil
-			}
-			out := make([]string, 0, len(retired))
-			for _, entry := range retired {
+			var out []string
+			for _, entry := range state.retired {
 				out = append(out, entry.address.String())
 			}
-			return out
+			return earnPolicyRotationStatus{RetiredPolicyAddresses: out, Required: state.required()}
 		}
 		slog.Warn("earn-state failed to scan on-chain policies for retired signer; falling back to database policy pair",
 			"settings", account.Settings.String(), "error", err)
 	}
 	if pair == nil {
-		return nil
+		return earnPolicyRotationStatus{}
 	}
 	var out []string
 	if hasCompromisedSignerString(pair.Route.DelegatedSigners) {
@@ -624,7 +632,7 @@ func (h earnRoutes) detectRetiredPolicyAddresses(ctx context.Context, account Ea
 	if pair.Setup != nil && hasCompromisedSignerString(pair.Setup.DelegatedSigners) && !slices.Contains(out, pair.Setup.PolicyAccount) {
 		out = append(out, pair.Setup.PolicyAccount)
 	}
-	return out
+	return earnPolicyRotationStatus{RetiredPolicyAddresses: out, Required: len(out) > 0}
 }
 
 type EarnPolicyRotateTransaction struct {
@@ -653,18 +661,45 @@ type EarnPolicyRotatePrepareResponse struct {
 	Persistence             *EarnPolicyPersistence         `json:"persistence,omitempty"`
 }
 
+// earnPolicyRotationState is the on-chain rotation picture shared by
+// earn-state detection and rotate/prepare, so both agree on whether a
+// rotation is still owed.
+type earnPolicyRotationState struct {
+	settings      squads.Settings
+	retired       []retiredPolicyAccount
+	existingRoute *dprepKnownRoute
+	existingSetup *dprepKnownRoute
+	incomplete    bool
+}
+
+func (s earnPolicyRotationState) required() bool {
+	return len(s.retired) > 0 || s.incomplete
+}
+
 func (h earnRoutes) prepareEarnPolicyRotation(ctx context.Context, account EarnAccount) (*EarnPolicyRotatePrepareResponse, error) {
 	if err := h.requireActivePolicySigner(); err != nil {
 		return nil, err
 	}
-	settings, retired, accounts, err := h.scanRetiredPoliciesWithAccounts(ctx, account.Settings)
+	state, err := h.resolveEarnPolicyRotationState(ctx, account)
 	if err != nil {
 		return nil, err
+	}
+	if !state.required() {
+		return nil, earnError(http.StatusConflict, "policy_rotation_not_required",
+			"No retired policies require rotation on this smart account.")
+	}
+	return buildEarnPolicyRotationResponse(account, state.settings, h.PolicySigner, state.retired, state.existingRoute, state.existingSetup, state.incomplete)
+}
+
+func (h earnRoutes) resolveEarnPolicyRotationState(ctx context.Context, account EarnAccount) (earnPolicyRotationState, error) {
+	settings, retired, accounts, err := h.scanRetiredPoliciesWithAccounts(ctx, account.Settings)
+	if err != nil {
+		return earnPolicyRotationState{}, err
 	}
 
 	shapes, err := dprepShapesFor(account)
 	if err != nil {
-		return nil, err
+		return earnPolicyRotationState{}, err
 	}
 	validator := dprepRoutes{earnRoutes: h}
 	var canonicalRoutes []dprepKnownRoute
@@ -711,11 +746,11 @@ func (h earnRoutes) prepareEarnPolicyRotation(ctx context.Context, account EarnA
 			// before treating route as a resumable incomplete pair.
 			setupAddr, addrErr := dprepPolicyAddress(account.Settings, r.seed+1)
 			if addrErr != nil {
-				return nil, addrErr
+				return earnPolicyRotationState{}, addrErr
 			}
 			_, nextAccounts, readErr := h.Chain.Accounts(ctx, []solana.PublicKey{setupAddr}, rpc.CommitmentConfirmed, 0)
 			if readErr != nil {
-				return nil, readErr
+				return earnPolicyRotationState{}, readErr
 			}
 			if len(nextAccounts) > 0 && nextAccounts[0] != nil {
 				continue
@@ -731,12 +766,13 @@ func (h earnRoutes) prepareEarnPolicyRotation(ctx context.Context, account EarnA
 	// fresh consecutive (nextSeed, nextSeed+1) pair even when no retired
 	// policies remain so deposits are not left broken.
 	incompleteRotation := len(canonicalRoutes) > 0 && existingSetup == nil
-	if len(retired) == 0 && !incompleteRotation {
-		return nil, earnError(http.StatusConflict, "policy_rotation_not_required",
-			"No retired policies require rotation on this smart account.")
-	}
-
-	return buildEarnPolicyRotationResponse(account, settings, h.PolicySigner, retired, existingRoute, existingSetup, incompleteRotation)
+	return earnPolicyRotationState{
+		settings:      settings,
+		retired:       retired,
+		existingRoute: existingRoute,
+		existingSetup: existingSetup,
+		incomplete:    incompleteRotation,
+	}, nil
 }
 
 func buildEarnPolicyRotationResponse(
