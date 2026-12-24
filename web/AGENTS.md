@@ -350,6 +350,11 @@ Deposit button; logged-out screens retain their marketing illustration.
 User-initiated Earn uses smart-account vault `accountIndex = 1` and the
 canonical Kamino USDC reserve. Older auto-yield planning docs may discuss
 agent-managed vault `0`; that is a separate flow.
+Policy changes the owner must sign outside a deposit live in
+`/apps/web/src/features/policy-updates/`; add a future migration to
+`POLICY_UPDATE_SOURCES` there. The Earn rotation source needs the Go-served
+Earn state (`policyRotationRequired`, `retiredPolicyAddresses`), which the
+Next route does not return.
 
 `packages/smart-account-vaults` is the instruction-building boundary. Use
 `prepareEarnUsdcDeposit` and `prepareEarnUsdcWithdraw`; do not duplicate Kamino

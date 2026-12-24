@@ -69,6 +69,11 @@ import { usePublicEnv } from "@/contexts/public-env-context";
 import { useSignInModal } from "@/contexts/sign-in-modal-context";
 import { AgentAccessWorkspace } from "@/features/agent-access";
 import { useEarnMax } from "@/features/earn-max";
+import {
+  SecurityUpdateCard,
+  SecurityUpdateModal,
+  useRequiredPolicyUpdates,
+} from "@/features/policy-updates";
 import { InvitePage } from "@/features/referrals/invite-page";
 import { useAuthSession } from "@/contexts/auth-session-context";
 import { useAuthCapability } from "@/lib/auth/capability";
@@ -196,6 +201,14 @@ export function WorkspaceFaceliftShell() {
   const [hasUnseenActivity, setHasUnseenActivity] = useState(false);
   const earnData = useEarnPositionData();
   const policyUpdates = usePolicyUpdates(earnData);
+  const securityUpdates = useRequiredPolicyUpdates(earnData);
+  const securityNotice =
+    securityUpdates.policyCount > 0 ? (
+      <SecurityUpdateCard
+        onReview={securityUpdates.open}
+        policyCount={securityUpdates.policyCount}
+      />
+    ) : null;
   const earnMaxAvailable = EARN_MAX_VISIBLE && isSignedIn;
   const { actions: earnMaxRawActions, view: earnMaxView } = useEarnMax({
     settingsPda: earnMaxAvailable ? earnData.settingsPda : undefined,
@@ -430,6 +443,7 @@ export function WorkspaceFaceliftShell() {
           open={earnData.actions.isReconnectPromptOpen}
         />
         <EarnApprovalSheet approval={earnData.actions.pendingApproval} />
+        <SecurityUpdateModal updates={securityUpdates} />
         <EarnToastHost />
         <ReceiveSheet
           isOpen={isReceiveOpen}
@@ -458,7 +472,9 @@ export function WorkspaceFaceliftShell() {
             activeMiddleView === "earn" &&
             !isChartExpanded
           }
-          isReady={isSignedIn && !isPositionLoading}
+          isReady={
+            isSignedIn && !isPositionLoading && !securityUpdates.isOpen
+          }
           onOpenAutodeposit={() => {
             setActivePage("earn");
             setMiddleView("autodeposit");
@@ -556,6 +572,7 @@ export function WorkspaceFaceliftShell() {
                 setMiddleView("autodeposit");
               }}
               onOpenSettings={openSettings}
+              securityNotice={securityNotice}
               showActivityBadge={hasUnseenActivity}
               showEarnMax={EARN_MAX_VISIBLE}
               showSettingsBadge={
@@ -639,6 +656,7 @@ export function WorkspaceFaceliftShell() {
                       <EarnPositionPane
                         policyUpdateCount={policyUpdates.earnCount}
                         onReviewPolicies={openPolicies}
+                        securityNotice={securityNotice}
                         data={earnData}
                         onBack={() => handleSelectPage("wallet")}
                         onDeposit={() => {
@@ -664,7 +682,12 @@ export function WorkspaceFaceliftShell() {
                   ) : (
                     <PaneReveal>
                       <EarnEmptyPane
-                        policyNotice={<PolicyUpdateBanner count={policyUpdates.earnCount} onReview={openPolicies} />}
+                        policyNotice={
+                          <>
+                            <PolicyUpdateBanner count={policyUpdates.earnCount} onReview={openPolicies} />
+                            {securityNotice && <div className="p-2">{securityNotice}</div>}
+                          </>
+                        }
                         onBack={() => handleSelectPage("wallet")}
                         onDeposit={() => {
                           setDepositSourceKey(null);
