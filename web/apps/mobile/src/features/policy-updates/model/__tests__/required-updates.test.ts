@@ -12,13 +12,28 @@ jest.mock("@/lib/solana/earn/earn-api", () => ({
 jest.mock("@/lib/solana/earn/policy-rotation", () => ({
   executeEarnPolicyRotation: jest.fn(),
 }));
+const mockExpoExtra: { isDevelopmentVariant?: boolean } = {};
+jest.mock("expo-constants", () => ({
+  __esModule: true,
+  default: {
+    get expoConfig() {
+      return { extra: mockExpoExtra };
+    },
+  },
+}));
 jest.mock("@/lib/wallet/rejection", () => ({
   WalletRejectedError: class WalletRejectedError extends Error {},
 }));
 const WALLET = "J4dwgp9ahWd3Mm4zjo34hx3EkLUNZiH3av9aKEqKbDJV";
 
+const globals = globalThis as { __DEV__?: boolean };
+
 describe("detectRequiredPolicyUpdates", () => {
-  beforeEach(() => fetchEarnStateMock.mockReset());
+  beforeEach(() => {
+    fetchEarnStateMock.mockReset();
+    globals.__DEV__ = false;
+    mockExpoExtra.isDevelopmentVariant = true;
+  });
 
   it("counts the retired policies the server reports", async () => {
     fetchEarnStateMock.mockResolvedValue({
@@ -44,5 +59,13 @@ describe("detectRequiredPolicyUpdates", () => {
   it("reports nothing once the rotation is complete", async () => {
     fetchEarnStateMock.mockResolvedValue({});
     await expect(detectRequiredPolicyUpdates(WALLET)).resolves.toEqual([]);
+  });
+
+  // Store builds must not show the card while the feature is under test.
+  it("shows nothing outside development variants", async () => {
+    mockExpoExtra.isDevelopmentVariant = false;
+    fetchEarnStateMock.mockResolvedValue({ policyRotationRequired: true });
+    await expect(detectRequiredPolicyUpdates(WALLET)).resolves.toEqual([]);
+    expect(fetchEarnStateMock).not.toHaveBeenCalled();
   });
 });

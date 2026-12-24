@@ -251,6 +251,8 @@ const config: ExpoConfig = {
       projectId: "7ecfef22-fa74-4fc9-b2f1-bf80acb81401",
     },
     isDappStoreBuild: IS_DAPP_STORE,
+    // Development variants (com.loyal.app.dev) only; gates features under test.
+    isDevelopmentVariant: IS_DEV,
     ...(OTA_NOTES ? { otaNotes: OTA_NOTES } : {}),
   },
   owner: "loyal-labs",

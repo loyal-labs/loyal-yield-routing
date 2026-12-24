@@ -1,3 +1,5 @@
+import Constants from "expo-constants";
+
 import { EarnApiError, fetchEarnState } from "@/lib/solana/earn/earn-api";
 import { executeEarnPolicyRotation } from "@/lib/solana/earn/policy-rotation";
 import { WalletRejectedError } from "@/lib/wallet/rejection";
@@ -76,11 +78,20 @@ function isExpectedRefusal(error: unknown): boolean {
   );
 }
 
+// Under test: the card and sheet appear only in development variants
+// ("Loyal (Dev)", com.loyal.app.dev) and Metro bundles, never in store builds.
+// Deposits still rotate retired policies everywhere (see deposit.ts).
+export function isSecurityUpdateEnabled(): boolean {
+  if (typeof __DEV__ !== "undefined" && __DEV__) return true;
+  return Constants.expoConfig?.extra?.isDevelopmentVariant === true;
+}
+
 // Read-only and prompt-free: sources must only use silent session reads. A
 // source that fails is skipped so one unavailable backend can't hide the rest.
 export async function detectRequiredPolicyUpdates(
   walletAddress: string,
 ): Promise<RequiredPolicyUpdate[]> {
+  if (!isSecurityUpdateEnabled()) return [];
   const results = await Promise.allSettled(
     SOURCES.map((source) => source(walletAddress)),
   );

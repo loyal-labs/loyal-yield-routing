@@ -157,7 +157,24 @@ async function mint(
     token: payload.token,
   });
   await persist(sessions);
+  for (const listener of sessionListeners) {
+    listener(auth.walletAddress);
+  }
   return payload.token;
+}
+
+const sessionListeners = new Set<(walletAddress: string) => void>();
+
+// Reads that skip prompting (seed-vault, MWA, deeplink signers) can only
+// succeed once the owner authorizes a session elsewhere in the app; this lets
+// them retry right then instead of at the next launch.
+export function onEarnSessionMinted(
+  listener: (walletAddress: string) => void,
+): () => void {
+  sessionListeners.add(listener);
+  return () => {
+    sessionListeners.delete(listener);
+  };
 }
 
 function mintOnce(

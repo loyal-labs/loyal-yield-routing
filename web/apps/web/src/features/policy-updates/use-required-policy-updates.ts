@@ -4,7 +4,9 @@ import { useEffect, useRef, useState } from "react";
 
 import type { EarnPositionData } from "@/components/wallet-workspace/facelift/use-earn-position-data";
 import { useAuthSession } from "@/contexts/auth-session-context";
+import { usePublicEnv } from "@/contexts/public-env-context";
 
+import { readSecurityUpdateOptIn } from "./dev-gate";
 import { resolvePendingPolicyUpdates } from "./required-updates";
 
 type ApplyStatus =
@@ -45,12 +47,25 @@ export function useRequiredPolicyUpdates(
   const latestRef = useRef({ account, context });
   latestRef.current = { account, context };
 
+  const { appEnvironment } = usePublicEnv();
+  // Read after mount: the server render cannot see the opt-in.
+  const [isEnabled, setIsEnabled] = useState(false);
+  useEffect(() => {
+    setIsEnabled(
+      readSecurityUpdateOptIn(
+        appEnvironment,
+        window.location,
+        window.localStorage
+      )
+    );
+  }, [appEnvironment]);
+
   const [status, setStatus] = useState<ApplyStatus>({ kind: "idle" });
   const [isRequested, setIsRequested] = useState(false);
   const [replaced, setReplaced] = useState<ReadonlySet<string>>(new Set());
 
   const pending =
-    account && status.kind !== "settling"
+    isEnabled && account && status.kind !== "settling"
       ? resolvePendingPolicyUpdates(context, replaced)
       : [];
   const policyCount = pending.reduce(

@@ -11,6 +11,7 @@ import {
 } from "react";
 import { AppState } from "react-native";
 
+import { onEarnSessionMinted } from "@/lib/solana/earn/earn-session";
 import { isWalletRejection } from "@/lib/wallet/rejection";
 import { isWalletUnlocked, useWallet } from "@/lib/wallet/wallet-provider";
 
@@ -83,6 +84,14 @@ function usePolicyUpdatesModel(): PolicyUpdatesModel {
     });
     return () => subscription.remove();
   }, [refresh]);
+
+  useEffect(
+    () =>
+      onEarnSessionMinted((minted) => {
+        if (minted === walletRef.current) void refresh();
+      }),
+    [refresh],
+  );
 
   const items =
     updates && updates.walletAddress === walletAddress ? updates.items : [];
