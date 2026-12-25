@@ -632,18 +632,34 @@ func (s *Store) RecordPolicyRemoval(ctx context.Context, event PolicyRemovalInpu
 				}
 			}
 		}
+		if _, err := tx.Exec(ctx, `
+            UPDATE loyal_yield.balance_sweep_policies
+            SET active = FALSE,
+                closed_at = COALESCE(closed_at, now()),
+                close_signature = COALESCE(close_signature, $2),
+                close_slot = COALESCE(close_slot, $1),
+                last_seen_at = now(),
+                last_seen_slot = GREATEST(last_seen_slot, $1),
+                last_seen_signature = $2
+            WHERE policy_account = $3
+              AND settings = $4
+              AND authority = $5
+              AND active`, slot, event.Signature, event.PolicyAccount, event.Settings, event.Authority); err != nil {
+			return err
+		}
+		// Squads never uses a policy seed twice, so a removal closes the record
+		// even when a control check has already seen a later slot.
 		_, err = tx.Exec(ctx, `
             WITH closed_target AS (
             UPDATE loyal_yield.balance_sweep_targets
             SET chain_status = 'closed',
                 chain_observation_slot = GREATEST(chain_observation_slot, $1),
                 last_seen_at = now(),
-                last_seen_slot = $1,
+                last_seen_slot = GREATEST(last_seen_slot, $1),
                 last_seen_signature = $2
             WHERE policy_account = $3
               AND settings = $4
               AND authority = $5
-              AND $1 >= chain_observation_slot
               AND chain_status <> 'closed'
             RETURNING id
             ), canceled_slots AS (
