@@ -25,6 +25,7 @@ const (
 
 const (
 	settingsActionPolicyCreate byte = 7
+	settingsActionPolicyUpdate byte = 8
 	settingsActionPolicyRemove byte = 9
 
 	policyCreationLegacyProgramInteraction byte  = 3

@@ -1051,6 +1051,7 @@ export type EarnPolicyRotateTransaction = {
     removedPolicyAccounts: Array<string> | null;
     serializedBytes: number;
     stage: string;
+    updatedPolicyAccount?: string;
 };
 
 export type EarnPolicySeedRef = {

@@ -21,7 +21,19 @@ jest.mock(
   { virtual: true },
 );
 
-import type { Signer } from "@/lib/wallet/signer";
+const mockFlow = {
+  start: jest.fn(),
+  observe: jest.fn(),
+  complete: jest.fn(),
+  cancel: jest.fn(),
+  failFrom: jest.fn(),
+};
+const mockStartLifecycleFlow = jest.fn((_args: unknown) => mockFlow);
+jest.mock("@/services/observability", () => ({
+  startLifecycleFlow: (args: unknown) => mockStartLifecycleFlow(args),
+}));
+
+import type { Signer, WalletStep } from "@/lib/wallet/signer";
 
 const WALLET = "wallet-privy";
 const SESSIONS_KEY = "earn.sessions.v2";
@@ -98,7 +110,7 @@ describe("earn session", () => {
 
       expect((await earn.earnWalletRead(WALLET, "https://example.test/earn-state")).status).toBe(401);
       expect(signer.signMessage).not.toHaveBeenCalled();
-      expect(await earn.deliberateSession(signer)).toBeNull();
+      await expect(earn.deliberateSession(signer)).rejects.toThrow("User declined");
       await earn.earnWalletRead(WALLET, "https://example.test/earn-state");
       expect(signer.signMessage).toHaveBeenCalledTimes(1);
       expect(await earn.deliberateSession(signer)).toBe("signed-in");
@@ -177,5 +189,136 @@ describe("earn session", () => {
     await earn.silentSession(privySigner());
 
     expect(mints).toBe(2);
+  });
+});
+
+// A phone behind a dead connection used to leave the owner with no answer: the
+// mint had no timeout, every later tap joined it, and failures had no reason.
+describe("a sign-in that does not finish", () => {
+  let earn: typeof import("../earn-session");
+
+  function mwaSigner() {
+    return {
+      ...privySigner(),
+      kind: "mwa",
+      signMessage: jest.fn(
+        async (_bytes: Uint8Array, onStep?: (step: WalletStep) => void) => {
+          onStep?.("connected");
+          onStep?.("authorized");
+          return new Uint8Array(64);
+        },
+      ),
+    } as unknown as Signer & { signMessage: jest.Mock };
+  }
+
+  function stalledFetch() {
+    return jest.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () =>
+            reject(Object.assign(new Error("Aborted"), { name: "AbortError" })),
+          );
+        }),
+    ) as unknown as typeof fetch;
+  }
+
+  beforeEach(() => {
+    jest.resetModules();
+    jest.clearAllMocks();
+    jest.useFakeTimers();
+    store.clear();
+    earn = require("../earn-session");
+  });
+  afterEach(() => jest.useRealTimers());
+
+  it("ends a stalled mint and resends the same approval on the next attempt", async () => {
+    const signer = mwaSigner();
+    global.fetch = stalledFetch();
+
+    const first = earn.deliberateSession(signer);
+    const joined = earn.deliberateSession(signer);
+    const outcomes = Promise.allSettled([first, joined]);
+    await jest.advanceTimersByTimeAsync(20_000);
+    for (const outcome of await outcomes) {
+      expect(outcome).toMatchObject({
+        status: "rejected",
+        reason: { name: "EarnSignInError", detail: "request_timeout" },
+      });
+    }
+    expect(mockFlow.failFrom).toHaveBeenCalledTimes(1);
+    expect(mockFlow.failFrom.mock.calls[0][0]).toBe("backend_session_valid");
+
+    global.fetch = jest.fn(async () =>
+      Response.json(session("recovered")),
+    ) as unknown as typeof fetch;
+    await expect(earn.deliberateSession(signer)).resolves.toBe("recovered");
+    expect(signer.signMessage).toHaveBeenCalledTimes(1);
+    expect(mockFlow.complete).toHaveBeenCalledWith("completion", {
+      authProofKind: "message",
+    });
+  });
+
+  it("asks the wallet again once the old approval is too old for the server", async () => {
+    const signer = mwaSigner();
+    global.fetch = jest.fn(async () => {
+      throw new TypeError("Network request failed");
+    }) as unknown as typeof fetch;
+    await expect(earn.deliberateSession(signer)).rejects.toMatchObject({
+      detail: "network_unreachable",
+    });
+
+    await jest.advanceTimersByTimeAsync(5 * 60_000);
+    global.fetch = jest.fn(async () =>
+      Response.json(session("recovered")),
+    ) as unknown as typeof fetch;
+    await expect(earn.deliberateSession(signer)).resolves.toBe("recovered");
+    expect(signer.signMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it("ends when the wallet never answers, and a later attempt still works", async () => {
+    const signer = mwaSigner();
+    signer.signMessage.mockImplementationOnce(
+      (_bytes: Uint8Array, onStep?: (step: WalletStep) => void) => {
+        onStep?.("connected");
+        return new Promise(() => {});
+      },
+    );
+    global.fetch = jest.fn(async () =>
+      Response.json(session("signed-in")),
+    ) as unknown as typeof fetch;
+
+    const outcome = expect(earn.deliberateSession(signer)).rejects.toMatchObject(
+      { name: "WalletSessionError", failure: "timeout" },
+    );
+    await jest.advanceTimersByTimeAsync(120_000);
+    await outcome;
+    expect(global.fetch).not.toHaveBeenCalled();
+    // Stopped while the wallet was reauthorizing the app.
+    expect(mockFlow.failFrom.mock.calls[0][0]).toBe("signer_ready");
+
+    await expect(earn.deliberateSession(signer)).resolves.toBe("signed-in");
+  });
+
+  it("says why the server refused and does not resend a refused approval", async () => {
+    const signer = mwaSigner();
+    global.fetch = jest.fn(async () =>
+      Response.json({ error: { code: "stale_mobile_auth" } }, { status: 401 }),
+    ) as unknown as typeof fetch;
+
+    await expect(earn.deliberateSession(signer)).rejects.toMatchObject({
+      status: 401,
+      message: expect.stringContaining("automatic date and time"),
+    });
+    await expect(earn.deliberateSession(signer)).rejects.toThrow();
+    expect(signer.signMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps background renewals silent and unreported", async () => {
+    global.fetch = jest.fn(async () => {
+      throw new TypeError("Network request failed");
+    }) as unknown as typeof fetch;
+
+    await expect(earn.silentSession(privySigner())).resolves.toBeNull();
+    expect(mockStartLifecycleFlow).not.toHaveBeenCalled();
   });
 });

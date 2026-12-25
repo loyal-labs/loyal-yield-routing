@@ -70,3 +70,37 @@ test("done flag short-circuits without signing", async () => {
   expect(result).toBe("skipped");
   expect(sign).not.toHaveBeenCalled();
 });
+
+test("two callers for the same wallet share one signature prompt", async () => {
+  const storage = memStorage();
+  const sign = jest.fn(async () => new Uint8Array([1, 2, 3]));
+  const signer = signerWith(sign);
+  const s = siws();
+
+  await expect(
+    Promise.all([
+      migrateSignerToPrivy(signer, s, storage),
+      migrateSignerToPrivy(signer, s, storage),
+    ]),
+  ).resolves.toEqual(["done", "done"]);
+  expect(sign).toHaveBeenCalledTimes(1);
+});
+
+test("an unanswered sign-in service ends the attempt and allows another", async () => {
+  jest.useFakeTimers();
+  try {
+    const storage = memStorage();
+    const signer = signerWith(async () => new Uint8Array([1, 2, 3]));
+    const stalled = siws();
+    stalled.login.mockImplementation(() => new Promise(() => {}));
+
+    const first = migrateSignerToPrivy(signer, stalled, storage);
+    await jest.advanceTimersByTimeAsync(20_000);
+    await expect(first).resolves.toBe("failed");
+    await expect(migrateSignerToPrivy(signer, siws(), storage)).resolves.toBe(
+      "done",
+    );
+  } finally {
+    jest.useRealTimers();
+  }
+});

@@ -3,6 +3,7 @@ package squads
 import (
 	"encoding/binary"
 	"errors"
+	"slices"
 
 	"github.com/solana-foundation/solana-go/v2"
 )
@@ -57,103 +58,113 @@ func DecodeSettingsActions(instruction Instruction) ([]SettingsAction, error) {
 	if len(instruction.Accounts) > 5 {
 		hint = &instruction.Accounts[5].PublicKey
 	}
-	return decodeSettingsActions(instruction.Accounts[0].PublicKey, instruction.Accounts[1].PublicKey, hint, instruction.Data)
+	actions, _, err := decodeSettingsActions(instruction.Accounts[0].PublicKey, instruction.Accounts[1].PublicKey, hint, instruction.Data)
+	return actions, err
 }
 
-func decodeSettingsActions(settings, authority solana.PublicKey, hint *solana.PublicKey, data []byte) ([]SettingsAction, error) {
+// decodeSettingsActions returns the policies the actions create or update, and
+// the accounts of the policies they remove.
+func decodeSettingsActions(settings, authority solana.PublicKey, hint *solana.PublicKey, data []byte) ([]SettingsAction, []solana.PublicKey, error) {
 	c := settingsCursor(data)
 	if err := c.requireSettingsDiscriminator(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if _, err := c.u8(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	count, err := c.u32()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var actions []SettingsAction
+	var removed []solana.PublicKey
 	for i := uint32(0); i < count; i++ {
 		tag, err := c.u8()
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		switch tag {
 		case 7:
 			seed, err := c.u64()
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			payload, err := c.creationPayload()
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if payload == nil {
 				if err := c.skipPolicyCreateTail(); err != nil {
-					return nil, err
+					return nil, nil, err
 				}
 				continue
 			}
 			signers, err := c.signers()
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			threshold, err := c.u16()
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if _, err := c.u32(); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if err := c.skipOption(8); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if err := c.skipExpiration(); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			account := solana.PublicKey{}
 			if count == 1 && hint != nil {
 				account = *hint
 			} else if account, _, err = PolicyAddress(settings, seed); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			actions = append(actions, SettingsAction{Settings: settings, Authority: authority, PolicySeed: seed, PolicyAccount: account, DelegatedSigners: signers, Threshold: threshold, Payload: *payload})
 		case 8:
 			account, err := c.pubkey()
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			signers, err := c.signers()
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			threshold, err := c.u16()
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if _, err := c.u32(); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			payload, err := c.creationPayload()
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if err := c.skipExpiration(); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if payload != nil {
 				actions = append(actions, SettingsAction{Settings: settings, Authority: authority, PolicyAccount: account, DelegatedSigners: signers, Threshold: threshold, Payload: *payload})
 			}
+		case 9:
+			policy, err := c.pubkey()
+			if err != nil {
+				return nil, nil, err
+			}
+			removed = append(removed, policy)
 		default:
 			if err := c.skipSettingsAction(tag); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 	}
 	if err := c.skipOptionString(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return actions, nil
+	return actions, removed, nil
 }
 
 func (c *borshCursor) creationPayload() (*PolicyPayloadView, error) {
@@ -559,54 +570,25 @@ func StrictEnvelope(instruction Instruction) (PolicyIdentity, bool) {
 	return PolicyIdentity{Settings: a[0].PublicKey, Authority: a[1].PublicKey, PolicyAccount: a[5].PublicKey}, true
 }
 
+// DetectPolicyRemovals returns the policies an instruction removes, alone or
+// next to the policies it creates: the security update replaces an old policy
+// in one instruction.
 func DetectPolicyRemovals(instruction Instruction) ([]PolicyIdentity, error) {
 	a := instruction.Accounts
 	if instruction.ProgramID != ProgramID || len(a) < 6 || a[2].PublicKey != solana.SystemProgramID || a[3].PublicKey != ProgramID ||
 		a[4].PublicKey != a[1].PublicKey || !a[1].IsSigner || !a[4].IsSigner {
 		return nil, nil
 	}
-	remaining := a[5:]
-	c := settingsCursor(instruction.Data)
-	if err := c.requireSettingsDiscriminator(); err != nil {
-		return nil, err
-	}
-	signers, err := c.u8()
+	_, removed, err := decodeSettingsActions(a[0].PublicKey, a[1].PublicKey, nil, instruction.Data)
 	if err != nil {
 		return nil, err
 	}
-	if signers != syncSignerCount {
-		return nil, nil
-	}
-	count, err := c.u32()
-	if err != nil {
-		return nil, err
-	}
-	if count == 0 || count > 32 || int(count) != len(remaining) {
-		return nil, nil
-	}
-	removals := make([]PolicyIdentity, 0, count)
-	for _, account := range remaining {
-		tag, err := c.u8()
-		if err != nil {
-			return nil, err
-		}
-		if tag != 9 || !account.IsWritable {
-			return nil, nil
-		}
-		policy, err := c.pubkey()
-		if err != nil {
-			return nil, err
-		}
-		if policy != account.PublicKey {
+	removals := make([]PolicyIdentity, 0, len(removed))
+	for _, policy := range removed {
+		if !slices.ContainsFunc(a[5:], func(account solana.AccountMeta) bool { return account.PublicKey == policy && account.IsWritable }) {
 			return nil, nil
 		}
 		removals = append(removals, PolicyIdentity{Settings: a[0].PublicKey, Authority: a[1].PublicKey, PolicyAccount: policy})
-	}
-	if err := c.skipOptionString(); err != nil {
-		return nil, err
-	}
-	if c.remaining() != 0 {
-		return nil, nil
 	}
 	return removals, nil
 }

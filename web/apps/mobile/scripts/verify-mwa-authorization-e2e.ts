@@ -22,7 +22,7 @@ const PUBLIC_KEY = "11111111111111111111111111111111";
 const ADDRESS = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 const AUTH_TOKEN = "fixture-auth-token";
 const RECONNECT_MESSAGE =
-  "Wallet authorization is no longer valid. Reset your wallet in Settings and reconnect your wallet.";
+  "Your wallet app no longer recognizes Loyal. Try again and approve the connection. If that fails, reset your wallet in Settings and reconnect your wallet.";
 const UI_XML = "/sdcard/loyal-mwa-authorization-ui.xml";
 type LifecycleEvent = {
   flowName?: string;

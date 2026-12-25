@@ -5,10 +5,17 @@ import {
   VersionedTransaction,
 } from "@solana/web3.js";
 
+// How far a wallet app got with a request before it signed. Only MWA has these
+// steps; other signers never report one.
+export type WalletStep = "connected" | "authorized";
+
 export interface Signer {
   readonly publicKey: PublicKey;
   readonly kind: "local" | "seed-vault" | "mwa" | "deeplink" | "privy";
-  signMessage(bytes: Uint8Array): Promise<Uint8Array>;
+  signMessage(
+    bytes: Uint8Array,
+    onStep?: (step: WalletStep) => void,
+  ): Promise<Uint8Array>;
   signTransaction<T extends Transaction | VersionedTransaction>(
     tx: T,
   ): Promise<T>;

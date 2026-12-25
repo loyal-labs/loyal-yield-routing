@@ -184,6 +184,30 @@ func dataConstraintsEqual(left, right []DataConstraintView) bool {
 func appendLegacyPolicyCreate(out []byte, seed uint64, accountIndex uint8, constraints []InstructionConstraintView, limits []SpendingLimitView, delegate solana.PublicKey) ([]byte, error) {
 	out = append(out, settingsActionPolicyCreate)
 	out = binary.LittleEndian.AppendUint64(out, seed)
+	out, err := appendLegacyPolicyPayload(out, accountIndex, constraints, limits)
+	if err != nil {
+		return nil, err
+	}
+	return append(appendLegacyPolicyAccess(out, delegate), noStartTimestamp, noExpirationArgs), nil
+}
+
+func appendLegacyPolicyUpdate(out []byte, policy solana.PublicKey, accountIndex uint8, constraints []InstructionConstraintView, delegate solana.PublicKey) ([]byte, error) {
+	out = append(append(out, settingsActionPolicyUpdate), policy[:]...)
+	out, err := appendLegacyPolicyPayload(appendLegacyPolicyAccess(out, delegate), accountIndex, constraints, nil)
+	if err != nil {
+		return nil, err
+	}
+	return append(out, noExpirationArgs), nil
+}
+
+func appendLegacyPolicyAccess(out []byte, delegate solana.PublicKey) []byte {
+	out = binary.LittleEndian.AppendUint32(out, legacyPolicySignerCount)
+	out = append(append(out, delegate[:]...), FullPermissions)
+	out = binary.LittleEndian.AppendUint16(out, legacyPolicyThreshold)
+	return binary.LittleEndian.AppendUint32(out, legacyPolicyTimeLock)
+}
+
+func appendLegacyPolicyPayload(out []byte, accountIndex uint8, constraints []InstructionConstraintView, limits []SpendingLimitView) ([]byte, error) {
 	out = append(out, policyCreationLegacyProgramInteraction, accountIndex)
 	out = binary.LittleEndian.AppendUint32(out, uint32(len(constraints)))
 	for _, constraint := range constraints {
@@ -234,11 +258,7 @@ func appendLegacyPolicyCreate(out []byte, seed uint64, accountIndex uint8, const
 		}
 		out = binary.LittleEndian.AppendUint64(out, limit.MaxPerPeriod)
 	}
-	out = binary.LittleEndian.AppendUint32(out, legacyPolicySignerCount)
-	out = append(append(out, delegate[:]...), FullPermissions)
-	out = binary.LittleEndian.AppendUint16(out, legacyPolicyThreshold)
-	out = binary.LittleEndian.AppendUint32(out, legacyPolicyTimeLock)
-	return append(out, noStartTimestamp, noExpirationArgs), nil
+	return out, nil
 }
 
 func appendDataConstraints(out []byte, constraints []DataConstraintView) ([]byte, error) {

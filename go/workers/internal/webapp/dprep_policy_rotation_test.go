@@ -73,6 +73,25 @@ func encodeTestSquadsProgramPolicy(
 			t.Fatal(err)
 		}
 	}
+	writeData := func(constraints []squads.DataConstraintView) {
+		write(uint32(len(constraints)))
+		for _, dc := range constraints {
+			write(dc.DataOffset)
+			write(dc.DataValue.Kind)
+			switch dc.DataValue.Kind {
+			case squads.ValueBytes:
+				write(uint32(len(dc.DataValue.Bytes)))
+				b.Write(dc.DataValue.Bytes)
+			case squads.ValueU8:
+				write(dc.DataValue.U8)
+			case squads.ValueU64:
+				write(dc.DataValue.U64)
+			default:
+				t.Fatalf("unsupported test data value kind %d", dc.DataValue.Kind)
+			}
+			write(uint8(dc.Operator))
+		}
+	}
 	b.Write(squads.PolicyDiscriminator[:])
 	b.Write(settings[:])
 	write(seed)
@@ -92,10 +111,15 @@ func encodeTestSquadsProgramPolicy(
 		write(uint32(len(c.AccountConstraints)))
 		for _, ac := range c.AccountConstraints {
 			write(ac.AccountIndex)
-			write(uint8(0)) // pubkey list variant
-			write(uint32(len(ac.Pubkeys)))
-			for _, pk := range ac.Pubkeys {
-				b.Write(pk[:])
+			if ac.Pubkeys != nil {
+				write(uint8(0)) // pubkey list variant
+				write(uint32(len(ac.Pubkeys)))
+				for _, pk := range ac.Pubkeys {
+					b.Write(pk[:])
+				}
+			} else {
+				write(uint8(1)) // account data variant
+				writeData(ac.AccountData)
 			}
 			if ac.Owner == nil {
 				write(uint8(0))
@@ -104,19 +128,7 @@ func encodeTestSquadsProgramPolicy(
 				b.Write(ac.Owner[:])
 			}
 		}
-		write(uint32(len(c.DataConstraints)))
-		for _, dc := range c.DataConstraints {
-			write(dc.DataOffset)
-			write(dc.DataValue.Kind)
-			switch dc.DataValue.Kind {
-			case squads.ValueBytes:
-				write(uint32(len(dc.DataValue.Bytes)))
-				b.Write(dc.DataValue.Bytes)
-			default:
-				t.Fatalf("unsupported test data value kind %d", dc.DataValue.Kind)
-			}
-			write(uint8(dc.Operator))
-		}
+		writeData(c.DataConstraints)
 	}
 	write(uint8(0))           // pre_hook = None
 	write(uint8(0))           // post_hook = None
@@ -144,6 +156,15 @@ func newMockAccountsChain(t *testing.T, accounts map[solana.PublicKey]testChainA
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Errorf("decode rpc req: %v", err)
 			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		if req.Method == "getMinimumBalanceForRentExemption" {
+			var size uint64
+			if err := json.Unmarshal(req.Params[0], &size); err != nil {
+				t.Errorf("decode rent size: %v", err)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": (128 + size) * 2_575})
 			return
 		}
 		if req.Method != "getMultipleAccounts" {

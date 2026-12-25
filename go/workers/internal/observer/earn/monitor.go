@@ -86,14 +86,6 @@ func (m *PolicyMonitor) events(signature string, slot uint64, instruction squads
 		event.Signature, event.Slot, event.Cluster, event.SourceCommitment = signature, slot, m.cluster, confirmedCommitment
 		return []policyEvent{{crossMint: &event}}
 	}
-	if removals, err := squads.DetectPolicyRemovals(instruction); err == nil && len(removals) > 0 {
-		events := make([]policyEvent, 0, len(removals))
-		for _, removal := range removals {
-			input := m.removal(signature, slot, removal)
-			events = append(events, policyEvent{removal: &input})
-		}
-		return events
-	}
 	actions, err := squads.DecodeSettingsActions(instruction)
 	if err != nil {
 		return nil
@@ -111,6 +103,14 @@ func (m *PolicyMonitor) events(signature string, slot uint64, instruction squads
 		if event, ok := detectBalanceSweep(action); ok {
 			event.Signature, event.Slot, event.Cluster = signature, slot, m.cluster
 			events = append(events, policyEvent{sweep: &event})
+		}
+	}
+	// Removals come last: a vault moves to its new pair before the old one
+	// closes, so no scheduled work is dropped for want of a route.
+	if removals, err := squads.DetectPolicyRemovals(instruction); err == nil {
+		for _, removal := range removals {
+			input := m.removal(signature, slot, removal)
+			events = append(events, policyEvent{removal: &input})
 		}
 	}
 	if len(events) == 0 {

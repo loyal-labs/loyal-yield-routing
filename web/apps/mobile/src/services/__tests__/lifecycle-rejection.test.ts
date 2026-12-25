@@ -107,9 +107,17 @@ describe("wallet rejection classification", () => {
     });
   });
 
-  it("treats insufficient native SOL as expected user state", () => {
+  it.each([
+    ["the app", new InsufficientSolError()],
+    [
+      "the server",
+      Object.assign(new Error("needs about 0.0033 SOL"), {
+        code: "insufficient_native_sol",
+      }),
+    ],
+  ])("treats insufficient native SOL found by %s as expected user state", (_by, error) => {
     const sent = captureEnvelopes();
-    newFlow().failFrom("prepare", new InsufficientSolError());
+    newFlow().failFrom("prepare", error);
 
     expect(sent).toEqual([
       expect.objectContaining({
@@ -258,6 +266,37 @@ describe("wallet session classification", () => {
     });
     expect(JSON.stringify(sent[0])).not.toContain("authorization request failed");
     expect(sent[0]).not.toHaveProperty("httpStatus");
+  });
+
+  // Told apart by detail: a wallet that never opened, and one that opened and
+  // then stopped answering, are different problems on the phone.
+  it.each([
+    ["connection_failed", "EUNSPECIFIED", "mwa_unspecified"],
+    [
+      "timeout",
+      "Timed out waiting for local association to be ready",
+      "mwa_association_timeout",
+    ],
+    ["timeout", "Timed out waiting for response", "mwa_session_timeout"],
+  ] as const)("reports %s (%s) as %s", (failure, walletCode, errorDetail) => {
+    const sent = captureEnvelopes();
+    startLifecycleFlow({
+      flowName: "auth.sign_in",
+      flowVariant: "auto_reauth",
+    }).failFrom("wallet_connect", new WalletSessionError(failure, walletCode));
+
+    expect(sent[0]).toMatchObject({ outcome: "failed", errorDetail });
+  });
+
+  it("does not forward a wallet code it does not know", () => {
+    const sent = captureEnvelopes();
+    newFlow().failFrom(
+      "prepare",
+      new WalletSessionError("signing_failed", "vendor text"),
+    );
+
+    expect(sent[0]).not.toHaveProperty("errorDetail");
+    expect(JSON.stringify(sent[0])).not.toContain("vendor text");
   });
 
   it("emits only the bounded account-mismatch lifecycle event", () => {

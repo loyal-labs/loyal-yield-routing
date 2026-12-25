@@ -274,7 +274,7 @@ func (s *Store) RecordBalanceSweepPolicyMatch(ctx context.Context, event Balance
                     ELSE loyal_yield.balance_sweep_targets.` + column + `
                 END`
 		}
-		columns := []string{"settings", "authority", "vault_index", "vault_pubkey", "wallet", "wallet_usdc_ata", "vault_usdc_ata", "token_mint", "wallet_token_ata", "vault_token_ata", "delegated_signers", "threshold", "max_amount_per_period"}
+		columns := []string{"settings", "authority", "vault_index", "vault_pubkey", "wallet", "wallet_usdc_ata", "vault_usdc_ata", "token_mint", "wallet_token_ata", "vault_token_ata", "delegated_signers", "threshold"}
 		sets := make([]string, 0, len(columns))
 		for _, column := range columns {
 			sets = append(sets, newer(column))
@@ -291,6 +291,14 @@ func (s *Store) RecordBalanceSweepPolicyMatch(ctx context.Context, event Balance
                 TRUE, 'pending', $17, NULL, $17, $18)
             ON CONFLICT (policy_account) DO UPDATE SET
                 `+strings.Join(sets, ",\n                ")+`,
+                -- The policy's cap stands in for the limit only until the
+                -- delegation, which holds the owner's limit, is attached.
+                max_amount_per_period = CASE
+                    WHEN EXCLUDED.last_seen_slot > loyal_yield.balance_sweep_targets.last_seen_slot
+                         AND loyal_yield.balance_sweep_targets.recurring_delegation IS NULL
+                    THEN EXCLUDED.max_amount_per_period
+                    ELSE loyal_yield.balance_sweep_targets.max_amount_per_period
+                END,
                 chain_status = CASE
                     WHEN EXCLUDED.last_seen_slot > loyal_yield.balance_sweep_targets.last_seen_slot
                          AND loyal_yield.balance_sweep_targets.chain_status <> 'closed'
@@ -323,7 +331,12 @@ func (s *Store) RecordBalanceSweepPolicyMatch(ctx context.Context, event Balance
 		if err != nil {
 			return err
 		}
-		return attachRecurringDelegation(ctx, tx, targetID, event.Wallet, event.VaultPubkey, authority)
+		if err := attachRecurringDelegation(ctx, tx, targetID, event.Wallet, event.VaultPubkey, authority); err != nil {
+			return err
+		}
+		// A changed policy left the target pending; only a control check makes it
+		// active again.
+		return upsertAutodepositReconciliationRequest(ctx, tx, targetID, slot)
 	})
 }
 
@@ -619,18 +632,34 @@ func (s *Store) RecordPolicyRemoval(ctx context.Context, event PolicyRemovalInpu
 				}
 			}
 		}
+		if _, err := tx.Exec(ctx, `
+            UPDATE loyal_yield.balance_sweep_policies
+            SET active = FALSE,
+                closed_at = COALESCE(closed_at, now()),
+                close_signature = COALESCE(close_signature, $2),
+                close_slot = COALESCE(close_slot, $1),
+                last_seen_at = now(),
+                last_seen_slot = GREATEST(last_seen_slot, $1),
+                last_seen_signature = $2
+            WHERE policy_account = $3
+              AND settings = $4
+              AND authority = $5
+              AND active`, slot, event.Signature, event.PolicyAccount, event.Settings, event.Authority); err != nil {
+			return err
+		}
+		// Squads never uses a policy seed twice, so a removal closes the record
+		// even when a control check has already seen a later slot.
 		_, err = tx.Exec(ctx, `
             WITH closed_target AS (
             UPDATE loyal_yield.balance_sweep_targets
             SET chain_status = 'closed',
                 chain_observation_slot = GREATEST(chain_observation_slot, $1),
                 last_seen_at = now(),
-                last_seen_slot = $1,
+                last_seen_slot = GREATEST(last_seen_slot, $1),
                 last_seen_signature = $2
             WHERE policy_account = $3
               AND settings = $4
               AND authority = $5
-              AND $1 >= chain_observation_slot
               AND chain_status <> 'closed'
             RETURNING id
             ), canceled_slots AS (
@@ -837,6 +866,12 @@ func attachRecurringDelegation(ctx context.Context, tx pgx.Tx, targetID int64, w
           AND fact.slot >= COALESCE(target.recurring_delegation_confirmed_slot, 0)
           AND (target.recurring_delegation, target.recurring_delegation_nonce)
               IS DISTINCT FROM (fact.recurring_delegation, fact.nonce)
+          -- A delegation outlives a policy the owner removed without closing it.
+          -- It stays with that closed record; the new setup brings its own.
+          AND NOT EXISTS (
+              SELECT 1 FROM loyal_yield.balance_sweep_targets AS holder
+              WHERE holder.recurring_delegation = fact.recurring_delegation AND holder.id <> target.id
+          )
         RETURNING target.chain_status, fact.slot`, targetID, wallet, vault, authority).Scan(&status, &slot)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
