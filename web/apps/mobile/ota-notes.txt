@@ -1,1 +1,1 @@
-Show realized APY for Earn and Earn MAX across wallet cards, badges, and APY charts.
+Wallet sign-in no longer gets stuck: if something fails, the app now tells you why and lets you retry. Deposits finish the required security update when it's needed.
