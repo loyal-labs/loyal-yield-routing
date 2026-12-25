@@ -26,6 +26,7 @@ import {
   confirmEarnDeposit,
   confirmEarnPolicy,
   EarnApiError,
+  fetchEarnState,
   prepareEarnDeposit,
   prepareEarnPolicy,
 } from "./earn-api";
@@ -56,6 +57,10 @@ type DepositStageName = "policy" | "policy-finalize" | "deposit";
 
 const NO_ELIGIBLE_RESERVE_ATTEMPTS = 4;
 const NO_ELIGIBLE_RESERVE_DELAY_MS = 2_000;
+const ROTATION_REREAD_ATTEMPTS = 4;
+const ROTATION_REREAD_DELAY_MS = 2_000;
+const ROTATION_NOT_VISIBLE_MESSAGE =
+  "Earn is still applying your security update. Try the deposit again in a minute. No USDC was deposited yet.";
 const CONFIRM_ATTEMPTS = 3;
 const POLICY_CONFIRMED_BUT_NOT_RECORDED_MESSAGE =
   "Earn setup is confirmed, but Earn is still updating. Refresh Earn, then continue this deposit. No USDC was deposited yet.";
@@ -180,6 +185,90 @@ async function prepareDeposit(args: {
       );
     }
   }
+}
+
+// The server refuses to build a deposit on outdated Earn policies and names the
+// change the owner has to sign first. Store builds have no other way to sign
+// it, so a deposit must not dead-end here. Each change is signed at most once.
+async function prepareWithCurrentPolicies(
+  args: Parameters<typeof prepareDeposit>[0],
+  flow: LifecycleFlow<"earn.deposit">,
+): Promise<SmartAccountPreparedEarnUsdcDeposit> {
+  let rotated = false;
+  let updated = false;
+  let rereads = 0;
+  for (;;) {
+    try {
+      return await prepareDeposit(args);
+    } catch (error) {
+      const code =
+        !rotated && (await isRotationUnfinished(error, args.signer))
+          ? "earn_policy_rotation_required"
+          : error instanceof EarnApiError
+            ? error.code
+            : undefined;
+      if (code === "earn_policy_rotation_required" && !rotated) {
+        // Policies name a retired router key. Resolves without a signature when
+        // the server finds nothing left to rotate.
+        rotated = true;
+        console.log("[earn-deposit] policies name a retired signer; rotating");
+        await signPolicyChange(flow, () =>
+          executeEarnPolicyRotation(args.signer),
+        );
+      } else if (code === "earn_policy_update_required" && !updated) {
+        updated = true;
+        console.log("[earn-deposit] route policy predates Token-2022; updating");
+        await signPolicyChange(flow, () => runEarnPolicyUpdate(args.signer));
+      } else if (code === "earn_policy_rotation_required") {
+        // The rotation landed, but the server's RPC node has not seen it yet.
+        // Signing a second one would be wrong, so only read again.
+        if (rereads >= ROTATION_REREAD_ATTEMPTS) {
+          throw new EarnApiError(
+            ROTATION_NOT_VISIBLE_MESSAGE,
+            code,
+            (error as EarnApiError).status,
+          );
+        }
+        rereads += 1;
+        await new Promise((resolve) =>
+          setTimeout(resolve, ROTATION_REREAD_DELAY_MS),
+        );
+      } else {
+        throw error;
+      }
+    }
+  }
+}
+
+// A rotation that stopped halfway normally resumes inside the deposit itself.
+// If another policy was created in between, the server cannot do that and fails
+// with a plain server error, while Earn state still reports the rotation as owed.
+async function isRotationUnfinished(
+  error: unknown,
+  signer: Signer,
+): Promise<boolean> {
+  if (!(error instanceof EarnApiError) || (error.status ?? 0) < 500) {
+    return false;
+  }
+  try {
+    const state = await fetchEarnState(signer.publicKey.toBase58());
+    return state.policyRotationRequired === true;
+  } catch {
+    return false;
+  }
+}
+
+async function signPolicyChange(
+  flow: LifecycleFlow<"earn.deposit">,
+  run: () => Promise<unknown>,
+): Promise<void> {
+  try {
+    await run();
+  } catch (error) {
+    flow.failFrom("policy", error);
+    throw error;
+  }
+  flow.observe("policy");
 }
 
 async function signSendAndConfirmDeposit(args: {
@@ -311,33 +400,10 @@ async function runEarnDeposit(
   const amountRaw = usdToStableRaw(args.amountUsd);
   await ensureEarnSession(args.signer);
 
-  const prepare = () =>
-    prepareDeposit({
-      signer: args.signer,
-      amountRaw,
-      mint: args.mint,
-      flowId: flow.flowId,
-    });
-  let prepared: SmartAccountPreparedEarnUsdcDeposit;
-  try {
-    prepared = await prepare();
-  } catch (error) {
-    if (!(error instanceof EarnApiError)) {
-      throw error;
-    }
-    if (error.code === "earn_policy_rotation_required") {
-      // Policies name a retired router key; the home screen's security update
-      // normally handles this first, but a deposit must not dead-end on it.
-      console.log("[earn-deposit] policies name a retired signer; rotating");
-      await executeEarnPolicyRotation(args.signer);
-    } else if (error.code === "earn_policy_update_required") {
-      console.log("[earn-deposit] route policy predates Token-2022; updating");
-      await runEarnPolicyUpdate(args.signer);
-    } else {
-      throw error;
-    }
-    prepared = await prepare();
-  }
+  const prepared = await prepareWithCurrentPolicies(
+    { signer: args.signer, amountRaw, mint: args.mint, flowId: flow.flowId },
+    flow,
+  );
   if (!prepared.policySetupPrepared) {
     flow.setVariant("top_up");
   }
