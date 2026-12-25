@@ -17,6 +17,8 @@ jest.mock(
   { virtual: true },
 );
 
+jest.mock("@/services/observability", () => ({ startLifecycleFlow: jest.fn() }));
+
 import { getWalletSigner } from "@/lib/solana/wallet/wallet-details";
 import { fetchFundingLaunch } from "../funding-api";
 

@@ -15,10 +15,15 @@ import {
   executeMobileEarnMax,
   type MobileEarnMaxOperation,
 } from "@/lib/solana/earn/mobile-earn-max";
-import { deliberateSession } from "@/lib/solana/earn/earn-session";
+import {
+  deliberateSession,
+  isEarnSignInFailure,
+} from "@/lib/solana/earn/earn-session";
 import { getSolanaEnv } from "@/lib/solana/rpc/connection";
 import { isWalletUnlocked, useWallet } from "@/lib/wallet/wallet-provider";
 import { fetchEarnMax } from "@/services/api";
+
+const UPDATE_FAILED = "Unable to update Earn MAX.";
 
 const NO_ACTIVITY: EarnMaxActivity = {
   earnings: null,
@@ -40,6 +45,9 @@ function useModel() {
     activity: EarnMaxActivity;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Kept apart from `error`: polls keep failing without a session and must not
+  // replace the reason the owner's own sign-in failed.
+  const [signInError, setSignInError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const locked = useRef(false);
   const readVersion = useRef(0);
@@ -47,8 +55,17 @@ function useModel() {
   const refresh = useCallback(
     async (options?: { signIn?: boolean }) => {
       if (!key || getSolanaEnv() !== "mainnet") return false;
-      if (options?.signIn && signerRef.current)
-        await deliberateSession(signerRef.current);
+      if (options?.signIn && signerRef.current) {
+        try {
+          await deliberateSession(signerRef.current);
+        } catch (e) {
+          if (current.current === key) {
+            setSignInError(isEarnSignInFailure(e) ? e.message : UPDATE_FAILED);
+          }
+          return false;
+        }
+        if (current.current === key) setSignInError(null);
+      }
       const version = ++readVersion.current;
       const isCurrent = () =>
         current.current === key && readVersion.current === version;
@@ -64,12 +81,13 @@ function useModel() {
             activity: activity ?? NO_ACTIVITY,
           });
           setError(null);
+          setSignInError(null);
           return true;
         }
       } catch (e) {
         if (isCurrent()) {
           setError(
-            e instanceof Error ? e.message : "Unable to update Earn MAX."
+            e instanceof Error ? e.message : UPDATE_FAILED
           );
         }
       } finally {
@@ -83,6 +101,7 @@ function useModel() {
     readVersion.current += 1;
     setData(null);
     setError(null);
+    setSignInError(null);
     setLoadedKey(null);
     void refresh();
     const timer = setInterval(() => {
@@ -147,7 +166,8 @@ function useModel() {
     }),
     summary: visible?.summary ?? null,
     activity: visible?.activity ?? null,
-    error,
+    error: signInError ?? error,
+    signInError,
     busy,
     refresh,
     run,

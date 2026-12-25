@@ -7,7 +7,11 @@ import { Platform, TurboModuleRegistry } from "react-native";
 import { env } from "@/config/env";
 
 import { WalletRejectedError } from "./rejection";
-import { adoptWalletReturnedTransaction, type Signer } from "./signer";
+import {
+  adoptWalletReturnedTransaction,
+  type Signer,
+  type WalletStep,
+} from "./signer";
 import {
   clearMwaAccount,
   sanitizeMwaWalletUriBase,
@@ -198,7 +202,9 @@ export class MwaSigner implements Signer {
   public walletUriBase?: string;
 
   constructor(
-    public authToken: string,
+    // Null once the wallet refused it: the next request asks the wallet to
+    // connect again instead of presenting the dead token forever.
+    public authToken: string | null,
     publicKeyBase58: string,
     readonly label?: string,
     walletUriBase?: string,
@@ -207,12 +213,17 @@ export class MwaSigner implements Signer {
     this.walletUriBase = sanitizeMwaWalletUriBase(walletUriBase);
   }
 
-  async signMessage(bytes: Uint8Array): Promise<Uint8Array> {
-    const [signed] = await this.withWallet((wallet) =>
-      wallet.signMessages({
-        addresses: [toBase64Address(this.publicKey)],
-        payloads: [bytes],
-      }),
+  async signMessage(
+    bytes: Uint8Array,
+    onStep?: (step: WalletStep) => void,
+  ): Promise<Uint8Array> {
+    const [signed] = await this.withWallet(
+      (wallet) =>
+        wallet.signMessages({
+          addresses: [toBase64Address(this.publicKey)],
+          payloads: [bytes],
+        }),
+      onStep,
     );
     if (!signed) throw new Error("Wallet returned no signed message.");
     // MWA wallets return the signed payload — the message with the 64-byte
@@ -252,6 +263,7 @@ export class MwaSigner implements Signer {
 
   private async withWallet<T>(
     op: (wallet: Web3MobileWallet) => Promise<T>,
+    onStep?: (step: WalletStep) => void,
   ): Promise<T> {
     const { transact } = await getMwa();
     // Set once the wallet session is open — `transact` only runs the callback
@@ -261,7 +273,9 @@ export class MwaSigner implements Signer {
     try {
       const runSession = async (wallet: Web3MobileWallet) => {
         sessionEstablished = true;
+        onStep?.("connected");
         await this.reauthorize(wallet);
+        onStep?.("authorized");
         return op(wallet);
       };
       return this.walletUriBase
@@ -283,15 +297,23 @@ export class MwaSigner implements Signer {
         // to `request_failed` — naming an HTTP failure for a call that never
         // reached the network, and leaving the stale token in place so every
         // retry failed identically (ASK-1872 follow-up).
-        throw await forgetWalletAuthorization(
-          clearMwaAccount,
-          "authorization_expired",
-          errorCodeOf(error),
-          error,
-        );
+        throw await this.forgetAuthorization("authorization_expired", error);
       }
       throw toWalletSessionError(error, sessionEstablished) ?? error;
     }
+  }
+
+  private forgetAuthorization(
+    failure: "authorization_expired" | "account_mismatch",
+    cause?: unknown,
+  ): Promise<WalletSessionError> {
+    this.authToken = null;
+    return forgetWalletAuthorization(
+      clearMwaAccount,
+      failure,
+      errorCodeOf(cause),
+      cause,
+    );
   }
 
   private async reauthorize(wallet: Web3MobileWallet): Promise<void> {
@@ -300,24 +322,20 @@ export class MwaSigner implements Signer {
       result = await wallet.authorize({
         identity: APP_IDENTITY,
         chain: MWA_CHAIN,
-        auth_token: this.authToken,
+        ...(this.authToken === null ? {} : { auth_token: this.authToken }),
       });
     } catch (error) {
       if (!isDeadAuthorization(error)) throw error;
-      throw await forgetWalletAuthorization(
-        clearMwaAccount,
-        "authorization_expired",
-        errorCodeOf(error),
-        error,
-      );
+      if (this.authToken === null) {
+        // Nothing was presented, so the same code means the user declined to
+        // connect rather than a revoked authorization.
+        throw new WalletRejectedError(SIGNING_DECLINED_MESSAGE);
+      }
+      throw await this.forgetAuthorization("authorization_expired", error);
     }
     const base64Address = toBase64Address(this.publicKey);
     if (!result.accounts.some((a) => a.address === base64Address)) {
-      throw await forgetWalletAuthorization(
-        clearMwaAccount,
-        "account_mismatch",
-        undefined,
-      );
+      throw await this.forgetAuthorization("account_mismatch");
     }
     const nextWalletUriBase =
       sanitizeMwaWalletUriBase(result.wallet_uri_base) ?? this.walletUriBase;

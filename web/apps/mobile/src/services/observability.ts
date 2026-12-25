@@ -37,6 +37,10 @@ import {
 } from "@/services/device-identity";
 
 const REPORT_TIMEOUT_MS = 1250;
+// Flow events are how a stuck sign-in or deposit gets diagnosed, and the
+// phones that get stuck are the slow ones: a fresh TLS connection through a
+// VPN alone can outlast the default limit.
+const LIFECYCLE_REPORT_TIMEOUT_MS = 10_000;
 const DEDUP_WINDOW_MS = 5000;
 const DEDUP_MAX_ENTRIES = 128;
 
@@ -158,10 +162,11 @@ function isDuplicate(envelope: MobileErrorEnvelope): boolean {
 
 export async function postObservabilityJson(
   path: string,
-  payload: unknown
+  payload: unknown,
+  timeoutMs: number = REPORT_TIMEOUT_MS
 ): Promise<void> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), REPORT_TIMEOUT_MS);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const headers: Record<string, string> = {
@@ -260,6 +265,7 @@ export function initObservability(): void {
 type LifecycleVariantMap = {
   "earn_max.vault": "deposit" | "request_withdrawal" | "claim";
   "auth.sign_in":
+    | "auto_reauth"
     | "seed_vault"
     | "wallet_adapter"
     | "import_wallet"
@@ -282,7 +288,10 @@ type LifecycleStageMap = {
   "auth.sign_in":
     | "intent"
     | "wallet_connect"
+    | "signer_ready"
     | "challenge"
+    | "wallet_approval"
+    | "backend_session_valid"
     | "completion"
     | "ui_commit";
   "earn.deposit":
@@ -333,6 +342,7 @@ const LIFECYCLE_ERROR_DETAILS: readonly LifecycleErrorDetail[] = [
 export type { LifecycleErrorDetail };
 
 export type LifecycleDiagnostics = {
+  authProofKind?: "siws" | "message";
   autodepositCloseRequired?: boolean;
   chainState?: "not_submitted" | "submitted" | "confirmed" | "failed";
   cleanupRequired?: boolean;
@@ -421,6 +431,22 @@ export function mapLifecycleErrorCode(error: unknown): LifecycleErrorCode {
   return "unexpected_error";
 }
 
+// Native MWA rejection codes (wallet-session-error.ts) onto the contract's
+// `mwa_*` tokens, so "the wallet never connected" can be told apart from "it
+// connected and then went quiet".
+const MWA_ERROR_DETAILS = new Map<unknown, LifecycleErrorDetail>([
+  ["EUNSPECIFIED", "mwa_unspecified"],
+  ["ERROR_WALLET_NOT_FOUND", "mwa_wallet_not_found"],
+  ["ERROR_SESSION_TIMEOUT", "mwa_session_timeout"],
+  ["Timed out waiting for response", "mwa_session_timeout"],
+  [
+    "Timed out waiting for local association to be ready",
+    "mwa_association_timeout",
+  ],
+  ["ERROR_SESSION_CLOSED", "mwa_session_closed"],
+  ["Failed to end session", "mwa_end_session_failed"],
+]);
+
 function declaredErrorDetail(value: unknown): LifecycleErrorDetail | undefined {
   return LIFECYCLE_ERROR_DETAILS.includes(value as LifecycleErrorDetail)
     ? (value as LifecycleErrorDetail)
@@ -436,6 +462,9 @@ export function mapLifecycleErrorDetail(
       : undefined
   );
   if (carried) return carried;
+  if (isWalletSessionError(error)) {
+    return MWA_ERROR_DETAILS.get(error.walletCode);
+  }
   if (error instanceof Error && error.name === "FetchTimeoutError") {
     return "request_timeout";
   }
@@ -529,7 +558,11 @@ export function startLifecycleFlow<F extends LifecycleFlowName>(args: {
       ) {
         terminal = true;
       }
-      void postObservabilityJson("/api/observability/events", envelope);
+      void postObservabilityJson(
+        "/api/observability/events",
+        envelope,
+        LIFECYCLE_REPORT_TIMEOUT_MS
+      );
     } catch {
     }
   };

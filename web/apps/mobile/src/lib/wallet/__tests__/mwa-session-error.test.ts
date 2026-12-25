@@ -291,6 +291,61 @@ describe("MWA session error classification", () => {
       expect(clearMwaAccount).toHaveBeenCalledTimes(1);
     });
 
+    // Presenting the refused token again would fail the same way forever.
+    it("asks the wallet to connect again on the next request", async () => {
+      const signature = new Uint8Array(64).fill(7);
+      const authorize = jest
+        .fn()
+        .mockRejectedValueOnce(plainCodedError(-1))
+        .mockResolvedValueOnce({
+          accounts: [
+            {
+              address: Buffer.from(new PublicKey(publicKey).toBytes()).toString(
+                "base64",
+              ),
+            },
+          ],
+          auth_token: "new-token",
+        });
+      mockTransact.mockImplementation(
+        async (callback: (wallet: unknown) => unknown) =>
+          callback({ authorize, signMessages: async () => [signature] }),
+      );
+      const mwa = signer();
+      const steps: string[] = [];
+
+      expect(await failureOf(mwa.signMessage(new Uint8Array([1])))).toMatchObject(
+        { failure: "authorization_expired" },
+      );
+      await expect(
+        mwa.signMessage(new Uint8Array([1]), (step) => steps.push(step)),
+      ).resolves.toEqual(signature);
+
+      expect(authorize.mock.calls[0][0]).toMatchObject({ auth_token: authToken });
+      expect(authorize.mock.calls[1][0]).not.toHaveProperty("auth_token");
+      expect(storeMwaAccount).toHaveBeenCalledWith(
+        expect.objectContaining({ authToken: "new-token", publicKey }),
+      );
+      expect(steps).toEqual(["connected", "authorized"]);
+    });
+
+    it("treats a declined reconnect as a decline", async () => {
+      mockTransact.mockImplementation(
+        async (callback: (wallet: unknown) => unknown) =>
+          callback({
+            authorize: async () => {
+              throw plainCodedError(-1);
+            },
+          }),
+      );
+      const mwa = signer();
+      await failureOf(mwa.signMessage(new Uint8Array([1])));
+
+      expect(await failureOf(mwa.signMessage(new Uint8Array([1])))).toBeInstanceOf(
+        WalletRejectedError,
+      );
+    });
+
     it("classifies a reauthorized account mismatch and preserves recovery", async () => {
       const otherPublicKey = PublicKey.unique();
       mockTransact.mockImplementation(

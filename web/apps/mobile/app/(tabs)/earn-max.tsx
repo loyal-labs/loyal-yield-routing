@@ -29,6 +29,7 @@ export default function EarnMaxScreen() {
     controls,
     run,
     error,
+    signInError,
     refresh,
     hasLoaded,
     supported,
@@ -103,7 +104,7 @@ export default function EarnMaxScreen() {
             style={{ paddingHorizontal: 16, paddingVertical: 8 }}
           >
             <Text style={{ color: "#F9363C" }}>
-              Unable to update Earn MAX. Tap to retry.
+              {signInError ?? "Unable to update Earn MAX."} Tap to retry.
             </Text>
           </Pressable>
         )}

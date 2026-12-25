@@ -1,7 +1,10 @@
 import type { Referrals } from "@loyal-labs/api";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { deliberateSession } from "@/lib/solana/earn/earn-session";
+import {
+  deliberateSession,
+  isEarnSignInFailure,
+} from "@/lib/solana/earn/earn-session";
 import { isWalletUnlocked, useWallet } from "@/lib/wallet/wallet-provider";
 import { fetchReferrals, ReferralsApiError } from "@/services/api";
 
@@ -17,6 +20,7 @@ export function useReferrals() {
   const [data, setData] = useState<Referrals | null>(null);
   const [failed, setFailed] = useState(false);
   const [authRequired, setAuthRequired] = useState(false);
+  const [signInError, setSignInError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   const refresh = useCallback(
@@ -38,13 +42,17 @@ export function useReferrals() {
           setData(next);
           setFailed(false);
           setAuthRequired(false);
+          setSignInError(null);
         }
       } catch (err) {
         if (isCurrent()) {
+          const signInFailed = isEarnSignInFailure(err);
           setFailed(true);
           setAuthRequired(
-            err instanceof ReferralsApiError && err.status === 401,
+            signInFailed ||
+              (err instanceof ReferralsApiError && err.status === 401),
           );
+          if (signInFailed) setSignInError(err.message);
         }
       } finally {
         if (isCurrent()) {
@@ -60,8 +68,9 @@ export function useReferrals() {
     setData(null);
     setFailed(false);
     setAuthRequired(false);
+    setSignInError(null);
     void refresh();
   }, [refresh]);
 
-  return { data, failed, authRequired, loading, refresh };
+  return { data, failed, authRequired, signInError, loading, refresh };
 }

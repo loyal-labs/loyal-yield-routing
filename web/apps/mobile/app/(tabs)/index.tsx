@@ -124,6 +124,7 @@ export default function WalletScreen() {
     isLoading: isEarnLoading,
     hasLoaded: earnLoaded,
     error: earnError,
+    needsSignIn: earnNeedsSignIn,
     refreshEarnPosition,
   } = useEarnPosition(walletAddress, signer);
   const earnLoading = walletAddress != null && (isEarnLoading || !earnLoaded);
@@ -536,7 +537,10 @@ export default function WalletScreen() {
             <WalletCategoryGrid
               earnUsd={earnUsd}
               earnLoading={earnLoading}
-              earnError={earnError}
+              // Two lines fit here; the Earn screen shows the full reason.
+              earnError={
+                earnNeedsSignIn ? "Sign in to view your balance." : earnError
+              }
               earnApyBps={earnApyBps}
               earnMaxUsd={earnMaxUsd}
               earnMaxLoading={walletAddress != null && !earnMaxLoaded}

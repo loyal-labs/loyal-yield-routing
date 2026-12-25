@@ -507,7 +507,7 @@ function ActiveReferralsView({
 
 export function InviteScreen() {
   const insets = useSafeAreaInsets();
-  const { data, failed, authRequired, refresh } = useReferrals();
+  const { data, failed, authRequired, signInError, refresh } = useReferrals();
   const [isRefreshing, setIsRefreshing] = useState(false);
   const hasMountedRef = useRef(false);
 
@@ -548,7 +548,7 @@ export function InviteScreen() {
         >
           <Text style={styles.errorMessage}>
             {authRequired
-              ? REFERRAL_COPY.signInRequired
+              ? signInError ?? REFERRAL_COPY.signInRequired
               : REFERRAL_COPY.unavailable}
           </Text>
           <Pressable

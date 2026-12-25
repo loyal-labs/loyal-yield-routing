@@ -35,7 +35,7 @@ const WALLET_SESSION_MESSAGES: Record<WalletSessionFailure, string> = {
   account_mismatch:
     "Wallet authorization is no longer valid. Reset your wallet in Settings and reconnect your wallet.",
   authorization_expired:
-    "Wallet authorization is no longer valid. Reset your wallet in Settings and reconnect your wallet.",
+    "Your wallet app no longer recognizes Loyal. Try again and approve the connection. If that fails, reset your wallet in Settings and reconnect your wallet.",
   connection_failed:
     "Couldn't reach your wallet app. Open it once so it's running, then try again.",
   signing_failed:
@@ -49,10 +49,9 @@ const WALLET_SESSION_MESSAGES: Record<WalletSessionFailure, string> = {
 export class WalletSessionError extends Error {
   readonly failure: WalletSessionFailure;
   /**
-   * The wallet backend's own code, kept for local logs only. Telemetry cannot
-   * carry it yet: the ingest rejects envelopes with unknown keys, so until the
-   * backend contract gains a field for it the failure discriminant above is
-   * what reaches ClickStack.
+   * The wallet backend's own code. Telemetry never carries it verbatim: known
+   * MWA codes become an `mwa_*` error detail (services/observability.ts), and
+   * everything else is described by the failure discriminant above.
    */
   readonly walletCode?: string | number;
 

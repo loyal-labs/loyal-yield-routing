@@ -16,6 +16,8 @@ jest.mock(
   { virtual: true },
 );
 
+jest.mock("@/services/observability", () => ({ startLifecycleFlow: jest.fn() }));
+
 import { exchangePrivySession } from "@/lib/wallet/privy-session";
 import type { Signer } from "@/lib/wallet/signer";
 

@@ -13,7 +13,10 @@ import {
   fetchEarnState,
   type EarnStateResponse,
 } from "@/lib/solana/earn/earn-api";
-import { deliberateSession } from "@/lib/solana/earn/earn-session";
+import {
+  deliberateSession,
+  isEarnSignInFailure,
+} from "@/lib/solana/earn/earn-session";
 import { getConnection, getSolanaEnv } from "@/lib/solana/rpc/connection";
 import type { Signer } from "@/lib/wallet/signer";
 
@@ -47,6 +50,10 @@ function reconcileBalance(
       : null;
   }
   return { ...position, currentTotalAmountRaw: liveTotalRaw };
+}
+
+function isUnauthenticated(error: unknown): boolean {
+  return error instanceof EarnApiError && error.status === 401;
 }
 
 function toRpcPolicy(policy: EarnStatePolicy): EarnRpcPolicyMetadata {
@@ -183,7 +190,13 @@ export function useEarnPosition(
           walletRef.current === walletAddress
         ) {
           console.error("Failed to fetch Earn position", error);
-          setError(error);
+          // A background refresh only learns that there is still no session;
+          // keep showing why the owner's own sign-in failed.
+          setError((shown: unknown) =>
+            isUnauthenticated(error) && isEarnSignInFailure(shown)
+              ? shown
+              : error
+          );
         }
         if (options?.throwOnError) {
           throw error;
@@ -221,17 +234,19 @@ export function useEarnPosition(
   }, [walletAddress, refreshEarnPosition]);
 
   const hasLoaded = walletAddress !== null && loadedWallet === walletAddress;
+  const signInFailure = isEarnSignInFailure(error) ? error.message : null;
   const needsSignIn =
-    hasLoaded && error instanceof EarnApiError && error.status === 401;
+    hasLoaded && (signInFailure !== null || isUnauthenticated(error));
   return {
     position: hasLoaded ? position : null,
     holdings: hasLoaded ? holdings : [],
     policyMissing: hasLoaded && policyMissing,
     error:
       hasLoaded && error
-        ? needsSignIn
-          ? "Sign in to view your balance."
-          : "Couldn't load your Earn balance."
+        ? signInFailure ??
+          (needsSignIn
+            ? "Sign in to view your balance."
+            : "Couldn't load your Earn balance.")
         : null,
     needsSignIn,
     isLoading,

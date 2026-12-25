@@ -8,6 +8,9 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { isPrivyConfigured } from "@/components/wallet/PrivyProviderRoot";
 import { fundingRequest } from "@/features/receive/funding-api";
 import { withTapHaptic } from "@/lib/haptics";
+import { isConnectionFailure } from "@/lib/network/connection-failure";
+import { FetchTimeoutError } from "@/lib/network/fetch-with-timeout";
+import { isEarnSignInFailure } from "@/lib/solana/earn/earn-session";
 import { getSolanaEnv, onSolanaEnvChange } from "@/lib/solana/rpc/connection";
 import { isWalletUnlocked, useWallet } from "@/lib/wallet/wallet-provider";
 
@@ -50,11 +53,15 @@ function IncomingRoute({
   const { wallets } = useEmbeddedEthereumWallet();
   const [route, setRoute] = useState<EvmDepositAddressResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
   const [retry, refresh] = useReducer((n: number) => n + 1, 0);
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
     let reading = false;
+    // Why the owner's own sign-in failed. Polls only learn that there is still
+    // no session and must not replace it.
+    let signInFailure: string | null = null;
     async function discover(interactive = false) {
       if (
         reading ||
@@ -64,6 +71,7 @@ function IncomingRoute({
       )
         return;
       reading = true;
+      setChecking(interactive);
       try {
         // This GET enforces the launch gate and never creates a deposit address.
         const deposit = await fundingRequest<EvmDepositAddressResponse>(
@@ -74,16 +82,22 @@ function IncomingRoute({
         if (!signal.aborted) {
           setRoute(deposit);
           setError(null);
+          signInFailure = null;
         }
       } catch (e) {
         if (signal.aborted) return;
         const failure = e as { code?: string; status?: number };
         if (failure.status === 401 || failure.status === 403) setRoute(null);
+        if (isEarnSignInFailure(e)) signInFailure = e.message;
         if (failure.code === "not_open") setError(null);
-        else if (failure.status === 401) setError("Authorize your wallet to check incoming transfers.");
+        else if (failure.status === 401 || signInFailure)
+          setError(signInFailure ?? "Authorize your wallet to check incoming transfers.");
+        else if (e instanceof FetchTimeoutError || isConnectionFailure(e))
+          setError("Couldn't reach Loyal. Check your connection or VPN, then try again.");
         else setError(e instanceof Error ? e.message : "Could not check incoming transfers.");
       } finally {
         reading = false;
+        if (!signal.aborted) setChecking(false);
       }
     }
     void discover(retry > 0);
@@ -113,7 +127,11 @@ function IncomingRoute({
   return error ? (
     <View style={styles.card}>
       <Text style={styles.body}>{error}</Text>
-      <Action label="Retry incoming transfers" onPress={withTapHaptic(refresh)} />
+      <Action
+        label={checking ? "Checking incoming transfers…" : "Retry incoming transfers"}
+        disabled={checking}
+        onPress={withTapHaptic(refresh)}
+      />
     </View>
   ) : null;
 }

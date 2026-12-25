@@ -247,6 +247,14 @@ opening the screen and foreground polling never prompt other signers.
 Earn balance errors show an explicit Sign in action instead of an empty position;
 Home also hides an incomplete portfolio total. Manual Home refresh and Earn retry
 can request the wallet signature, and a declined signature can be retried immediately.
+An Earn sign-in always ends: the wallet has two minutes, or 15 seconds once the owner
+is back in the app, and the server has 20 seconds. Owner-started sign-ins reject with
+the reason, which the screen shows next to its retry; an approval the server never
+answered is resent for four minutes without opening the wallet again. A wallet that
+no longer honors its authorization is asked to connect again on the next attempt.
+Each owner-started attempt reports `auth.sign_in` / `auto_reauth`; the failed stage is
+the step it was waiting on: `wallet_connect`, `signer_ready` (reauthorization),
+`wallet_approval` (signature) or `backend_session_valid` (server).
 Background mint failures retain their cooldown. Position-load failures, including
 partial API responses, never establish a zero balance.
 The Earn MAX retry tap also signs in once. Both screens
