@@ -13,7 +13,9 @@ import (
 	"github.com/solana-foundation/solana-go/v2"
 
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/chain"
+	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/earncatalog"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/earnprep"
+	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/programs/spl"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/programs/squads"
 )
 
@@ -41,6 +43,38 @@ func isAutodepositPolicy(account *chain.Account) bool {
 	return true
 }
 
+// canonicalAutodepositRules returns the rules Loyal gives every Autodeposit:
+// pull the wallet's own USDC, within the owner's limit, into this account's own
+// Earn vault. It refuses installed rules that say anything else, because the
+// owner is about to sign them again for the current router key.
+func canonicalAutodepositRules(account EarnAccount, installed []squads.InstructionConstraintView) ([]squads.InstructionConstraintView, error) {
+	if len(installed) != 1 || len(installed[0].AccountConstraints) == 0 {
+		return nil, errors.New("Autodeposit policy is not a single transfer")
+	}
+	var limit uint64
+	for _, rule := range installed[0].AccountConstraints[0].AccountData {
+		if rule.DataOffset == earncatalog.DelegationPerPeriodOffset {
+			limit = rule.DataValue.U64
+		}
+	}
+	mint := earnUSDCMint(account.Cluster)
+	walletATA, err := spl.AssociatedTokenAddress(account.Wallet, mint, solana.TokenProgramID)
+	if err != nil {
+		return nil, err
+	}
+	vaultATA, err := spl.AssociatedTokenAddress(account.Vault, mint, solana.TokenProgramID)
+	if err != nil {
+		return nil, err
+	}
+	canonical := []squads.InstructionConstraintView{autodepositCanonicalTransferConstraint(
+		autodepositSetupInput{AmountPerPeriodRaw: limit, WalletAddress: account.Wallet.String()},
+		autodepositSubscriptionEventAuthority(), account.Vault, autodepositSubscriptionAuthority(account.Wallet, mint), walletATA, vaultATA, mint)}
+	if !squads.ConstraintsEqual(installed, canonical) {
+		return nil, errors.New("Autodeposit policy allows something other than the wallet's own Autodeposit")
+	}
+	return canonical, nil
+}
+
 // buildAutodepositUpdate rebuilds the installed policy for policySigner. It
 // refuses a policy with anything the rebuilt one would not carry over.
 func buildAutodepositUpdate(account EarnAccount, policySigner solana.PublicKey, installed *chain.Account) (*autodepositUpdate, error) {
@@ -52,7 +86,11 @@ func buildAutodepositUpdate(account EarnAccount, policySigner solana.PublicKey, 
 		decoded.Full == nil || decoded.Full.PreHook || decoded.Full.PostHook || decoded.Full.HasExpiration || len(decoded.Full.Payload.SpendingLimits) > 0 {
 		return nil, errors.New("Autodeposit policy has terms an update would drop")
 	}
-	ix, err := squads.PolicyUpdate(account.Settings, account.Wallet, installed.Key, policySigner, earnprep.EarnVaultIndex, decoded.Constraints)
+	rules, err := canonicalAutodepositRules(account, decoded.Constraints)
+	if err != nil {
+		return nil, err
+	}
+	ix, err := squads.PolicyUpdate(account.Settings, account.Wallet, installed.Key, policySigner, earnprep.EarnVaultIndex, rules)
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +102,7 @@ func buildAutodepositUpdate(account EarnAccount, policySigner solana.PublicKey, 
 		return nil, fmt.Errorf("Autodeposit policy update takes %d bytes", length)
 	}
 	return &autodepositUpdate{policy: installed.Key, instruction: ix, packetLength: length, cost: rotationCost{
-		policySpace:    policySpace(len(ix.Data)+policySpaceOverUpdate, decoded.Constraints),
+		policySpace:    policySpace(len(ix.Data)+policySpaceOverUpdate, rules),
 		policyLamports: installed.Lamports,
 	}}, nil
 }
@@ -77,7 +115,7 @@ func (h earnRoutes) rotationAutodeposit(ctx context.Context, account EarnAccount
 	if !slices.ContainsFunc(state.retired, func(entry retiredPolicyAccount) bool { return entry.autodeposit }) {
 		return nil, nil
 	}
-	current, err := h.currentAutodepositPolicy(ctx, account)
+	current, err := h.currentAutodepositPolicies(ctx, account)
 	if err != nil {
 		slog.Warn("earn policy rotation cannot read Autodeposit", "settings", account.Settings.String(), "error", err)
 		return nil, earnError(http.StatusServiceUnavailable, "autodeposit_state_unavailable",
@@ -86,40 +124,45 @@ func (h earnRoutes) rotationAutodeposit(ctx context.Context, account EarnAccount
 	return carryAutodeposit(account, h.PolicySigner, state, current)
 }
 
-func carryAutodeposit(account EarnAccount, policySigner solana.PublicKey, state earnPolicyRotationState, current string) (*autodepositUpdate, error) {
+func carryAutodeposit(account EarnAccount, policySigner solana.PublicKey, state earnPolicyRotationState, current []string) (*autodepositUpdate, error) {
+	var carried *autodepositUpdate
 	for _, entry := range state.retired {
-		if !entry.autodeposit || entry.address.String() != current {
+		if !entry.autodeposit || !slices.Contains(current, entry.address.String()) {
 			continue
 		}
 		index := slices.IndexFunc(state.accounts, func(installed *chain.Account) bool { return installed != nil && installed.Key == entry.address })
 		update, err := buildAutodepositUpdate(account, policySigner, state.accounts[index])
+		if err == nil && carried != nil {
+			err = errors.New("wallet has more than one Autodeposit on record")
+		}
 		if err != nil {
-			slog.Error("earn policy rotation cannot keep Autodeposit", "policy", current, "error", err)
+			slog.Error("earn policy rotation cannot keep Autodeposit", "policy", entry.address.String(), "error", err)
 			return nil, earnError(http.StatusConflict, "autodeposit_not_portable",
 				"This security update can't keep your Autodeposit. Delete Autodeposit in Earn, run the update, then set it up again. Nothing was changed.")
 		}
-		return update, nil
+		carried = update
 	}
-	return nil, nil
+	return carried, nil
 }
 
-func (h earnRoutes) currentAutodepositPolicy(ctx context.Context, account EarnAccount) (string, error) {
+// currentAutodepositPolicies lists the policy of every Autodeposit the wallet
+// has not closed, paused ones included. The record allows one for each token.
+func (h earnRoutes) currentAutodepositPolicies(ctx context.Context, account EarnAccount) ([]string, error) {
 	if h.YieldDB == nil {
-		return "", errors.New("yield database is not configured")
+		return nil, errors.New("yield database is not configured")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	var policy string
-	err := h.YieldDB.QueryRow(ctx, `SELECT policy_account
+	rows, err := h.YieldDB.Query(ctx, `SELECT policy_account
 FROM loyal_yield.balance_sweep_targets
-WHERE wallet = $1 AND settings = $2 AND vault_index = $3 AND chain_status <> 'closed'
-ORDER BY last_seen_slot DESC
-LIMIT 1`, account.Wallet.String(), account.Settings.String(), int16(earnprep.EarnVaultIndex)).Scan(&policy)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
+WHERE wallet = $1 AND settings = $2 AND vault_index = $3 AND chain_status <> 'closed'`,
+		account.Wallet.String(), account.Settings.String(), int16(earnprep.EarnVaultIndex))
 	if err != nil {
-		return "", fmt.Errorf("read current Autodeposit policy: %w", err)
+		return nil, fmt.Errorf("read current Autodeposit policies: %w", err)
 	}
-	return policy, nil
+	policies, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read current Autodeposit policies: %w", err)
+	}
+	return policies, nil
 }

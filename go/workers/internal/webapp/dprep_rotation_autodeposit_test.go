@@ -88,7 +88,7 @@ func preparedRotation(t *testing.T, routes earnRoutes, account EarnAccount, curr
 	if err != nil {
 		t.Fatal(err)
 	}
-	autodeposit, err := carryAutodeposit(account, routes.PolicySigner, state, current.String())
+	autodeposit, err := carryAutodeposit(account, routes.PolicySigner, state, []string{current.String()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,17 +217,68 @@ func TestRotationRefusesToDropAnAutodepositItCannotKeep(t *testing.T) {
 		t.Fatalf("refusal = %q (%v)", code, err)
 	}
 
-	// A policy too large to update in one transaction.
-	oversized := slices.Clone(rules.autodeposit)
-	oversized[0].DataConstraints = append(slices.Clone(oversized[0].DataConstraints), squads.DataBytes(73, make([]byte, 32)))
-	routes := rotationRoutes(t, account, 0, installedPolicy{3, retiredCompromisedRouterSigner, oversized})
+	// Two open records, each with a retired policy: only one can be carried.
+	second := installedPolicy{4, retiredCompromisedRouterSigner, rules.autodeposit}
+	routes := rotationRoutes(t, account, 0, installed, second)
 	state, err := routes.resolveEarnPolicyRotationState(t.Context(), account)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = carryAutodeposit(account, rotationTestRouter, state, testPolicyAddress(t, account, 3).String())
+	_, err = carryAutodeposit(account, rotationTestRouter, state, []string{testPolicyAddress(t, account, 3).String(), testPolicyAddress(t, account, 4).String()})
 	if code := refusalCode(err); code != "autodeposit_not_portable" {
-		t.Fatalf("refusal = %q (%v)", code, err)
+		t.Fatalf("second Autodeposit: refusal = %q (%v)", code, err)
+	}
+}
+
+// The owner signs the carried rules again for a key that is in use, so nothing
+// but the wallet's own Autodeposit may come along.
+func TestRotationSignsNoRulesButTheOwnersAutodeposit(t *testing.T) {
+	account := testEarnAccount(t)
+	stranger := solana.MustPublicKeyFromBase58("4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T")
+	type rules = []squads.InstructionConstraintView
+	pin := func(index int, key solana.PublicKey) func(rules) rules {
+		return func(r rules) rules {
+			r[0].AccountConstraints[index].Pubkeys = []solana.PublicKey{key}
+			return r
+		}
+	}
+	for name, change := range map[string]func(rules) rules{
+		"another wallet's tokens": pin(2, stranger),
+		"another destination":     pin(3, stranger),
+		"another token":           pin(4, stranger),
+		"another vault as signer": pin(6, stranger),
+		"a second destination": func(r rules) rules {
+			r[0].AccountConstraints[3].Pubkeys = append(slices.Clone(r[0].AccountConstraints[3].Pubkeys), stranger)
+			return r
+		},
+		"no destination": func(r rules) rules {
+			r[0].AccountConstraints = slices.Delete(slices.Clone(r[0].AccountConstraints), 3, 4)
+			return r
+		},
+		"no limit": func(r rules) rules {
+			delegation := &r[0].AccountConstraints[0]
+			delegation.AccountData = delegation.AccountData[:len(delegation.AccountData)-1]
+			return r
+		},
+		"another instruction": func(r rules) rules {
+			r[0].DataConstraints[0].DataValue.U8++
+			return r
+		},
+		"any instruction besides": func(r rules) rules {
+			return append(r, squads.InstructionConstraintView{ProgramID: autodepositSubscriptionsProgram})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			routes := rotationRoutes(t, account, 0, installedPolicy{3, retiredCompromisedRouterSigner, change(testAutodepositConstraint(t, account, 250_000_000))})
+			state, err := routes.resolveEarnPolicyRotationState(t.Context(), account)
+			if err != nil {
+				t.Fatal(err)
+			}
+			update, err := carryAutodeposit(account, rotationTestRouter, state, []string{testPolicyAddress(t, account, 3).String()})
+			if code := refusalCode(err); update != nil || code != "autodeposit_not_portable" {
+				t.Fatalf("update = %+v, refusal = %q (%v)", update, code, err)
+			}
+		})
 	}
 }
 
