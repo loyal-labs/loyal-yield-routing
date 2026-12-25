@@ -1,1 +1,1 @@
-Wallet sign-in no longer gets stuck: if something fails, the app now tells you why and lets you retry. Deposits finish the required security update when it's needed.
+If you use Earn, look for "Required security update" on your home screen and tap "Review and sign". If wallet sign-in fails, Loyal now tells you why and lets you retry.

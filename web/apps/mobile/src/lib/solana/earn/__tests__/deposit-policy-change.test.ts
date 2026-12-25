@@ -1,9 +1,7 @@
 // The server refuses deposits whose Earn policies name a retired router key.
-// In store builds the deposit is the only place the owner can sign the change
-// (the home-screen card is limited to development builds), so every path out of
-// that refusal is asserted here.
+// An owner who skipped the home-screen card signs the change from the deposit,
+// so every path out of that refusal is asserted here.
 
-import { isSecurityUpdateEnabled } from "@/features/policy-updates/model/required-updates";
 import { WalletRejectedError } from "@/lib/wallet/rejection";
 
 import { executeEarnDeposit } from "../deposit";
@@ -23,11 +21,6 @@ const mockFlow = {
   flowId: "flow",
 };
 
-// A store build: neither a Metro bundle nor a development variant.
-jest.mock("expo-constants", () => ({
-  __esModule: true,
-  default: { expoConfig: { extra: { isDevelopmentVariant: false } } },
-}));
 jest.mock("@loyal-labs/actions", () => ({
   normalizeLoyalCluster: (cluster: string) => cluster,
   resolveLoyalClusterForSolanaEnv: () => "mainnet-beta",
@@ -121,8 +114,7 @@ beforeEach(() => {
 });
 afterEach(() => jest.useRealTimers());
 
-it("rotates the refused policies and then deposits in a store build", async () => {
-  expect(isSecurityUpdateEnabled()).toBe(false);
+it("rotates the refused policies and then deposits", async () => {
   mockPrepareEarnDeposit
     .mockRejectedValueOnce(rotationRequired())
     .mockResolvedValueOnce(PREPARED);

@@ -1,1 +1,1 @@
-Show realized APY for Earn and Earn MAX across wallet cards, badges, and APY charts.
+If you use Earn, look for "Required security update" on your home screen and tap "Review and sign". If wallet sign-in fails, Loyal now tells you why and lets you retry.
