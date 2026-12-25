@@ -274,7 +274,7 @@ func (s *Store) RecordBalanceSweepPolicyMatch(ctx context.Context, event Balance
                     ELSE loyal_yield.balance_sweep_targets.` + column + `
                 END`
 		}
-		columns := []string{"settings", "authority", "vault_index", "vault_pubkey", "wallet", "wallet_usdc_ata", "vault_usdc_ata", "token_mint", "wallet_token_ata", "vault_token_ata", "delegated_signers", "threshold", "max_amount_per_period"}
+		columns := []string{"settings", "authority", "vault_index", "vault_pubkey", "wallet", "wallet_usdc_ata", "vault_usdc_ata", "token_mint", "wallet_token_ata", "vault_token_ata", "delegated_signers", "threshold"}
 		sets := make([]string, 0, len(columns))
 		for _, column := range columns {
 			sets = append(sets, newer(column))
@@ -291,6 +291,14 @@ func (s *Store) RecordBalanceSweepPolicyMatch(ctx context.Context, event Balance
                 TRUE, 'pending', $17, NULL, $17, $18)
             ON CONFLICT (policy_account) DO UPDATE SET
                 `+strings.Join(sets, ",\n                ")+`,
+                -- The policy's cap stands in for the limit only until the
+                -- delegation, which holds the owner's limit, is attached.
+                max_amount_per_period = CASE
+                    WHEN EXCLUDED.last_seen_slot > loyal_yield.balance_sweep_targets.last_seen_slot
+                         AND loyal_yield.balance_sweep_targets.recurring_delegation IS NULL
+                    THEN EXCLUDED.max_amount_per_period
+                    ELSE loyal_yield.balance_sweep_targets.max_amount_per_period
+                END,
                 chain_status = CASE
                     WHEN EXCLUDED.last_seen_slot > loyal_yield.balance_sweep_targets.last_seen_slot
                          AND loyal_yield.balance_sweep_targets.chain_status <> 'closed'
@@ -323,7 +331,12 @@ func (s *Store) RecordBalanceSweepPolicyMatch(ctx context.Context, event Balance
 		if err != nil {
 			return err
 		}
-		return attachRecurringDelegation(ctx, tx, targetID, event.Wallet, event.VaultPubkey, authority)
+		if err := attachRecurringDelegation(ctx, tx, targetID, event.Wallet, event.VaultPubkey, authority); err != nil {
+			return err
+		}
+		// A changed policy left the target pending; only a control check makes it
+		// active again.
+		return upsertAutodepositReconciliationRequest(ctx, tx, targetID, slot)
 	})
 }
 

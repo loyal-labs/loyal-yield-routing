@@ -1,0 +1,155 @@
+package earn
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/solana-foundation/solana-go/v2"
+
+	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/programs/squads"
+)
+
+// The security update moves an Autodeposit policy to the current router key in
+// place. The record behind it is the owner's: limit, floor and paused choice.
+func TestUpdatedAutodepositPolicyKeepsItsRecord(t *testing.T) {
+	dsn := os.Getenv("EARN_OBSERVER_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("set EARN_OBSERVER_TEST_DATABASE_URL to a disposable local database")
+	}
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Host != "127.0.0.1" || !strings.HasPrefix(cfg.Database, "earn_observer_test") {
+		t.Fatal("requires a disposable local earn_observer_test database")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`
+DROP SCHEMA IF EXISTS loyal_yield CASCADE;
+CREATE SCHEMA loyal_yield;
+CREATE TABLE loyal_yield.balance_sweep_targets (
+    id BIGSERIAL PRIMARY KEY, cluster TEXT NOT NULL, settings TEXT NOT NULL, authority TEXT NOT NULL,
+    policy_seed BIGINT NOT NULL, policy_account TEXT NOT NULL UNIQUE, vault_index SMALLINT NOT NULL,
+    vault_pubkey TEXT NOT NULL, wallet TEXT NOT NULL, wallet_usdc_ata TEXT, vault_usdc_ata TEXT,
+    token_mint TEXT NOT NULL, wallet_token_ata TEXT NOT NULL, vault_token_ata TEXT NOT NULL,
+    delegated_signers TEXT[] NOT NULL, threshold INTEGER NOT NULL, max_amount_per_period BIGINT NOT NULL,
+    desired_active BOOLEAN NOT NULL, chain_status TEXT NOT NULL, chain_observation_slot BIGINT NOT NULL DEFAULT 0,
+    wallet_balance_floor_raw BIGINT, subscription_authority TEXT, recurring_delegation TEXT,
+    recurring_delegation_nonce BIGINT, period_length_seconds BIGINT, start_timestamp BIGINT,
+    recurring_delegation_expiry_timestamp BIGINT, recurring_delegation_signature TEXT,
+    recurring_delegation_confirmed_slot BIGINT, setup_generation BIGINT NOT NULL DEFAULT 1,
+    bootstrap_generation BIGINT, closed_at TIMESTAMPTZ, last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_seen_slot BIGINT NOT NULL, last_seen_signature TEXT NOT NULL);
+CREATE TABLE loyal_yield.recurring_delegation_observations (
+    wallet TEXT, vault_pubkey TEXT, subscription_authority TEXT, recurring_delegation TEXT, nonce BIGINT,
+    amount_per_period BIGINT, period_length_seconds BIGINT, start_timestamp BIGINT, expiry_timestamp BIGINT,
+    signature TEXT, slot BIGINT, revoked_slot BIGINT);
+CREATE TABLE loyal_yield.autodeposit_reconciliation_requests (
+    target_id BIGINT PRIMARY KEY, requested_slot BIGINT NOT NULL, processed_slot BIGINT NOT NULL DEFAULT 0,
+    next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now());`)
+
+	created := goldenSweepCreate(t)
+	retired, router := created.DelegatedSigners[0], solana.NewWallet().PublicKey()
+	store := NewStore(pool)
+	monitor := &PolicyMonitor{store: store, cluster: "mainnet-beta", delegate: router}
+	install, ok := detectBalanceSweep(created)
+	if !ok {
+		t.Fatal("golden Autodeposit policy is not recognized")
+	}
+	install.Signature, install.Slot, install.Cluster = "setup", 100, "mainnet-beta"
+	if err := store.RecordBalanceSweepPolicyMatch(ctx, install); err != nil {
+		t.Fatal(err)
+	}
+	// The owner lowered the limit under the policy's cap, set a floor and paused.
+	limit := int64(install.MaxAmountPerPeriod) - 1
+	exec(`UPDATE loyal_yield.balance_sweep_targets
+SET max_amount_per_period = $2, wallet_balance_floor_raw = 7, desired_active = FALSE, chain_status = 'active',
+    recurring_delegation = $1, recurring_delegation_nonce = 3, bootstrap_generation = 1
+WHERE policy_account = $1`, install.PolicyAccount, limit)
+	exec(`UPDATE loyal_yield.autodeposit_reconciliation_requests SET processed_slot = 100
+WHERE target_id = (SELECT id FROM loyal_yield.balance_sweep_targets WHERE policy_account = $1)`, install.PolicyAccount)
+
+	update, err := squads.PolicyUpdate(created.Settings, created.Authority, created.PolicyAccount, router, created.Payload.VaultIndex, created.Payload.Constraints)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := monitor.events("rotation", 200, update)
+	if len(events) != 1 || events[0].sweep == nil {
+		t.Fatalf("an updated Autodeposit policy must stay an Autodeposit, got %+v", events)
+	}
+	if err := store.applyPolicyEvent(ctx, events[0]); err != nil {
+		t.Fatal(err)
+	}
+
+	var got struct {
+		seed, limit, floor, setup, bootstrap, requested, processed int64
+		desired                                                    bool
+		status, delegation                                         string
+		signers                                                    []string
+	}
+	if err := pool.QueryRow(ctx, `
+SELECT policy_seed, max_amount_per_period, wallet_balance_floor_raw, setup_generation, bootstrap_generation,
+       requested_slot, processed_slot, desired_active, chain_status, recurring_delegation, delegated_signers
+FROM loyal_yield.balance_sweep_targets AS target
+JOIN loyal_yield.autodeposit_reconciliation_requests AS request ON request.target_id = target.id
+WHERE policy_account = $1`, install.PolicyAccount).Scan(&got.seed, &got.limit, &got.floor, &got.setup, &got.bootstrap,
+		&got.requested, &got.processed, &got.desired, &got.status, &got.delegation, &got.signers); err != nil {
+		t.Fatal(err)
+	}
+	if got.seed != int64(install.PolicySeed) || got.limit != limit || got.floor != 7 || got.desired || got.setup != 1 || got.bootstrap != 1 || got.delegation != install.PolicyAccount {
+		t.Fatalf("rotation changed the owner's Autodeposit: %+v (policy cap %d)", got, install.MaxAmountPerPeriod)
+	}
+	if !slices.Equal(got.signers, []string{router.String()}) || slices.Contains(got.signers, retired.String()) {
+		t.Fatalf("record names signers %v, want %s", got.signers, router)
+	}
+	if got.status != "pending" || got.requested != 200 || got.requested <= got.processed {
+		t.Fatalf("updated target waits for no control check: %+v", got)
+	}
+}
+
+func goldenSweepCreate(t *testing.T) squads.SettingsAction {
+	t.Helper()
+	raw, err := os.ReadFile("../../../testdata/earn/policy-detection.golden.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var golden struct {
+		Cases []struct {
+			Instruction goldenInstruction `json:"instruction"`
+			Events      []struct{ Kind string }
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &golden); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range golden.Cases {
+		if len(c.Events) == 1 && c.Events[0].Kind == "sweep" {
+			actions, err := squads.DecodeSettingsActions(c.Instruction.decode(t))
+			if err != nil || len(actions) != 1 {
+				t.Fatal(actions, err)
+			}
+			if actions[0].PolicySeed > 0 {
+				return actions[0]
+			}
+		}
+	}
+	t.Fatal("no golden Autodeposit policy create")
+	return squads.SettingsAction{}
+}
