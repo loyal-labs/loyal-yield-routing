@@ -150,6 +150,10 @@ EXPO_PUBLIC_SOLANA_ENV=mainnet
 # recurred: 0
 
 - Set `EXPO_PUBLIC_POSTHOG_KEY` to the publishable mobile project key in the EAS environment. `EXPO_PUBLIC_POSTHOG_HOST` defaults to `https://us.i.posthog.com`. A missing key or the disabled analytics switch skips collection. The existing mobile wallet ID determines the replay cohort across sessions and devices. Enable **Record user sessions** in that PostHog project for recordings on native iOS and Android builds.
+- Replay pauses while the PIN pad is mounted; keep tap capture limited to iOS (`captureTouches: Platform.OS === "ios"`).
+# failed: PostHog Android SDK can record tap coordinates inside masked PIN views while a pause is pending or if it fails (2026-12-13)
+# outcome: Android session replays exclude tap coordinates while iOS keeps tap capture
+# recurred: 0
 - `EXPO_PUBLIC_ONESIGNAL_APP_ID` configures push notifications. Public environment variables are embedded when the JavaScript bundle is generated.
 - `src/config/env.ts` provides a hardcoded fallback when a variable is unset
 - Non-public env vars (no `EXPO_PUBLIC_` prefix) are build-time only, not embedded in the JS bundle
