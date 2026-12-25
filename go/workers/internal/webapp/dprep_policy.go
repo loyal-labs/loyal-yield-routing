@@ -539,6 +539,7 @@ type retiredPolicyAccount struct {
 	lamports       uint64
 	kind           squads.PolicyKind
 	retiredSigners []solana.PublicKey
+	autodeposit    bool
 }
 
 func (h earnRoutes) scanRetiredPoliciesWithAccounts(ctx context.Context, settingsKey solana.PublicKey) (squads.Settings, []retiredPolicyAccount, []*chain.Account, error) {
@@ -583,6 +584,7 @@ func (h earnRoutes) scanRetiredPoliciesWithAccounts(ctx context.Context, setting
 				lamports:       account.Lamports,
 				kind:           decoded.Kind,
 				retiredSigners: signers,
+				autodeposit:    isAutodepositPolicy(account),
 			})
 		}
 	}
@@ -641,6 +643,7 @@ type EarnPolicyRotateTransaction struct {
 	RemovedPolicyAccounts []string                     `json:"removedPolicyAccounts"`
 	CreatedPolicyAccount  *string                      `json:"createdPolicyAccount,omitempty"`
 	CreatedPolicySeed     *string                      `json:"createdPolicySeed,omitempty"`
+	UpdatedPolicyAccount  *string                      `json:"updatedPolicyAccount,omitempty"`
 	Stage                 string                       `json:"stage"`
 }
 
@@ -670,10 +673,17 @@ type earnPolicyRotationState struct {
 	existingRoute *dprepKnownRoute
 	existingSetup *dprepKnownRoute
 	incomplete    bool
+	accounts      []*chain.Account
 }
 
 func (s earnPolicyRotationState) required() bool {
 	return len(s.retired) > 0 || s.incomplete
+}
+
+// needsPair is false for an account whose only leftovers are Autodeposit
+// policies: it has no route to replace, so it must not pay for a new one.
+func (s earnPolicyRotationState) needsPair() bool {
+	return s.incomplete || slices.ContainsFunc(s.retired, func(entry retiredPolicyAccount) bool { return !entry.autodeposit })
 }
 
 func (h earnRoutes) prepareEarnPolicyRotation(ctx context.Context, account EarnAccount) (*EarnPolicyRotatePrepareResponse, error) {
@@ -688,7 +698,11 @@ func (h earnRoutes) prepareEarnPolicyRotation(ctx context.Context, account EarnA
 		return nil, earnError(http.StatusConflict, "policy_rotation_not_required",
 			"No retired policies require rotation on this smart account.")
 	}
-	return buildEarnPolicyRotationResponse(account, state.settings, h.PolicySigner, state.retired, state.existingRoute, state.existingSetup, state.incomplete)
+	autodeposit, err := h.rotationAutodeposit(ctx, account, state)
+	if err != nil {
+		return nil, err
+	}
+	return buildEarnPolicyRotationResponse(account, state, autodeposit, h.PolicySigner)
 }
 
 func (h earnRoutes) resolveEarnPolicyRotationState(ctx context.Context, account EarnAccount) (earnPolicyRotationState, error) {
@@ -772,18 +786,13 @@ func (h earnRoutes) resolveEarnPolicyRotationState(ctx context.Context, account 
 		existingRoute: existingRoute,
 		existingSetup: existingSetup,
 		incomplete:    incompleteRotation,
+		accounts:      accounts,
 	}, nil
 }
 
-func buildEarnPolicyRotationResponse(
-	account EarnAccount,
-	settings squads.Settings,
-	policySigner solana.PublicKey,
-	retired []retiredPolicyAccount,
-	existingRoute *dprepKnownRoute,
-	existingSetup *dprepKnownRoute,
-	incompleteRotation bool,
-) (*EarnPolicyRotatePrepareResponse, error) {
+func buildEarnPolicyRotationResponse(account EarnAccount, state earnPolicyRotationState, autodeposit *autodepositUpdate, policySigner solana.PublicKey) (*EarnPolicyRotatePrepareResponse, error) {
+	settings, retired, incompleteRotation := state.settings, state.retired, state.incomplete
+	existingRoute, existingSetup := state.existingRoute, state.existingSetup
 	if isCompromisedPolicySigner(policySigner) || policySigner.IsZero() {
 		return nil, earnError(http.StatusServiceUnavailable, "policy_signer_compromised",
 			"Earn policy signer is configured to a retired compromised key and cannot serve requests.")
@@ -812,9 +821,11 @@ func buildEarnPolicyRotationResponse(
 	var retiredSigners []string
 	var estimatedRefund uint64
 	for _, entry := range retired {
-		retiredKeys = append(retiredKeys, entry.address)
 		retiredAddresses = append(retiredAddresses, entry.address.String())
-		estimatedRefund += entry.lamports
+		if autodeposit == nil || entry.address != autodeposit.policy {
+			retiredKeys = append(retiredKeys, entry.address)
+			estimatedRefund += entry.lamports
+		}
 		for _, pk := range entry.retiredSigners {
 			signerStr := pk.String()
 			if !slices.Contains(retiredSigners, signerStr) {
@@ -829,7 +840,10 @@ func buildEarnPolicyRotationResponse(
 
 	remaining := retiredKeys
 	nextSeed := squads.NextPolicySeed(settings)
-	if !hasCanonicalRoute && !hasCanonicalSetup {
+	needsPair := state.needsPair()
+	if !needsPair {
+		// Nothing below creates a policy.
+	} else if !hasCanonicalRoute && !hasCanonicalSetup {
 		if nextSeed > maxScannablePolicySeed || nextSeed+1 > maxScannablePolicySeed {
 			return nil, earnError(http.StatusConflict, "policy_seed_limit_exceeded",
 				fmt.Sprintf("Earn policy rotation requires seeds %d-%d which exceed the scannable policy seed limit %d.", nextSeed, nextSeed+1, maxScannablePolicySeed))
@@ -860,7 +874,7 @@ func buildEarnPolicyRotationResponse(
 		finalSetupSeed = existingSetup.seed
 	}
 
-	if !hasCanonicalRoute {
+	if needsPair && !hasCanonicalRoute {
 		if nextSeed > maxScannablePolicySeed {
 			return nil, earnError(http.StatusConflict, "policy_seed_limit_exceeded",
 				fmt.Sprintf("Earn policy rotation requires seed %d which exceeds the scannable policy seed limit %d.", nextSeed, maxScannablePolicySeed))
@@ -909,7 +923,7 @@ func buildEarnPolicyRotationResponse(
 		nextSeed++
 	}
 
-	if !hasCanonicalSetup {
+	if needsPair && !hasCanonicalSetup {
 		if nextSeed > maxScannablePolicySeed {
 			return nil, earnError(http.StatusConflict, "policy_seed_limit_exceeded",
 				fmt.Sprintf("Earn policy rotation requires seed %d which exceeds the scannable policy seed limit %d.", nextSeed, maxScannablePolicySeed))
@@ -977,6 +991,20 @@ func buildEarnPolicyRotationResponse(
 			SerializedBytes:       packetLen,
 			RemovedPolicyAccounts: depositKeyStrings(removedSlice),
 			Stage:                 "remove_retired",
+		})
+	}
+
+	// Last on purpose: once this lands the engine may pull USDC again, and the
+	// pulled USDC needs the new pair to reach Earn. Until it lands the policy
+	// still names a retired key, so an interrupted rotation comes back to it.
+	if autodeposit != nil {
+		policy := autodeposit.policy.String()
+		txs = append(txs, EarnPolicyRotateTransaction{
+			Operation:             depositWireOperationWithoutDiagnostics(depositExecuteSettingsOperation, account.Wallet, autodeposit.instruction),
+			SerializedBytes:       autodeposit.packetLength,
+			RemovedPolicyAccounts: []string{},
+			UpdatedPolicyAccount:  &policy,
+			Stage:                 "update_autodeposit",
 		})
 	}
 

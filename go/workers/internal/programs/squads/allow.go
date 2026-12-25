@@ -178,6 +178,25 @@ func (p PolicyApply) Instruction() (Instruction, error) {
 	return Instruction{ProgramID: ProgramID, Accounts: accounts, Data: data}, nil
 }
 
+// PolicyUpdate replaces the signers and rules of an installed policy in place:
+// the account, its seed and its rent stay, so nothing is created or refunded.
+func PolicyUpdate(settings, signer, policy, delegate solana.PublicKey, vaultIndex uint8, constraints []InstructionConstraintView) (Instruction, error) {
+	data := append([]byte(nil), ExecuteSettingsTransactionSyncDiscriminator[:]...)
+	data = binary.LittleEndian.AppendUint32(append(data, syncSignerCount), 1)
+	data, err := appendLegacyPolicyUpdate(data, policy, vaultIndex, constraints, delegate)
+	if err != nil {
+		return Instruction{}, err
+	}
+	return Instruction{ProgramID: ProgramID, Data: append(data, noMemo), Accounts: []solana.AccountMeta{
+		{PublicKey: settings, IsWritable: true},
+		{PublicKey: signer, IsWritable: true, IsSigner: true},
+		{PublicKey: solana.SystemProgramID},
+		{PublicKey: ProgramID},
+		{PublicKey: signer, IsSigner: true},
+		{PublicKey: policy, IsWritable: true},
+	}}, nil
+}
+
 func NextPolicySeed(s Settings) uint64 {
 	if s.PolicySeed == nil {
 		return 1
