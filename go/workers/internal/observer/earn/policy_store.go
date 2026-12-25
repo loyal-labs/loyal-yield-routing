@@ -866,6 +866,12 @@ func attachRecurringDelegation(ctx context.Context, tx pgx.Tx, targetID int64, w
           AND fact.slot >= COALESCE(target.recurring_delegation_confirmed_slot, 0)
           AND (target.recurring_delegation, target.recurring_delegation_nonce)
               IS DISTINCT FROM (fact.recurring_delegation, fact.nonce)
+          -- A delegation outlives a policy the owner removed without closing it.
+          -- It stays with that closed record; the new setup brings its own.
+          AND NOT EXISTS (
+              SELECT 1 FROM loyal_yield.balance_sweep_targets AS holder
+              WHERE holder.recurring_delegation = fact.recurring_delegation AND holder.id <> target.id
+          )
         RETURNING target.chain_status, fact.slot`, targetID, wallet, vault, authority).Scan(&status, &slot)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
