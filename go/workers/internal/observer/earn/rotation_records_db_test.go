@@ -2,11 +2,15 @@ package earn
 
 import (
 	"context"
+	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/solana-foundation/solana-go/v2"
+	"github.com/solana-foundation/solana-go/v2/rpc"
 
+	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/chain"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/programs/squads"
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/webapp"
 )
@@ -159,6 +163,87 @@ WHERE active AND vault_index = $1 AND delegated_signers && $2::text[]`, int16(va
 	}
 	if status, delegation := target(account(seed + 2)); status != "closed" || delegation != oldDelegation {
 		t.Fatalf("the closed record changed to %s with delegation %q", status, delegation)
+	}
+}
+
+type chainStub map[string]bool
+
+func (c chainStub) Accounts(_ context.Context, keys []solana.PublicKey, _ rpc.CommitmentType, minContextSlot uint64) (uint64, []*chain.Account, error) {
+	accounts := make([]*chain.Account, len(keys))
+	for i, key := range keys {
+		if c[key.String()] {
+			accounts[i] = &chain.Account{Key: key, Owner: squads.ProgramID}
+		}
+	}
+	return minContextSlot + 1, accounts, nil
+}
+
+// The correction closes what is gone from chain and nothing else. It leaves a
+// route an active vault still runs on, and a policy recorded before it landed.
+func TestCorrectionClosesOnlyPoliciesGoneFromChain(t *testing.T) {
+	pool := policyRecordsPool(t)
+	ctx := context.Background()
+	store := NewStore(pool)
+	key := func() string { return solana.NewWallet().PublicKey().String() }
+	settings, owner, vault := key(), key(), key()
+	goneRoute, liveRoute, runningRoute, freshRoute := key(), key(), key(), key()
+	goneSweep, liveSweep := key(), key()
+	for i, route := range []string{goneRoute, liveRoute, runningRoute, freshRoute} {
+		if _, err := pool.Exec(ctx, `
+INSERT INTO loyal_yield.route_policies (settings, authority, policy_seed, policy_account, vault_index, vault_pubkey, delegated_signers, threshold,
+    route_modes, stable_mints, kamino_markets, kamino_liquidity_mints, swap_lanes, first_seen_at, last_seen_slot, last_seen_signature,
+    cluster, source_commitment, finalized_eligible)
+VALUES ($1, $2, $3, $4, 1, $5, '{}', 1, '{}', '{}', '{}', '{}', '[]', now() - $6::interval, 100, 'seen', 'mainnet-beta', 'confirmed', FALSE)`,
+			settings, owner, i, route, vault, map[bool]string{true: "1 minute", false: "1 day"}[route == freshRoute]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO loyal_yield.managed_vaults (settings, vault_index, vault_pubkey, active_policy_id)
+SELECT settings, vault_index, vault_pubkey, id FROM loyal_yield.route_policies WHERE policy_account = $1`, runningRoute); err != nil {
+		t.Fatal(err)
+	}
+	for i, sweep := range []string{goneSweep, liveSweep} {
+		if _, err := pool.Exec(ctx, `INSERT INTO loyal_yield.balance_sweep_policies
+    (settings, authority, policy_seed, policy_account, vault_index, vault_pubkey, threshold, first_seen_at, last_seen_slot, last_seen_signature)
+VALUES ($1, $2, $3, $4, 1, $5, 1, now() - interval '1 day', 100, 'seen')`, settings, owner, 10+i, sweep, vault); err != nil {
+			t.Fatal(err)
+		}
+	}
+	onChain := chainStub{liveRoute: true, liveSweep: true}
+	removed, checked, err := store.RemovedPolicies(ctx, onChain)
+	if err != nil || checked != 5 || len(removed) != 3 {
+		t.Fatalf("checked %d and found %d removed policies (%v), want 5 and 3", checked, len(removed), err)
+	}
+	for _, policy := range removed {
+		if policy.RunsVault != (policy.PolicyAccount == runningRoute) {
+			t.Fatalf("%s: runs vault = %v", policy.PolicyAccount, policy.RunsVault)
+		}
+		if !policy.RunsVault {
+			if err := store.RecordPolicyRemoval(ctx, policy.PolicyRemovalInput); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	rows, err := pool.Query(ctx, `SELECT policy_account FROM loyal_yield.route_policies WHERE active
+UNION ALL SELECT policy_account FROM loyal_yield.balance_sweep_policies WHERE active`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{liveRoute, runningRoute, freshRoute, liveSweep}
+	slices.Sort(open)
+	slices.Sort(want)
+	if !slices.Equal(open, want) {
+		t.Fatalf("open records %v, want %v", open, want)
+	}
+	if again, _, err := store.RemovedPolicies(ctx, onChain); err != nil || len(again) != 1 || !again[0].RunsVault {
+		t.Fatalf("a second run found %+v (%v), want only the route to review", again, err)
+	}
+	if _, _, err := store.RemovedPolicies(ctx, chainStub{}); err == nil {
+		t.Fatal("a node that knows no policy at all was believed")
 	}
 }
 
