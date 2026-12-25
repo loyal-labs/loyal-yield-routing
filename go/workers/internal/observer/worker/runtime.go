@@ -316,7 +316,12 @@ func (r *Runtime) loadAndSeed(ctx context.Context) (*watch.Set, []kamino.Target,
 	if err != nil {
 		return nil, nil, 0, err
 	}
-	if _, err := r.publishSupportedReserves(ctx); err != nil {
+	// targets come from the committed catalog, so a changed reserve list at
+	// Kamino is safe to start on, as it is to keep running on.
+	if _, err := r.publishSupportedReserves(ctx); errors.Is(err, kamino.ErrReserveTopologyChanged) {
+		r.facts.Failed(engine.FamilyObserver, "kamino_catalog_refresh")
+		r.logger.Warn("supported Kamino reserve catalog refresh failed; starting on the committed catalog", "event", "kamino_catalog_refresh_failed", "error", err)
+	} else if err != nil {
 		return nil, nil, 0, fmt.Errorf("publish supported Kamino reserves before observer startup: %w", err)
 	}
 	r.ata.SetTargets(set.ATAs)

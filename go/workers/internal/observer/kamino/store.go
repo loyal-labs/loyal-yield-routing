@@ -3,6 +3,7 @@ package kamino
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -170,6 +171,10 @@ func coalesce(first, second *string) *string {
 
 const supportedReserveCatalogLockKey int64 = 5_499_540_200_513_620
 
+// ErrReserveTopologyChanged means Kamino now lists other reserves than the
+// committed catalog. The catalog stays as it was until an operator changes it.
+var ErrReserveTopologyChanged = errors.New("normal supported reserve refresh rejected decoding topology change")
+
 func (s *Store) RefreshSupportedReserves(ctx context.Context, records []SupportedReserveRecord) error {
 	if len(records) == 0 {
 		return fmt.Errorf("supported reserve catalog response must not be empty")
@@ -218,7 +223,7 @@ func (s *Store) RefreshSupportedReserves(ctx context.Context, records []Supporte
 			}
 		}
 		if removed != 0 || added != 0 {
-			return fmt.Errorf("normal supported reserve refresh rejected decoding topology change; removed_identity_count=%d added_identity_count=%d; run explicit sync and restart", removed, added)
+			return fmt.Errorf("%w; removed_identity_count=%d added_identity_count=%d; run explicit sync and restart", ErrReserveTopologyChanged, removed, added)
 		}
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s.supported_reserves SET active=FALSE,updated_at=now() WHERE active=TRUE`, s.schema)); err != nil {
 			return fmt.Errorf("deactivate existing supported reserves: %w", err)
