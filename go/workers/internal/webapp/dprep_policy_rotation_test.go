@@ -158,6 +158,15 @@ func newMockAccountsChain(t *testing.T, accounts map[solana.PublicKey]testChainA
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
+		if req.Method == "getMinimumBalanceForRentExemption" {
+			var size uint64
+			if err := json.Unmarshal(req.Params[0], &size); err != nil {
+				t.Errorf("decode rent size: %v", err)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": (128 + size) * 2_575})
+			return
+		}
 		if req.Method != "getMultipleAccounts" {
 			t.Errorf("unexpected rpc method %q", req.Method)
 			http.Error(w, "unexpected method", http.StatusBadRequest)

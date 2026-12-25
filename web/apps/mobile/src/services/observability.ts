@@ -422,6 +422,7 @@ export function mapLifecycleErrorCode(error: unknown): LifecycleErrorCode {
   if (error && typeof error === "object" && "code" in error) {
     const code = (error as { code?: unknown }).code;
     if (code === "unconfirmed_signature") return "unconfirmed_signature";
+    if (code === "insufficient_native_sol") return "insufficient_native_sol";
     if (code === "earn_withdraw_underfilled") {
       return "earn_withdraw_underfilled";
     }

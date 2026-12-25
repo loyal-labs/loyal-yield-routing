@@ -20,7 +20,10 @@ jest.mock(
 
 jest.mock(
   "@loyal-labs/smart-account-vaults",
-  () => ({ hydratePreparedOperation: (wire: unknown) => wire }),
+  () => ({
+    hydratePreparedOperation: (wire: unknown) => wire,
+    KaminoUpstreamError: class extends Error {},
+  }),
   { virtual: true },
 );
 
@@ -88,6 +91,20 @@ it("signs nothing when the server has nothing left to rotate", async () => {
   await expect(executeEarnPolicyRotation(signer)).resolves.toEqual({
     signatures: [],
   });
+  expect(signAndSendPreparedOperations).not.toHaveBeenCalled();
+});
+
+// The security card shows this message, so it must reach it word for word.
+it("signs nothing and keeps the server's words when it refuses", async () => {
+  const refusal = Object.assign(
+    new Error(
+      "The Earn security update needs about 0.0033 SOL in your wallet for network fees and account rent. Add at least 0.0021 SOL and try again. Nothing was changed.",
+    ),
+    { code: "insufficient_native_sol" },
+  );
+  prepareEarnPolicyRotation.mockRejectedValue(refusal);
+
+  await expect(executeEarnPolicyRotation(signer)).rejects.toBe(refusal);
   expect(signAndSendPreparedOperations).not.toHaveBeenCalled();
 });
 

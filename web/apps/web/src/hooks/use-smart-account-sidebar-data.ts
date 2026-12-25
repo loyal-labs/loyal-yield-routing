@@ -1960,8 +1960,10 @@ type EarnPolicyRotatePrepareResponse = {
 
 // Resolves to null when the server finds nothing left to rotate, as after a
 // rotation that already landed.
-async function prepareEarnPolicyRotationOnServer(): Promise<EarnPolicyRotatePrepareResponse | null> {
-  const response = await fetch(
+export async function prepareEarnPolicyRotationOnServer(
+  fetchImpl: typeof fetch = fetch
+): Promise<EarnPolicyRotatePrepareResponse | null> {
+  const response = await fetchImpl(
     "/api/smart-accounts/earn/policy/rotate/prepare",
     {
       credentials: "include",

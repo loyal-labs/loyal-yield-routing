@@ -107,9 +107,17 @@ describe("wallet rejection classification", () => {
     });
   });
 
-  it("treats insufficient native SOL as expected user state", () => {
+  it.each([
+    ["the app", new InsufficientSolError()],
+    [
+      "the server",
+      Object.assign(new Error("needs about 0.0033 SOL"), {
+        code: "insufficient_native_sol",
+      }),
+    ],
+  ])("treats insufficient native SOL found by %s as expected user state", (_by, error) => {
     const sent = captureEnvelopes();
-    newFlow().failFrom("prepare", new InsufficientSolError());
+    newFlow().failFrom("prepare", error);
 
     expect(sent).toEqual([
       expect.objectContaining({

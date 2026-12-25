@@ -3,6 +3,7 @@ package webapp
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/solana-foundation/solana-go/v2"
@@ -227,5 +228,59 @@ func TestRotationRefusesToDropAnAutodepositItCannotKeep(t *testing.T) {
 	_, err = carryAutodeposit(account, rotationTestRouter, state, testPolicyAddress(t, account, 3).String())
 	if code := refusalCode(err); code != "autodeposit_not_portable" {
 		t.Fatalf("refusal = %q (%v)", code, err)
+	}
+}
+
+func TestRotationAsksForTheSolItsTransactionsNeed(t *testing.T) {
+	account := testEarnAccount(t)
+	rules := testRotationRules(t, account)
+	retired := retiredCompromisedRouterSigner
+	const fee, walletMinimum = 30_000, 128 * 2_575
+	rent := func(size uint64) uint64 { return (128 + size) * 2_575 }
+
+	for name, tc := range map[string]struct {
+		installed []installedPolicy
+		current   uint64
+		required  uint64
+	}{
+		// The first refund pays for everything after it.
+		"full pair and Autodeposit": {
+			[]installedPolicy{{1, retired, rules.route}, {2, retired, rules.setup}, {3, retired, rules.autodeposit}}, 3, fee + rent(1110),
+		},
+		// Nothing is refunded before the setup policy is paid for.
+		"resumed after the route landed": {
+			[]installedPolicy{{3, retired, rules.autodeposit}, {4, rotationTestRouter, rules.route}}, 3,
+			fee + rent(1190) + fee + rent(1377) - 3_000_000 + walletMinimum,
+		},
+		"leftover Autodeposit only": {
+			[]installedPolicy{{3, retired, rules.autodeposit}}, 0, fee + walletMinimum,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, balance := range []uint64{0, tc.required - 1, tc.required} {
+				routes := rotationRoutes(t, account, balance, tc.installed...)
+				response := preparedRotation(t, routes, account, testPolicyAddress(t, account, tc.current))
+				err := routes.requireRotationSol(t.Context(), account.Wallet, response.Transactions)
+				if balance == tc.required {
+					if err != nil {
+						t.Fatalf("a wallet holding the requirement was refused: %v", err)
+					}
+					continue
+				}
+				if code := refusalCode(err); code != "insufficient_native_sol" {
+					t.Fatalf("balance %d of %d: refusal = %q (%v)", balance, tc.required, code, err)
+				}
+				var refused *routeError
+				errors.As(err, &refused)
+				for _, want := range []string{"about " + solRoundedUp(tc.required) + " SOL", "at least " + solRoundedUp(tc.required-balance) + " SOL", "Nothing was changed"} {
+					if !strings.Contains(refused.Detail.Message, want) {
+						t.Fatalf("message %q lacks %q", refused.Detail.Message, want)
+					}
+				}
+			}
+		})
+	}
+	if got := solRoundedUp(3_200_001); got != "0.0033" {
+		t.Fatalf("0.003200001 SOL is asked for as %s", got)
 	}
 }

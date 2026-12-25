@@ -159,6 +159,9 @@ func (h earnRoutes) earnPolicyRotatePrepare(ctx context.Context, in *earnPolicyR
 	}
 
 	response, err := h.prepareEarnPolicyRotation(ctx, account)
+	if err == nil {
+		err = h.requireRotationSol(ctx, account.Wallet, response.Transactions)
+	}
 	if err != nil {
 		var refused *routeError
 		if errors.As(err, &refused) {

@@ -645,6 +645,8 @@ type EarnPolicyRotateTransaction struct {
 	CreatedPolicySeed     *string                      `json:"createdPolicySeed,omitempty"`
 	UpdatedPolicyAccount  *string                      `json:"updatedPolicyAccount,omitempty"`
 	Stage                 string                       `json:"stage"`
+
+	cost rotationCost
 }
 
 type EarnPolicyRotatePrepareResponse struct {
@@ -820,11 +822,13 @@ func buildEarnPolicyRotationResponse(account EarnAccount, state earnPolicyRotati
 	retiredAddresses := make([]string, 0, len(retired))
 	var retiredSigners []string
 	var estimatedRefund uint64
+	refunds := map[solana.PublicKey]uint64{}
 	for _, entry := range retired {
 		retiredAddresses = append(retiredAddresses, entry.address.String())
 		if autodeposit == nil || entry.address != autodeposit.policy {
 			retiredKeys = append(retiredKeys, entry.address)
 			estimatedRefund += entry.lamports
+			refunds[entry.address] = entry.lamports
 		}
 		for _, pk := range entry.retiredSigners {
 			signerStr := pk.String()
@@ -836,6 +840,13 @@ func buildEarnPolicyRotationResponse(account EarnAccount, state earnPolicyRotati
 	primaryRetiredSigner := ""
 	if len(retiredSigners) > 0 {
 		primaryRetiredSigner = retiredSigners[0]
+	}
+
+	refundOf := func(removed []solana.PublicKey) (total uint64) {
+		for _, key := range removed {
+			total += refunds[key]
+		}
+		return total
 	}
 
 	remaining := retiredKeys
@@ -917,6 +928,10 @@ func buildEarnPolicyRotationResponse(account EarnAccount, state earnPolicyRotati
 			CreatedPolicyAccount:  &policyStr,
 			CreatedPolicySeed:     &seedStr,
 			Stage:                 stage,
+			cost: rotationCost{
+				policySpace:    policySpace(len(ix.Data)-packed*policyRemoveActionBytes+policySpaceOverCreate, routeConstraints),
+				refundLamports: refundOf(removedSlice),
+			},
 		})
 		finalRoutePolicy = &routePolicy
 		finalRouteSeed = nextSeed
@@ -963,6 +978,10 @@ func buildEarnPolicyRotationResponse(account EarnAccount, state earnPolicyRotati
 			CreatedPolicyAccount:  &policyStr,
 			CreatedPolicySeed:     &seedStr,
 			Stage:                 "setup_finalize",
+			cost: rotationCost{
+				policySpace:    policySpace(len(ix.Data)-packed*policyRemoveActionBytes+policySpaceOverCreate, setupConstraints),
+				refundLamports: refundOf(removedSlice),
+			},
 		})
 		// Only populate FinalizePrepared when a separate primary tx precedes setup creation;
 		// when resuming route-only, Prepared IS already this setup tx.
@@ -991,6 +1010,7 @@ func buildEarnPolicyRotationResponse(account EarnAccount, state earnPolicyRotati
 			SerializedBytes:       packetLen,
 			RemovedPolicyAccounts: depositKeyStrings(removedSlice),
 			Stage:                 "remove_retired",
+			cost:                  rotationCost{refundLamports: refundOf(removedSlice)},
 		})
 	}
 
@@ -1005,6 +1025,7 @@ func buildEarnPolicyRotationResponse(account EarnAccount, state earnPolicyRotati
 			RemovedPolicyAccounts: []string{},
 			UpdatedPolicyAccount:  &policy,
 			Stage:                 "update_autodeposit",
+			cost:                  autodeposit.cost,
 		})
 	}
 

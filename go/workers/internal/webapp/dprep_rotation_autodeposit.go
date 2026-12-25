@@ -25,6 +25,7 @@ type autodepositUpdate struct {
 	policy       solana.PublicKey
 	instruction  squads.Instruction
 	packetLength int
+	cost         rotationCost
 }
 
 func isAutodepositPolicy(account *chain.Account) bool {
@@ -62,7 +63,10 @@ func buildAutodepositUpdate(account EarnAccount, policySigner solana.PublicKey, 
 	if depositPacketOverLimit(length) {
 		return nil, fmt.Errorf("Autodeposit policy update takes %d bytes", length)
 	}
-	return &autodepositUpdate{policy: installed.Key, instruction: ix, packetLength: length}, nil
+	return &autodepositUpdate{policy: installed.Key, instruction: ix, packetLength: length, cost: rotationCost{
+		policySpace:    policySpace(len(ix.Data)+policySpaceOverUpdate, decoded.Constraints),
+		policyLamports: installed.Lamports,
+	}}, nil
 }
 
 // rotationAutodeposit returns nil when no retired policy carries the wallet's

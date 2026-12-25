@@ -132,6 +132,19 @@ it("rotates the refused policies and then deposits in a store build", async () =
   expect(sentOperations()).toEqual(["route", "setup", "deposit"]);
 });
 
+it("opens no wallet when the owner has too little SOL for the rotation", async () => {
+  const refusal = new EarnApiError(
+    "The Earn security update needs about 0.0033 SOL in your wallet.",
+    "insufficient_native_sol",
+    409,
+  );
+  mockPrepareEarnDeposit.mockRejectedValue(rotationRequired());
+  mockPrepareEarnPolicyRotation.mockRejectedValue(refusal);
+
+  await expect(deposit()).rejects.toBe(refusal);
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
 it("deposits nothing when the owner declines the rotation", async () => {
   mockPrepareEarnDeposit.mockRejectedValue(rotationRequired());
   mockPrepareEarnPolicyRotation.mockResolvedValue(rotation("route", "setup"));
