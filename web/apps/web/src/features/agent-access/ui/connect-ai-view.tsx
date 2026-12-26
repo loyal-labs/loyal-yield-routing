@@ -476,7 +476,7 @@ export function ConnectAiView({
 
               <div className="flex items-center justify-between gap-3 rounded-2xl bg-accent px-4 py-3.5">
                 <span
-                  className="truncate text-[13px] text-foreground"
+                  className="ph-no-capture truncate text-[13px] text-foreground"
                   style={{ fontFamily: MONO_FONT }}
                 >
                   {generatedKey}
