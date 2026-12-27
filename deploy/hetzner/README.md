@@ -659,7 +659,9 @@ about a policy update to the wallets in a private JSON file (`PushList` in
 wallet still owes the update and its vault still holds `minVaultRaw` idle USDC. It needs the
 two databases, the RPC and the OneSignal credentials. `--dry-run` makes every check and
 claims and sends nothing; `--limit` bounds the sends of one run. The first failed send ends
-the run, and a rerun continues with the wallets not yet claimed. The summary on stdout lists
+the run, and a rerun continues with the wallets not yet claimed. With `labelledDevices` in the
+file it sends to the phones the app labelled with the wallet in OneSignal, not the registered
+ones; that label is not proof of ownership, so the text must be safe for a stranger to read. The summary on stdout lists
 wallets, so point `StandardOutput=` at a private file. Keep the file and the summary out of
 this repository.
 Enable with `systemctl enable --now loyal-web-cron-<job>.timer`. Every run takes a Postgres

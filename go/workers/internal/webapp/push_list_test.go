@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -216,5 +218,54 @@ func TestPushListRefusesASecondRun(t *testing.T) {
 	})
 	if err != nil || !acquired || len(requests()) != 0 {
 		t.Fatalf("lock = %v, %v, %d requests", acquired, err, len(requests()))
+	}
+}
+
+func TestPushListSendsToLabelledPhonesOnlyWhenAsked(t *testing.T) {
+	f := newPushListFixture(t)
+	const enough = 5_000_000
+	phone := f.add(true, enough, false)
+	off := f.add(true, enough, true) // registered, but its labelled phone is unsubscribed
+	unknown := f.add(true, enough, false)
+	broken := f.add(true, enough, false)
+	updated := f.add(false, enough, false)
+	users := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Key test-key" {
+			t.Errorf("Authorization = %q", r.Header.Get("Authorization"))
+		}
+		switch r.URL.Path {
+		case "/apps/test-app/users/by/external_id/" + phone, "/apps/test-app/users/by/external_id/" + updated:
+			_, _ = w.Write([]byte(`{"subscriptions":[{"id":"mail","type":"Email","enabled":true},{"id":"old","type":"AndroidPush","enabled":false},{"id":"new","type":"AndroidPush","enabled":true}]}`))
+		case "/apps/test-app/users/by/external_id/" + off:
+			_, _ = w.Write([]byte(`{"subscriptions":[{"id":"old","type":"iOSPush","enabled":false}]}`))
+		case "/apps/test-app/users/by/external_id/" + broken:
+			w.WriteHeader(http.StatusTooManyRequests)
+		case "/apps/test-app/users/by/external_id/" + unknown:
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			t.Errorf("unexpected lookup %s", r.URL.Path)
+		}
+	}))
+	defer users.Close()
+	push, requests := oneSignalStub(t, reply{200, `{"id":"n-1"}`})
+	push.appsURL = users.URL + "/apps/"
+	crons, list := f.crons(push)
+	list.LabelledDevices = true
+
+	want := map[string]int{pushListWouldSend: 1, pushListNoDevice: 2, pushListCheckFailed: 1, pushListUpdated: 1}
+	summary, err := crons.PushList(t.Context(), list, 0, true)
+	if err != nil || !maps.Equal(summary.Counts, want) || len(requests()) != 0 || f.claims() != 0 {
+		t.Fatalf("dry run = %+v, %v", summary, err)
+	}
+	delete(want, pushListWouldSend)
+	want[pushListSent] = 1
+	summary, err = crons.PushList(t.Context(), list, 0, false)
+	if err != nil || !maps.Equal(summary.Counts, want) || len(requests()) != 1 || f.claims() != 1 {
+		t.Fatalf("run = %+v, %v", summary, err)
+	}
+	body := requests()[0].body
+	if ids, _ := body["include_subscription_ids"].([]any); len(ids) != 1 || ids[0] != "new" ||
+		body["data"].(map[string]any)["route"] != "/(tabs)/earn" || body["android_channel_id"] != "chan-alerts" {
+		t.Errorf("request = %v", body)
 	}
 }

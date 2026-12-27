@@ -5,10 +5,12 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -22,6 +24,7 @@ const (
 	walletPushPath    = "/api/push-tokens/debug-send"
 	walletPushTimeout = 30 * time.Second
 	oneSignalSendURL  = "https://api.onesignal.com/notifications?c=push"
+	oneSignalAppsURL  = "https://api.onesignal.com/apps/"
 	oneSignalMaxBody  = 1 << 20
 	oneSignalRetryGap = time.Second
 	// oneSignalMaxSubscriptions caps the devices one wallet push targets (OneSignal allows 20,000).
@@ -55,6 +58,7 @@ type WalletPush struct {
 
 	cfg           OneSignalConfig
 	url           string
+	appsURL       string
 	retryDelay    time.Duration
 	subscriptions func(ctx context.Context, wallet string) ([]string, error)
 	expoTokens    func(ctx context.Context, wallet string) ([]string, error)
@@ -65,9 +69,9 @@ type WalletPush struct {
 // NewWalletPush prefers authenticated OneSignal registrations. Wallets that have not
 // registered with OneSignal keep receiving pushes through their existing Expo tokens.
 // It never targets the client-chosen OneSignal external_id, or switches providers
-// after attempting delivery.
+// after attempting delivery. Only a PushList can ask for labelledDevices.
 func NewWalletPush(appDB *pgxpool.Pool, cfg OneSignalConfig, secret string) *WalletPush {
-	p := &WalletPush{Secret: secret, HTTP: http.DefaultClient, cfg: cfg, url: oneSignalSendURL, retryDelay: oneSignalRetryGap, expoURL: expoSendURL}
+	p := &WalletPush{Secret: secret, HTTP: http.DefaultClient, cfg: cfg, url: oneSignalSendURL, appsURL: oneSignalAppsURL, retryDelay: oneSignalRetryGap, expoURL: expoSendURL}
 	read := func(ctx context.Context, wallet, provider string) ([]string, error) {
 		rows, err := appDB.Query(ctx, `SELECT token FROM push_tokens WHERE wallet_public_key = $1 AND provider = $2 ORDER BY updated_at DESC LIMIT $3`,
 			wallet, provider, oneSignalMaxSubscriptions)
@@ -180,6 +184,55 @@ func (p *WalletPush) deliver(ctx context.Context, wallet string, msg autodeposit
 		}
 		sent, err := p.sendExpo(ctx, wallet, tokens, msg, data)
 		return "", sent, err
+	}
+	return p.deliverOneSignal(ctx, ids, msg, data)
+}
+
+// labelledDevices returns the subscribed phones that carry the wallet as their
+// OneSignal external_id. The app sets that label itself, so it does not prove
+// who holds the phone.
+func (p *WalletPush) labelledDevices(ctx context.Context, wallet string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, autodepositPushSendTimeout)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.appsURL+url.PathEscape(p.cfg.AppID)+"/users/by/external_id/"+url.PathEscape(wallet), nil)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("Authorization", "Key "+p.cfg.RESTAPIKey)
+	response, err := p.HTTP.Do(request)
+	if err != nil {
+		return nil, errors.New("OneSignal user lookup failed")
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode == http.StatusNotFound {
+		return nil, nil
+	}
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("OneSignal user lookup failed with %d", response.StatusCode)
+	}
+	var user struct {
+		Subscriptions []struct {
+			ID      string `json:"id"`
+			Type    string `json:"type"`
+			Enabled bool   `json:"enabled"`
+		} `json:"subscriptions"`
+	}
+	if err := json.NewDecoder(io.LimitReader(response.Body, oneSignalMaxBody)).Decode(&user); err != nil {
+		return nil, fmt.Errorf("OneSignal user lookup: %w", err)
+	}
+	var ids []string
+	for _, device := range user.Subscriptions {
+		if device.Enabled && device.ID != "" && (device.Type == "AndroidPush" || device.Type == "iOSPush") && len(ids) < oneSignalMaxSubscriptions {
+			ids = append(ids, device.ID)
+		}
+	}
+	return ids, nil
+}
+
+func (p *WalletPush) deliverOneSignal(ctx context.Context, ids []string, msg autodepositWalletPush, data json.RawMessage) (id string, sent bool, err error) {
+	if data == nil && msg.Route != "" {
+		data, _ = json.Marshal(map[string]string{"route": msg.Route})
 	}
 	req := oneSignalRequest{
 		AppID:           p.cfg.AppID,
