@@ -160,9 +160,15 @@ func (p *WalletPush) SendAgentAlert(ctx context.Context, wallet, title, body, ro
 // sendToWallet reports whether the selected provider accepted at least one device.
 // A partial Expo acceptance can return both true and an error; callers must not retry it.
 func (p *WalletPush) sendToWallet(ctx context.Context, wallet string, msg autodepositWalletPush, data json.RawMessage) (bool, error) {
+	_, sent, err := p.deliver(ctx, wallet, msg, data)
+	return sent, err
+}
+
+// deliver is sendToWallet plus OneSignal's notification id, which Expo sends do not have.
+func (p *WalletPush) deliver(ctx context.Context, wallet string, msg autodepositWalletPush, data json.RawMessage) (id string, sent bool, err error) {
 	ids, err := p.subscriptions(ctx, wallet)
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
 	if data == nil && msg.Route != "" {
 		data, _ = json.Marshal(map[string]string{"route": msg.Route})
@@ -170,9 +176,10 @@ func (p *WalletPush) sendToWallet(ctx context.Context, wallet string, msg autode
 	if len(ids) == 0 {
 		tokens, err := p.expoTokens(ctx, wallet)
 		if err != nil || len(tokens) == 0 {
-			return false, err
+			return "", false, err
 		}
-		return p.sendExpo(ctx, wallet, tokens, msg, data)
+		sent, err := p.sendExpo(ctx, wallet, tokens, msg, data)
+		return "", sent, err
 	}
 	req := oneSignalRequest{
 		AppID:           p.cfg.AppID,
@@ -194,15 +201,12 @@ func (p *WalletPush) sendToWallet(ctx context.Context, wallet string, msg autode
 	encoder := json.NewEncoder(&payload)
 	encoder.SetEscapeHTML(false)
 	if err := encoder.Encode(req); err != nil {
-		return false, err
+		return "", false, err
 	}
 	body := bytes.TrimRight(payload.Bytes(), "\n")
 
-	id, err := p.post(ctx, body)
-	if err != nil {
-		return false, err
-	}
-	return id != "", nil
+	id, err = p.post(ctx, body)
+	return id, err == nil && id != "", err
 }
 
 func (p *WalletPush) post(ctx context.Context, body []byte) (string, error) {
