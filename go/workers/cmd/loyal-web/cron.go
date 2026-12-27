@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"os"
 	"time"
 
@@ -17,12 +19,15 @@ import (
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/webapp"
 )
 
-const cronUsage = "usage: loyal-web cron smart-account-reconcile | earn-yield-joy [--dry-run] | earn-events-mixpanel [--dry-run] | earn-max-referral-facts [referee-app-user-id] [--dry-run] | earn-max-referral-fees [--anchor] [--dry-run]"
+const cronUsage = "usage: loyal-web cron smart-account-reconcile | earn-yield-joy [--dry-run] | earn-events-mixpanel [--dry-run] | earn-max-referral-facts [referee-app-user-id] [--dry-run] | earn-max-referral-fees [--anchor] [--dry-run] | push-list [--dry-run] [--limit n] <file>"
 
 // runCron runs one of the jobs vercel.json used to schedule and prints the
 // summary the Next route answered with. A job that cannot start, or that is
 // refused the lock, exits non-zero so the timer's unit shows failed.
 func runCron(ctx context.Context, args []string) error {
+	if len(args) > 0 && args[0] == "push-list" {
+		return runPushList(ctx, args[1:])
+	}
 	anchor := false
 	if len(args) > 1 && args[0] == "earn-max-referral-fees" && args[1] == "--anchor" {
 		anchor = true
@@ -138,6 +143,56 @@ func runCron(ctx context.Context, args []string) error {
 	}
 	if err != nil {
 		return fmt.Errorf("cron %s: %w", args[0], err)
+	}
+	return nil
+}
+
+// runPushList is started by hand, never by a timer.
+func runPushList(ctx context.Context, args []string) error {
+	flags := flag.NewFlagSet("push-list", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	dryRun := flags.Bool("dry-run", false, "")
+	limit := flags.Int("limit", 0, "")
+	if err := flags.Parse(args); err != nil || flags.NArg() != 1 || *limit < 0 {
+		return errors.New(cronUsage)
+	}
+	raw, err := os.ReadFile(flags.Arg(0))
+	if err != nil {
+		return errors.New("push-list cannot read its file")
+	}
+	appDB, yieldDB := openDB(ctx, "cron", "WEB_APP_DATABASE_URL"), openDB(ctx, "cron", "WEB_YIELD_DATABASE_URL")
+	if appDB != nil {
+		defer appDB.Close()
+	}
+	if yieldDB != nil {
+		defer yieldDB.Close()
+	}
+	endpoint, err := engine.OptionalCredential("WEB_SOLANA_RPC_URL")
+	if err != nil {
+		return err
+	}
+	if appDB == nil || yieldDB == nil || endpoint == "" {
+		return errors.New("push-list needs WEB_APP_DATABASE_URL, WEB_YIELD_DATABASE_URL and WEB_SOLANA_RPC_URL")
+	}
+	rpcClient, err := chain.New(endpoint, 10*time.Second)
+	if err != nil {
+		return errors.New("WEB_SOLANA_RPC_URL is not a usable RPC URL")
+	}
+	webEarn := earn(ctx, prometheus.NewRegistry(), rpcClient, appDB, yieldDB, nil)
+	if webEarn == nil {
+		return errors.New("cron needs a valid LOYAL_WEB_SOLANA_CLUSTER")
+	}
+	webEarn.CampaignPush = newWalletPush(appDB)
+	list, err := webapp.ParsePushList(raw, webEarn.Cluster.Loyal())
+	if err != nil {
+		return err
+	}
+	summary, err := webapp.NewCrons(appDB, *webEarn).PushList(ctx, list, *limit, *dryRun)
+	if encodeErr := json.NewEncoder(os.Stdout).Encode(summary); encodeErr != nil && err == nil {
+		err = encodeErr
+	}
+	if err != nil {
+		return fmt.Errorf("cron push-list: %w", err)
 	}
 	return nil
 }

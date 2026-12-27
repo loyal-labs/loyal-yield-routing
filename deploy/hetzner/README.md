@@ -653,6 +653,15 @@ SELECTs on `loyal_yield.user_yield_position_deposits` and `user_yield_position_w
 go through `WEB_YIELD_DATABASE_URL`, and `analytics_export_watermarks` (SELECT, INSERT and
 UPDATE) through `WEB_APP_DATABASE_URL`. Grants are needed only if those credentials are not
 the table owners.
+`loyal-web cron push-list [--dry-run] [--limit n] <file>` has no timer. It sends one message
+about a policy update to the wallets in a private JSON file (`PushList` in
+`internal/webapp/push_list.go`), at most once per wallet and campaign, and only while the
+wallet still owes the update and its vault still holds `minVaultRaw` idle USDC. It needs the
+two databases, the RPC and the OneSignal credentials. `--dry-run` makes every check and
+claims and sends nothing; `--limit` bounds the sends of one run. The first failed send ends
+the run, and a rerun continues with the wallets not yet claimed. The summary on stdout lists
+wallets, so point `StandardOutput=` at a private file. Keep the file and the summary out of
+this repository.
 Enable with `systemctl enable --now loyal-web-cron-<job>.timer`. Every run takes a Postgres
 advisory lock on the App database, so a second run of one job exits non-zero while the
 first holds it.
