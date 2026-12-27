@@ -85,6 +85,13 @@ it("signs every server-built transaction in order", async () => {
   ]);
 });
 
+it("tells the server what the owner chose for the idle USDC", async () => {
+  prepareEarnPolicyRotation.mockResolvedValue(null);
+
+  await executeEarnPolicyRotation(signer, "keep");
+  expect(prepareEarnPolicyRotation).toHaveBeenCalledWith(WALLET, "keep");
+});
+
 it("signs nothing when the server has nothing left to rotate", async () => {
   prepareEarnPolicyRotation.mockResolvedValue(null);
 

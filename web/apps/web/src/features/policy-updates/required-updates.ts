@@ -4,6 +4,7 @@ import type { SmartAccountSidebarData } from "@/hooks/use-smart-account-sidebar-
 export type PolicyUpdateContext = {
   earn: Pick<
     SmartAccountSidebarData,
+    | "earnIdleReturn"
     | "earnPolicyRotationRequired"
     | "earnRetiredPolicyAddresses"
     | "executeEarnPolicyRotation"
@@ -32,7 +33,10 @@ export type PolicyUpdateSource = {
    */
   detect: (context: PolicyUpdateContext) => readonly string[] | null;
   /** Must be safe to call again after a run that stopped halfway. */
-  apply: (context: PolicyUpdateContext) => Promise<PolicyUpdateResult>;
+  apply: (
+    context: PolicyUpdateContext,
+    options: { returnIdle: boolean }
+  ) => Promise<PolicyUpdateResult>;
 };
 
 export type PendingPolicyUpdate = {
@@ -49,7 +53,8 @@ const earnPolicyRotation: PolicyUpdateSource = {
     earn.earnRetiredPolicyAddresses.length > 0
       ? earn.earnRetiredPolicyAddresses
       : null,
-  apply: ({ earn }) => earn.executeEarnPolicyRotation(),
+  apply: ({ earn }, { returnIdle }) =>
+    earn.executeEarnPolicyRotation(returnIdle ? "return" : "keep"),
 };
 
 // Applied in order: a later update may assume an earlier one landed.

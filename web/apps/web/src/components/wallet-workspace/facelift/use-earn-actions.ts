@@ -1106,7 +1106,8 @@ export function useEarnActions(deps: {
             // this cannot loop.
             earnToast.begin("deposit-policy-update");
             earnToast.loading("Updating Earn policy");
-            const rotation = await smartAccountData.executeEarnPolicyRotation();
+            const rotation =
+              await smartAccountData.executeEarnPolicyRotation("keep");
             if (!rotation.success) {
               throw new Error(rotation.error ?? "Failed to update Earn policy.");
             }

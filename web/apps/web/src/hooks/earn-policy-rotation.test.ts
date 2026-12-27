@@ -8,6 +8,18 @@ import {
 const answer = (status: number, body: unknown) =>
   (async () => Response.json(body, { status })) as unknown as typeof fetch;
 
+test("asks the server for what the owner chose", async () => {
+  const urls: string[] = [];
+  const record = (async (url: string) => {
+    urls.push(url);
+    return Response.json({ error: { code: "x", message: "x" } }, { status: 409 });
+  }) as unknown as typeof fetch;
+  await prepareEarnPolicyRotationOnServer("keep", record).catch(() => null);
+  expect(urls).toEqual([
+    "/api/smart-accounts/earn/policy/rotate/prepare?idleUsdc=keep",
+  ]);
+});
+
 // The security card shows the message of the thrown error, and a deposit that
 // ran into the rotation shows what getEarnDepositUserErrorMessage makes of it.
 for (const [code, message] of [
@@ -22,6 +34,7 @@ for (const [code, message] of [
 ]) {
   test(`shows the server's ${code} refusal as it is, before any signature`, async () => {
     const refusal = await prepareEarnPolicyRotationOnServer(
+      "return",
       answer(409, { error: { code, message } })
     ).catch((error: unknown) => error);
 

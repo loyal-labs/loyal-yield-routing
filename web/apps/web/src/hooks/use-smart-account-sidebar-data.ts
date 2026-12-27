@@ -310,12 +310,18 @@ type EarnStateResponse = {
   // policies are gone, but the new setup policy is still missing.
   policyRotationRequired?: boolean;
   retiredPolicyAddresses?: string[] | null;
+  // USDC idle in the Earn vault that the rotation can send to the wallet.
+  idleReturn?: EarnIdleReturn;
   settingsPda: string;
   vault: {
     accountIndex: 1;
     pubkey: string;
   };
 };
+
+/** `default` is what the server does when the owner does not choose. */
+export type EarnIdleReturn = { amountRaw: string; default: boolean };
+export type EarnIdleUsdcChoice = "return" | "keep";
 
 type SmartAccountOverviewCacheGroup<T> = {
   savedAt: number;
@@ -1078,6 +1084,8 @@ export type SmartAccountSidebarData = {
   earnPolicyRotationRequired: boolean;
   /** On-chain Earn policies that still name a retired router key. */
   earnRetiredPolicyAddresses: readonly string[];
+  /** USDC idle in the Earn vault that the rotation can send to the wallet. */
+  earnIdleReturn: EarnIdleReturn | null;
   earnVaultPubkey: string | null;
   earnStateLoadErrors: EarnStateResponse["loadErrors"];
   hasEarnStateResolved: boolean;
@@ -1192,7 +1200,9 @@ export type SmartAccountSidebarData = {
   executeEarnPolicySetup: (options?: {
     force?: boolean;
   }) => Promise<EarnPolicySetupResult>;
-  executeEarnPolicyRotation: () => Promise<EarnPolicyRotationResult>;
+  executeEarnPolicyRotation: (
+    idleUsdc: EarnIdleUsdcChoice
+  ) => Promise<EarnPolicyRotationResult>;
   executeEarnWithdraw: (
     request: EarnWithdrawRequest
   ) => Promise<EarnWithdrawResult>;
@@ -1961,10 +1971,11 @@ type EarnPolicyRotatePrepareResponse = {
 // Resolves to null when the server finds nothing left to rotate, as after a
 // rotation that already landed.
 export async function prepareEarnPolicyRotationOnServer(
+  idleUsdc: EarnIdleUsdcChoice,
   fetchImpl: typeof fetch = fetch
 ): Promise<EarnPolicyRotatePrepareResponse | null> {
   const response = await fetchImpl(
-    "/api/smart-accounts/earn/policy/rotate/prepare",
+    `/api/smart-accounts/earn/policy/rotate/prepare?idleUsdc=${idleUsdc}`,
     {
       credentials: "include",
       headers: { "Content-Type": "application/json" },
@@ -6196,7 +6207,7 @@ export function useSmartAccountSidebarData(
   // before the next is signed, so a failure leaves a state the next prepare
   // resumes from.
   const executeEarnPolicyRotation = useCallback(
-    async (): Promise<EarnPolicyRotationResult> => {
+    async (idleUsdc: EarnIdleUsdcChoice): Promise<EarnPolicyRotationResult> => {
       const walletAddress = wallet.publicKey?.toBase58();
       if (!walletAddress || !user?.walletAddress) {
         return {
@@ -6222,7 +6233,7 @@ export function useSmartAccountSidebarData(
       setIsActionPending(true);
       const signatures: string[] = [];
       try {
-        const rotation = await prepareEarnPolicyRotationOnServer();
+        const rotation = await prepareEarnPolicyRotationOnServer(idleUsdc);
         if (!rotation) {
           return { success: true, signatures };
         }
@@ -8524,6 +8535,7 @@ export function useSmartAccountSidebarData(
     earnPolicySignerPublicKey: earnState?.policySignerPublicKey ?? null,
     earnPolicyRotationRequired: earnState?.policyRotationRequired ?? false,
     earnRetiredPolicyAddresses: earnState?.retiredPolicyAddresses ?? [],
+    earnIdleReturn: earnState?.idleReturn ?? null,
     earnVaultPubkey: earnState?.vault.pubkey ?? null,
     earnStateLoadErrors: earnState?.loadErrors ?? {},
     hasEarnStateResolved,

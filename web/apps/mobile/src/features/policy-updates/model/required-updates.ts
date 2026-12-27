@@ -10,7 +10,9 @@ export type RequiredPolicyUpdate = {
   id: string;
   // On-chain policies this update replaces; summed for the card's copy.
   policyCount: number;
-  apply: (signer: Signer) => Promise<void>;
+  // USDC idle in the Earn vault that this update can send to the wallet.
+  idleReturn?: { amountRaw: string; default: boolean };
+  apply: (signer: Signer, options: { returnIdle: boolean }) => Promise<void>;
 };
 
 type PolicyUpdateSource = (
@@ -28,8 +30,9 @@ const earnPolicyRotation: PolicyUpdateSource = async (walletAddress) => {
   return {
     id: "earn-policy-rotation",
     policyCount: Math.max(retired.length, 1),
-    apply: async (signer) => {
-      await executeEarnPolicyRotation(signer);
+    idleReturn: state.idleReturn,
+    apply: async (signer, { returnIdle }) => {
+      await executeEarnPolicyRotation(signer, returnIdle ? "return" : "keep");
     },
   };
 };
@@ -51,6 +54,7 @@ const devPreview: PolicyUpdateSource = async () => {
   return {
     id: "dev-preview",
     policyCount: 3,
+    idleReturn: { amountRaw: "250000000", default: true },
     apply: async () => {
       await new Promise((resolve) => setTimeout(resolve, 1500));
       if (PREVIEW_MODE === "fail") {

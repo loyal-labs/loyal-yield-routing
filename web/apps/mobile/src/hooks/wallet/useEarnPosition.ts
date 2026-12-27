@@ -10,6 +10,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   EarnApiError,
+  fetchEarnPosition,
   fetchEarnState,
   type EarnStateResponse,
 } from "@/lib/solana/earn/earn-api";
@@ -82,8 +83,20 @@ function toRpcPolicy(policy: EarnStatePolicy): EarnRpcPolicyMetadata {
 }
 
 async function readLiveHoldings(
+  walletAddress: string,
   state: EarnStateResponse
 ): Promise<LiveHoldings | null> {
+  // Closed policies do not mean an empty vault: USDC can sit in it idle, and
+  // the owner can withdraw it. Only the server reads that without a policy.
+  if (!state.policy && !state.loadErrors?.policy) {
+    const position = state.position
+      ? await fetchEarnPosition(walletAddress)
+      : null;
+    return {
+      currentTotalAmountRaw: position?.currentTotalAmountRaw ?? "0",
+      holdings: (position?.holdings ?? []) as unknown as EarnRpcHolding[],
+    };
+  }
   if (!state.policy || !state.programId || !state.settingsPda) {
     return null;
   }
@@ -159,7 +172,7 @@ export function useEarnPosition(
         }
         let live: LiveHoldings | null = null;
         try {
-          live = await readLiveHoldings(state);
+          live = await readLiveHoldings(walletAddress, state);
         } catch (error) {
           console.error("Failed to read Earn holdings", error);
         }

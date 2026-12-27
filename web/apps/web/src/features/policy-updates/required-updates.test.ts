@@ -15,6 +15,7 @@ function context(
 ): PolicyUpdateContext {
   return {
     earn: {
+      earnIdleReturn: null,
       earnPolicyRotationRequired,
       earnRetiredPolicyAddresses,
       executeEarnPolicyRotation: async () => ({ success: true }),
@@ -55,6 +56,20 @@ describe("resolvePendingPolicyUpdates", () => {
     expect(pending(context(true, ["a", "c"]), ["a"])).toEqual([
       ["earn-policy-rotation", ["c"]],
     ]);
+  });
+
+  // Money moves on this answer, so the switch must reach the server as it was.
+  test("passes on what the owner chose for the idle USDC", async () => {
+    const choices: string[] = [];
+    const ctx = context(true, ["a"]);
+    ctx.earn.executeEarnPolicyRotation = async (choice) => {
+      choices.push(choice);
+      return { success: true };
+    };
+    const [update] = resolvePendingPolicyUpdates(ctx, new Set());
+    await update?.source.apply(ctx, { returnIdle: true });
+    await update?.source.apply(ctx, { returnIdle: false });
+    expect(choices).toEqual(["return", "keep"]);
   });
 
   test("reports nothing once the rotation is complete", () => {
