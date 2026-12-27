@@ -30,6 +30,7 @@
     "TestPushListSendsOnlyWhatIsStillTrueAndOnlyOnce",
     "TestPushListStopsAtTheFirstFailedSend",
     "TestPushListRefusesASecondRun",
+    "TestPushListSendsToLabelledPhonesOnlyWhenAsked",
     "TestEvmDepositConcurrentPostsMakeOnePrivyCreate",
     "TestEvmDepositRelaySignedRefusesEmbeddedWalletWhenPrivyLookupIsEmpty",
     "TestEarnEventsExportKeepsWatermarkWhenTrackFails",

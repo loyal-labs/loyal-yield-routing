@@ -24,8 +24,12 @@ type PushList struct {
 	Body     string `json:"body"`
 	Route    string `json:"route"`
 	// MinVaultRaw is the idle USDC an owner's vault must still hold.
-	MinVaultRaw int64            `json:"minVaultRaw"`
-	Wallets     []PushListWallet `json:"wallets"`
+	MinVaultRaw int64 `json:"minVaultRaw"`
+	// LabelledDevices sends to the phones the app labelled with the wallet in
+	// OneSignal instead of the registered ones. The label is not proof, so the
+	// text must be safe for a stranger to read.
+	LabelledDevices bool             `json:"labelledDevices,omitempty"`
+	Wallets         []PushListWallet `json:"wallets"`
 }
 
 type PushListWallet struct {
@@ -165,11 +169,18 @@ func (c Crons) pushListEntry(ctx context.Context, list PushList, entry PushListW
 	if claimed {
 		return finish(pushListAlreadySent, nil)
 	}
-	registered, err := c.h.CampaignPush.registered(ctx, entry.Wallet)
-	if err != nil {
+	var labelled []string
+	var reachable bool
+	var err error
+	if list.LabelledDevices {
+		if labelled, err = c.h.CampaignPush.labelledDevices(ctx, entry.Wallet); err != nil {
+			return finish(pushListCheckFailed, nil)
+		}
+		reachable = len(labelled) > 0
+	} else if reachable, err = c.h.CampaignPush.registered(ctx, entry.Wallet); err != nil {
 		return finish("", err)
 	}
-	if !registered {
+	if !reachable {
 		return finish(pushListNoDevice, nil)
 	}
 	if status := c.pushListStillTrue(ctx, entry.account, list.MinVaultRaw); status != "" {
@@ -185,11 +196,16 @@ func (c Crons) pushListEntry(ctx context.Context, list PushList, entry PushListW
 	}
 	sendCtx, cancel := context.WithTimeout(ctx, autodepositPushSendTimeout)
 	defer cancel()
-	id, sent, err := c.h.CampaignPush.deliver(sendCtx, entry.Wallet, autodepositWalletPush{
+	message := autodepositWalletPush{
 		Title: list.Title, Body: list.Body, Route: list.Route,
 		IdempotencyName: "list:" + list.Campaign + ":" + entry.Wallet,
-	}, nil)
-	outcome.NotificationID = id
+	}
+	var sent bool
+	if list.LabelledDevices {
+		outcome.NotificationID, sent, err = c.h.CampaignPush.deliverOneSignal(sendCtx, labelled, message, nil)
+	} else {
+		outcome.NotificationID, sent, err = c.h.CampaignPush.deliver(sendCtx, entry.Wallet, message, nil)
+	}
 	switch {
 	case sent:
 		// Expo can accept one device and refuse another; the wallet has its message.
