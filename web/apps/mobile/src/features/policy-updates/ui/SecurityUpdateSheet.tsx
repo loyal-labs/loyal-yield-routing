@@ -8,11 +8,13 @@ import {
   ActivityIndicator,
   Pressable,
   StyleSheet,
+  Switch,
   Text,
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { formatUsdAmount } from "@/components/sheets/sheetFacts";
 import { withTapHaptic } from "@/lib/haptics";
 
 import ShieldIcon from "../../../../assets/images/security/shield.svg";
@@ -29,7 +31,8 @@ const COLOR_TEXT_SECONDARY = "#8A8A8E";
 // silently: swipe-down is off and the backdrop and "Not now" both ask
 // "Update later?" first, because the protection only works once signed.
 export function SecurityUpdateSheet() {
-  const { sheetOpen, status, apply, closeSheet } = usePolicyUpdates();
+  const { sheetOpen, status, apply, closeSheet, idleReturn, setReturnIdle } =
+    usePolicyUpdates();
   const sheetRef = useRef<BottomSheetModal>(null);
   const insets = useSafeAreaInsets();
   const [confirmLater, setConfirmLater] = useState(false);
@@ -85,6 +88,32 @@ export function SecurityUpdateSheet() {
                 this required update, review and sign the transaction in your
                 wallet.
               </Text>
+              {idleReturn ? (
+                <View style={styles.idleReturn}>
+                  <View style={styles.idleReturnText}>
+                    <Text style={styles.idleReturnTitle}>
+                      Send{" "}
+                      {formatUsdAmount(Number(idleReturn.amountRaw) / 1_000_000)}{" "}
+                      back to your wallet
+                    </Text>
+                    <Text style={styles.idleReturnHint}>
+                      This USDC is idle in your Earn vault. If this is off, it
+                      stays there.
+                    </Text>
+                  </View>
+                  <Switch
+                    accessibilityLabel="Send idle USDC back to your wallet"
+                    disabled={applying}
+                    onValueChange={setReturnIdle}
+                    thumbColor="#fff"
+                    trackColor={{
+                      false: "rgba(120,120,128,0.16)",
+                      true: COLOR_NEGATIVE,
+                    }}
+                    value={idleReturn.selected}
+                  />
+                </View>
+              ) : null}
               {status.kind === "error" ? (
                 <Text style={styles.error}>{status.message}</Text>
               ) : null}
@@ -171,6 +200,30 @@ const styles = StyleSheet.create({
     fontSize: 17,
     lineHeight: 22,
     letterSpacing: -0.17,
+    color: COLOR_TEXT_SECONDARY,
+  },
+  idleReturn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    padding: 16,
+    borderRadius: 20,
+    backgroundColor: "#F5F5F5",
+  },
+  idleReturnText: {
+    flex: 1,
+    gap: 2,
+  },
+  idleReturnTitle: {
+    fontFamily: "Geist_500Medium",
+    fontSize: 17,
+    lineHeight: 22,
+    color: "#000",
+  },
+  idleReturnHint: {
+    fontFamily: "Geist_500Medium",
+    fontSize: 13,
+    lineHeight: 18,
     color: COLOR_TEXT_SECONDARY,
   },
   error: {

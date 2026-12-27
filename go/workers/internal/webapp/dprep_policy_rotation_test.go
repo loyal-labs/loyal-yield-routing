@@ -214,7 +214,11 @@ func decodeWireOperationInstruction(t *testing.T, op DepositWirePreparedOperatio
 	if len(op.Instructions) != 1 {
 		t.Fatalf("expected 1 instruction, got %d", len(op.Instructions))
 	}
-	wireIx := op.Instructions[0]
+	return decodeWireInstruction(t, op.Instructions[0])
+}
+
+func decodeWireInstruction(t *testing.T, wireIx DepositWireInstruction) squads.Instruction {
+	t.Helper()
 	data, err := base64.StdEncoding.DecodeString(wireIx.DataBase64)
 	if err != nil {
 		t.Fatalf("decode instruction data: %v", err)
@@ -487,7 +491,7 @@ func TestPrepareEarnPolicyRotationAtomicTxUnder1232BytesAndBoundedChunking(t *te
 			PolicySigner: freshSigner,
 		}}
 
-		resp, err := routes.prepareEarnPolicyRotation(context.Background(), account)
+		resp, err := routes.prepareEarnPolicyRotation(context.Background(), account, "")
 		if err != nil {
 			t.Fatalf("prepareEarnPolicyRotation: %v", err)
 		}
@@ -609,7 +613,7 @@ func TestPrepareEarnPolicyRotationAtomicTxUnder1232BytesAndBoundedChunking(t *te
 			Cluster:      Mainnet,
 			PolicySigner: freshSigner,
 		}}
-		resp, err := routes.prepareEarnPolicyRotation(context.Background(), account)
+		resp, err := routes.prepareEarnPolicyRotation(context.Background(), account, "")
 		if err != nil {
 			t.Fatalf("prepareEarnPolicyRotation(10 policies): %v", err)
 		}
@@ -675,7 +679,7 @@ func TestPrepareEarnPolicyRotationAtomicTxUnder1232BytesAndBoundedChunking(t *te
 			Cluster:      Mainnet,
 			PolicySigner: freshSigner,
 		}}
-		_, err := routes.prepareEarnPolicyRotation(context.Background(), account)
+		_, err := routes.prepareEarnPolicyRotation(context.Background(), account, "")
 		var refused *routeError
 		if !errors.As(err, &refused) || refused.GetStatus() != http.StatusConflict || refused.Detail.Code != "policy_rotation_not_required" {
 			t.Fatalf("got err %T (%v), want 409 policy_rotation_not_required", err, err)
@@ -703,7 +707,7 @@ func TestPrepareEarnPolicyRotationAtomicTxUnder1232BytesAndBoundedChunking(t *te
 			Cluster:      Mainnet,
 			PolicySigner: freshSigner,
 		}}
-		resp, err := routes.prepareEarnPolicyRotation(context.Background(), account)
+		resp, err := routes.prepareEarnPolicyRotation(context.Background(), account, "")
 		if err != nil {
 			t.Fatalf("prepareEarnPolicyRotation(resume): %v", err)
 		}
@@ -753,7 +757,7 @@ func TestPrepareEarnPolicyRotationAtomicTxUnder1232BytesAndBoundedChunking(t *te
 			Cluster:      Mainnet,
 			PolicySigner: freshSigner,
 		}}
-		resp, err := routes.prepareEarnPolicyRotation(context.Background(), account)
+		resp, err := routes.prepareEarnPolicyRotation(context.Background(), account, "")
 		if err != nil {
 			t.Fatalf("prepareEarnPolicyRotation(non-adjacent): %v", err)
 		}
@@ -801,7 +805,7 @@ func TestPrepareEarnPolicyRotationAtomicTxUnder1232BytesAndBoundedChunking(t *te
 			Cluster:      Mainnet,
 			PolicySigner: freshSigner,
 		}}
-		resp, err := routes.prepareEarnPolicyRotation(context.Background(), account)
+		resp, err := routes.prepareEarnPolicyRotation(context.Background(), account, "")
 		if err != nil {
 			t.Fatalf("prepareEarnPolicyRotation(complete pair + retired): %v", err)
 		}
@@ -951,7 +955,7 @@ func TestEarnRotationDoesNotRemoveVault0RetiredPolicy(t *testing.T) {
 		Cluster:      Mainnet,
 		PolicySigner: freshSigner,
 	}}
-	resp, err := routes.prepareEarnPolicyRotation(context.Background(), account)
+	resp, err := routes.prepareEarnPolicyRotation(context.Background(), account, "")
 	if err != nil {
 		t.Fatalf("prepareEarnPolicyRotation: %v", err)
 	}
@@ -1074,7 +1078,7 @@ func TestPrepareEarnPolicyRotationRefusesSeedsBeyondScanLimit(t *testing.T) {
 			Cluster:      Mainnet,
 			PolicySigner: freshSigner,
 		}}
-		_, err := routes.prepareEarnPolicyRotation(context.Background(), account)
+		_, err := routes.prepareEarnPolicyRotation(context.Background(), account, "")
 		var refused *routeError
 		if !errors.As(err, &refused) || refused.GetStatus() != http.StatusConflict || refused.Detail.Code != "policy_seed_limit_exceeded" {
 			t.Fatalf("prepareEarnPolicyRotation(seed=1000) = %T (%v), want 409 policy_seed_limit_exceeded", err, err)
@@ -1101,7 +1105,7 @@ func TestPrepareEarnPolicyRotationRefusesSeedsBeyondScanLimit(t *testing.T) {
 			Cluster:      Mainnet,
 			PolicySigner: freshSigner,
 		}}
-		_, err := routes.prepareEarnPolicyRotation(context.Background(), account)
+		_, err := routes.prepareEarnPolicyRotation(context.Background(), account, "")
 		var refused *routeError
 		if !errors.As(err, &refused) || refused.GetStatus() != http.StatusConflict || refused.Detail.Code != "policy_seed_limit_exceeded" {
 			t.Fatalf("prepareEarnPolicyRotation(seed=999 fresh pair) = %T (%v), want 409 policy_seed_limit_exceeded", err, err)
@@ -1129,7 +1133,7 @@ func TestPrepareEarnPolicyRotationRefusesSeedsBeyondScanLimit(t *testing.T) {
 			Cluster:      Mainnet,
 			PolicySigner: freshSigner,
 		}}
-		resp, err := routes.prepareEarnPolicyRotation(context.Background(), account)
+		resp, err := routes.prepareEarnPolicyRotation(context.Background(), account, "")
 		if err != nil {
 			t.Fatalf("prepareEarnPolicyRotation(resume 999->1000) failed: %v", err)
 		}
@@ -1170,7 +1174,7 @@ func TestPrepareEarnPolicyRotationRefusesSeedsBeyondScanLimit(t *testing.T) {
 			Cluster:      Mainnet,
 			PolicySigner: freshSigner,
 		}}
-		resp, err := routes.prepareEarnPolicyRotation(context.Background(), account)
+		resp, err := routes.prepareEarnPolicyRotation(context.Background(), account, "")
 		if err != nil {
 			t.Fatalf("prepareEarnPolicyRotation(complete pair at 1000) failed: %v", err)
 		}
@@ -1223,7 +1227,7 @@ func TestPrepareEarnPolicyRotationRecoversOccupiedSetupSeed(t *testing.T) {
 		Cluster:      Mainnet,
 		PolicySigner: freshSigner,
 	}}
-	resp, err := routes.prepareEarnPolicyRotation(context.Background(), account)
+	resp, err := routes.prepareEarnPolicyRotation(context.Background(), account, "")
 	if err != nil {
 		t.Fatalf("prepareEarnPolicyRotation(route=3 + Vault0=4) failed: %v", err)
 	}
@@ -1308,7 +1312,7 @@ func TestPrepareEarnPolicyRotationReportsActualRetiredSigners(t *testing.T) {
 			Cluster:      Mainnet,
 			PolicySigner: freshSigner,
 		}}
-		resp, err := routes.prepareEarnPolicyRotation(context.Background(), account)
+		resp, err := routes.prepareEarnPolicyRotation(context.Background(), account, "")
 		if err != nil {
 			t.Fatalf("prepareEarnPolicyRotation(BAqg only): %v", err)
 		}
@@ -1352,7 +1356,7 @@ func TestPrepareEarnPolicyRotationReportsActualRetiredSigners(t *testing.T) {
 		if !errors.As(err, &refused) || refused.GetStatus() != http.StatusConflict || refused.Detail.Code != "earn_policy_rotation_required" {
 			t.Fatalf("resolvePolicy(9DAZ pair) err = %T (%v), want 409 earn_policy_rotation_required", err, err)
 		}
-		resp, err := routes.prepareEarnPolicyRotation(context.Background(), account)
+		resp, err := routes.prepareEarnPolicyRotation(context.Background(), account, "")
 		if err != nil {
 			t.Fatalf("prepareEarnPolicyRotation(9DAZ pair): %v", err)
 		}
@@ -1394,7 +1398,7 @@ func TestPrepareEarnPolicyRotationReportsActualRetiredSigners(t *testing.T) {
 			Cluster:      Mainnet,
 			PolicySigner: freshSigner,
 		}}
-		resp, err := routes.prepareEarnPolicyRotation(context.Background(), account)
+		resp, err := routes.prepareEarnPolicyRotation(context.Background(), account, "")
 		if err != nil {
 			t.Fatalf("prepareEarnPolicyRotation(both): %v", err)
 		}
@@ -1451,7 +1455,7 @@ func TestPartialRotationStaysRequiredUntilSetupLands(t *testing.T) {
 		t.Fatalf("partial rotation status = %+v, want Required with no retired addresses", partial)
 	}
 
-	resp, err := routes.prepareEarnPolicyRotation(context.Background(), account)
+	resp, err := routes.prepareEarnPolicyRotation(context.Background(), account, "")
 	if err != nil {
 		t.Fatalf("prepareEarnPolicyRotation(partial) failed: %v", err)
 	}
@@ -1485,7 +1489,7 @@ func TestPartialRotationStaysRequiredUntilSetupLands(t *testing.T) {
 	if status := done.detectEarnPolicyRotation(context.Background(), account, nil); status.Required {
 		t.Fatalf("completed rotation status = %+v, want not required", status)
 	}
-	_, err = done.prepareEarnPolicyRotation(context.Background(), account)
+	_, err = done.prepareEarnPolicyRotation(context.Background(), account, "")
 	var refused *routeError
 	if !errors.As(err, &refused) || refused.GetStatus() != http.StatusConflict || refused.Detail.Code != "policy_rotation_not_required" {
 		t.Fatalf("prepare after completion = %T (%v), want 409 policy_rotation_not_required", err, err)

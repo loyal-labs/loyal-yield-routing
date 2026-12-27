@@ -4,6 +4,7 @@ import { LoaderCircle } from "lucide-react";
 import Image from "next/image";
 import { useEffect, useState } from "react";
 
+import { formatUsdAmount } from "@/components/wallet-workspace/facelift/action-screens";
 import { useEscapeOverlay } from "@/components/wallet-workspace/facelift/escape-owner";
 import { SheetReveal } from "@/components/wallet-workspace/facelift/sheet-reveal";
 import { ThemedIcon } from "@/components/wallet-workspace/facelift/themed-icon";
@@ -23,7 +24,8 @@ export function SecurityUpdateModal({
 }: {
   updates: RequiredPolicyUpdates;
 }) {
-  const { apply, close, isBlocked, isOpen, status } = updates;
+  const { apply, close, idleReturn, isBlocked, isOpen, setReturnIdle, status } =
+    updates;
   const [isConfirmingLater, setIsConfirmingLater] = useState(false);
   const isApplying = status.kind === "applying";
   const panelRef = useDialogFocus(isOpen);
@@ -68,6 +70,38 @@ export function SecurityUpdateModal({
               We’ve added extra safeguards to Loyal’s automation. To apply this
               required update, review and sign the transaction in your wallet.
             </p>
+            {idleReturn ? (
+              <div className="flex items-center gap-3 rounded-2xl bg-muted p-4">
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="font-medium text-[16px] text-foreground leading-5">
+                    Send $
+                    {formatUsdAmount(Number(idleReturn.amountRaw) / 1_000_000)}{" "}
+                    back to your wallet
+                  </span>
+                  <span className="text-[13px] text-muted-foreground leading-4">
+                    This USDC is idle in your Earn vault. If this is off, it
+                    stays there.
+                  </span>
+                </div>
+                <button
+                  aria-checked={idleReturn.isSelected}
+                  aria-label="Send idle USDC back to your wallet"
+                  className={`t-hover relative inline-flex h-8 w-[52px] shrink-0 items-center rounded-full p-1 transition-colors disabled:opacity-60 ${
+                    idleReturn.isSelected ? "bg-foreground" : "bg-accent-selected"
+                  }`}
+                  disabled={isApplying}
+                  onClick={() => setReturnIdle(!idleReturn.isSelected)}
+                  role="switch"
+                  type="button"
+                >
+                  <span
+                    className={`size-6 rounded-full bg-background shadow-sm transition-transform ${
+                      idleReturn.isSelected ? "translate-x-5" : "translate-x-0"
+                    }`}
+                  />
+                </button>
+              </div>
+            ) : null}
             {status.kind === "error" ? (
               <p
                 className="max-h-32 overflow-y-auto break-words text-[13px] text-destructive leading-4"

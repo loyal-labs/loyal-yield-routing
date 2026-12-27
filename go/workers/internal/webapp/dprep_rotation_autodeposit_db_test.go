@@ -54,7 +54,7 @@ CREATE TABLE loyal_yield.balance_sweep_targets (
 		installedPolicy{2, retiredCompromisedRouterSigner, rules.autodeposit})
 	routes.YieldDB = pool
 
-	response, err := routes.prepareEarnPolicyRotation(ctx, account)
+	response, err := routes.prepareEarnPolicyRotation(ctx, account, "")
 	if err != nil {
 		t.Fatal(err)
 	}

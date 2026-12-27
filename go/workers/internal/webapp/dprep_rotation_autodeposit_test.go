@@ -57,11 +57,16 @@ func testAutodepositConstraint(t *testing.T, account EarnAccount, limit uint64) 
 
 func rotationRoutes(t *testing.T, account EarnAccount, walletLamports uint64, installed ...installedPolicy) earnRoutes {
 	t.Helper()
-	var last uint64
 	accounts := map[solana.PublicKey]testChainAccount{}
 	if walletLamports > 0 {
 		accounts[account.Wallet] = testChainAccount{owner: solana.SystemProgramID, lamports: walletLamports}
 	}
+	return rotationRoutesWith(t, account, accounts, installed...)
+}
+
+func rotationRoutesWith(t *testing.T, account EarnAccount, accounts map[solana.PublicKey]testChainAccount, installed ...installedPolicy) earnRoutes {
+	t.Helper()
+	var last uint64
 	for _, policy := range installed {
 		last = max(last, policy.seed)
 		accounts[testPolicyAddress(t, account, policy.seed)] = testChainAccount{
@@ -212,7 +217,7 @@ func TestRotationRefusesToDropAnAutodepositItCannotKeep(t *testing.T) {
 
 	// No database answer: the rotation cannot tell a live Autodeposit from a
 	// leftover, so it must not guess.
-	_, err := rotationRoutes(t, account, 0, installed).prepareEarnPolicyRotation(t.Context(), account)
+	_, err := rotationRoutes(t, account, 0, installed).prepareEarnPolicyRotation(t.Context(), account, "")
 	if code := refusalCode(err); code != "autodeposit_state_unavailable" {
 		t.Fatalf("refusal = %q (%v)", code, err)
 	}

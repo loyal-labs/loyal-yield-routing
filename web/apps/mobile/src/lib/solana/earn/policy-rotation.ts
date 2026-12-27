@@ -12,7 +12,7 @@ import { getConnection, getSolanaEnv } from "@/lib/solana/rpc/connection";
 import type { Signer } from "@/lib/wallet/signer";
 
 import { withConnectionRetry } from "./connection-retry";
-import { prepareEarnPolicyRotation } from "./earn-api";
+import { type EarnIdleUsdcChoice, prepareEarnPolicyRotation } from "./earn-api";
 import { signAndSendPreparedOperations } from "./send-prepared";
 
 const ROTATION_NETWORK_MESSAGE =
@@ -36,12 +36,13 @@ function hydrate(wire: DepositWirePreparedOperation) {
 // explicit "Required security update" flow and the deposit fallback.
 export async function executeEarnPolicyRotation(
   signer: Signer,
+  idleUsdc?: EarnIdleUsdcChoice,
 ): Promise<EarnPolicyRotationResult> {
   const walletAddress = signer.publicKey.toBase58();
   const rotation = await withConnectionRetry(
     "policy rotation prepare",
     ROTATION_NETWORK_MESSAGE,
-    () => prepareEarnPolicyRotation(walletAddress),
+    () => prepareEarnPolicyRotation(walletAddress, idleUsdc),
   );
   const transactions = rotation?.transactions ?? [];
   if (!rotation || transactions.length === 0) {

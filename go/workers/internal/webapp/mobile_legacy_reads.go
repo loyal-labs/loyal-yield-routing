@@ -182,7 +182,12 @@ func (h earnRoutes) legacyState(ctx context.Context, in *legacyWalletRequest) (*
 		return nil, legacyFailed("state position", err, http.StatusBadGateway, code, message)
 	}
 	if position == nil {
-		return out(MobileEarnStateResponse{SettingsPda: &settings, SmartAccountAddress: &smartAccount}), nil
+		body := MobileEarnStateResponse{SettingsPda: &settings, SmartAccountAddress: &smartAccount}
+		if shown := h.idleVaultOrNone(ctx, *account).position(*account); shown != nil {
+			amount := strconvFormatInt(shown.CurrentAmountRaw)
+			body.Position = &MobileEarnStatePosition{CurrentAmountRaw: amount, PrincipalAmountRaw: amount, Status: shown.Status}
+		}
+		return out(body), nil
 	}
 	holdings, err := h.deskHoldingsRead(ctx, wallet)
 	if err != nil {

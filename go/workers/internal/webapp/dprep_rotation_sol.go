@@ -26,10 +26,10 @@ const (
 )
 
 // rotationCost is what a rotation transaction moves besides its fee: rent for
-// the policy account it writes, less what that account already holds, and the
-// rent of the policies it removes.
+// the account it writes, less what that account already holds, and the rent of
+// the policies it removes.
 type rotationCost struct {
-	policySpace, policyLamports, refundLamports uint64
+	accountSpace, accountLamports, refundLamports uint64
 }
 
 func policySpace(bytes int, constraints []squads.InstructionConstraintView) uint64 {
@@ -45,10 +45,10 @@ func policySpace(bytes int, constraints []squads.InstructionConstraintView) uint
 }
 
 func (c rotationCost) rentDue(rent map[uint64]uint64) uint64 {
-	if c.policySpace == 0 {
+	if c.accountSpace == 0 {
 		return 0
 	}
-	return rent[c.policySpace] - min(rent[c.policySpace], c.policyLamports)
+	return rent[c.accountSpace] - min(rent[c.accountSpace], c.accountLamports)
 }
 
 // rotationRequiredLamports is the smallest balance that carries the wallet
@@ -68,7 +68,7 @@ func rotationRequiredLamports(txs []EarnPolicyRotateTransaction, rent map[uint64
 func (h earnRoutes) rotationRequirement(ctx context.Context, txs []EarnPolicyRotateTransaction) (uint64, error) {
 	rent := map[uint64]uint64{0: 0}
 	for _, tx := range txs {
-		rent[tx.cost.policySpace] = 0
+		rent[tx.cost.accountSpace] = 0
 	}
 	for space := range rent {
 		lamports, err := h.Chain.RentExempt(ctx, space)

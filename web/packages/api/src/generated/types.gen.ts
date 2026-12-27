@@ -824,6 +824,14 @@ export type EarnForecastSummaryResponse = {
     history: EarnForecastApyHistoryResponse;
 };
 
+export type EarnIdleReturn = {
+    amountRaw: string;
+    /**
+     * What happens when the client does not choose: true returns it, false keeps it in Earn
+     */
+    default: boolean;
+};
+
 export type EarnMaxActivity = {
     earnings: Earnings | null;
     operations: Array<ActivityItem>;
@@ -1329,6 +1337,7 @@ export type EarnStateResponse = {
     autoswapAvailable: boolean;
     autoswapIndex: EarnStateAutoswapIndex | null;
     canonicalVaultPubkey: string;
+    idleReturn?: EarnIdleReturn;
     loadErrors: {
         [key: string]: boolean;
     };
@@ -4631,7 +4640,12 @@ export type PostEarnPolicyRotatePrepareData = {
         'X-Forwarded-Host'?: string;
     };
     path?: never;
-    query?: never;
+    query?: {
+        /**
+         * What to do with USDC that sits idle in the Earn vault. Left out, it is returned only to a wallet without an Earn position
+         */
+        idleUsdc?: 'return' | 'keep';
+    };
     url: '/api/smart-accounts/earn/policy/rotate/prepare';
 };
 

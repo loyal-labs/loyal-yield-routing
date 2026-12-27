@@ -17,12 +17,15 @@ type ApplyStatus =
 export type RequiredPolicyUpdates = {
   apply: () => Promise<void>;
   close: () => void;
+  /** USDC the update can send back to the wallet; null hides the switch. */
+  idleReturn: { amountRaw: string; isSelected: boolean } | null;
   /** Another wallet action is running, so signing has to wait. */
   isBlocked: boolean;
   isOpen: boolean;
   open: () => void;
   /** On-chain policies across every pending update; 0 hides the UI. */
   policyCount: number;
+  setReturnIdle: (isSelected: boolean) => void;
   status: ApplyStatus;
 };
 
@@ -47,6 +50,8 @@ export function useRequiredPolicyUpdates(
 
   const [status, setStatus] = useState<ApplyStatus>({ kind: "idle" });
   const [isRequested, setIsRequested] = useState(false);
+  // Null until the owner touches the switch: the server's default applies.
+  const [returnIdle, setReturnIdle] = useState<boolean | null>(null);
   const [replaced, setReplaced] = useState<ReadonlySet<string>>(new Set());
 
   const pending =
@@ -57,6 +62,13 @@ export function useRequiredPolicyUpdates(
     (sum, update) => sum + Math.max(update.policyAddresses.length, 1),
     0
   );
+  const offer = smartAccountData.earnIdleReturn;
+  const idleReturn = offer
+    ? {
+        amountRaw: offer.amountRaw,
+        isSelected: returnIdle ?? offer.default,
+      }
+    : null;
   const isApplying = status.kind === "applying";
   const isBlocked =
     !isApplying &&
@@ -67,6 +79,7 @@ export function useRequiredPolicyUpdates(
   useEffect(() => {
     setStatus({ kind: "idle" });
     setIsRequested(false);
+    setReturnIdle(null);
   }, [account]);
 
   useEffect(() => {
@@ -106,7 +119,9 @@ export function useRequiredPolicyUpdates(
 
     let nextStatus: ApplyStatus = { kind: "settling" };
     for (const update of pending) {
-      const result = await update.source.apply(latestRef.current.context);
+      const result = await update.source.apply(latestRef.current.context, {
+        returnIdle: idleReturn?.isSelected ?? false,
+      });
       if (latestRef.current.account !== account) {
         return;
       }
@@ -145,6 +160,7 @@ export function useRequiredPolicyUpdates(
   return {
     apply,
     close: () => setIsRequested(false),
+    idleReturn,
     isBlocked,
     // The reconnect prompt takes over the screen; come back once it closes.
     isOpen: isRequested && policyCount > 0 && !actions.isReconnectPromptOpen,
@@ -155,6 +171,7 @@ export function useRequiredPolicyUpdates(
       setIsRequested(true);
     },
     policyCount,
+    setReturnIdle,
     status,
   };
 }

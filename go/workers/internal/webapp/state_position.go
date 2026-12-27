@@ -123,7 +123,16 @@ func (h earnRoutes) earnPosition(ctx context.Context, in *sessionRequest) (*stat
 		return nil, earnUnavailable("earn-position read", err, "position_unavailable", "Earn position is unavailable.")
 	}
 	if position == nil {
-		return &statePositionOutput{CacheControl: perWalletCacheControl(), Body: EarnPositionResponse{}}, nil
+		idle := h.idleVaultOrNone(ctx, account)
+		shown := idle.position(account)
+		if shown == nil {
+			return &statePositionOutput{CacheControl: perWalletCacheControl(), Body: EarnPositionResponse{}}, nil
+		}
+		serialized, err := serializeEarnPosition(*shown, nil, nil, idle, account.Cluster)
+		if err != nil {
+			return nil, earnUnavailable("earn-position idle serialize", err, "position_unavailable", "Earn position is unavailable.")
+		}
+		return &statePositionOutput{CacheControl: perWalletCacheControl(), Body: EarnPositionResponse{Position: serialized}}, nil
 	}
 
 	reserveRows, err := h.stateCurrentReserveRows(ctx, settings, wallet, position.VaultPubkey)

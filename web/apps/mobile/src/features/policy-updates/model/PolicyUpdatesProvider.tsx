@@ -28,6 +28,9 @@ type ApplyStatus =
 type PolicyUpdatesModel = {
   // Total on-chain policies across every pending update; 0 hides the UI.
   policyCount: number;
+  // USDC the update can send back to the wallet; null hides the switch.
+  idleReturn: { amountRaw: string; selected: boolean } | null;
+  setReturnIdle: (selected: boolean) => void;
   status: ApplyStatus;
   sheetOpen: boolean;
   openSheet: () => void;
@@ -58,6 +61,8 @@ function usePolicyUpdatesModel(): PolicyUpdatesModel {
   } | null>(null);
   const [status, setStatus] = useState<ApplyStatus>({ kind: "idle" });
   const [sheetOpen, setSheetOpen] = useState(false);
+  // Null until the owner touches the switch: the server's default applies.
+  const [returnIdle, setReturnIdle] = useState<boolean | null>(null);
 
   const refresh = useCallback(async () => {
     if (!walletAddress) return;
@@ -75,6 +80,7 @@ function usePolicyUpdatesModel(): PolicyUpdatesModel {
     setUpdates(null);
     setStatus({ kind: "idle" });
     setSheetOpen(false);
+    setReturnIdle(null);
     void refresh();
   }, [refresh]);
 
@@ -107,6 +113,19 @@ function usePolicyUpdatesModel(): PolicyUpdatesModel {
   const itemsRef = useRef(items);
   itemsRef.current = items;
 
+  const offer = items.find((item) => item.idleReturn)?.idleReturn;
+  const returnSelected = offer ? (returnIdle ?? offer.default) : false;
+  const returnSelectedRef = useRef(returnSelected);
+  returnSelectedRef.current = returnSelected;
+  const offeredRaw = offer?.amountRaw ?? null;
+  const idleReturn = useMemo(
+    () =>
+      offeredRaw === null
+        ? null
+        : { amountRaw: offeredRaw, selected: returnSelected },
+    [offeredRaw, returnSelected],
+  );
+
   const apply = useCallback(async () => {
     const activeSigner = signerRef.current;
     const pending = itemsRef.current;
@@ -115,7 +134,9 @@ function usePolicyUpdatesModel(): PolicyUpdatesModel {
     try {
       // In order: a later update may assume an earlier one landed.
       for (const update of pending) {
-        await update.apply(activeSigner);
+        await update.apply(activeSigner, {
+          returnIdle: returnSelectedRef.current,
+        });
       }
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       setStatus({ kind: "idle" });
@@ -157,6 +178,8 @@ function usePolicyUpdatesModel(): PolicyUpdatesModel {
   return useMemo(
     () => ({
       policyCount,
+      idleReturn,
+      setReturnIdle,
       status,
       sheetOpen: sheetOpen && policyCount > 0,
       openSheet,
@@ -164,7 +187,16 @@ function usePolicyUpdatesModel(): PolicyUpdatesModel {
       apply,
       refresh,
     }),
-    [policyCount, status, sheetOpen, openSheet, closeSheet, apply, refresh],
+    [
+      policyCount,
+      idleReturn,
+      status,
+      sheetOpen,
+      openSheet,
+      closeSheet,
+      apply,
+      refresh,
+    ],
   );
 }
 

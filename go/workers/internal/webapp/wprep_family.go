@@ -17,6 +17,7 @@ import (
 	"github.com/solana-foundation/solana-go/v2"
 
 	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/earnprep"
+	"github.com/loyal-labs/loyal-yield-routing/go/workers/internal/programs/squads"
 )
 
 // POST /api/smart-accounts/yield-optimization/withdrawals/prepare ports
@@ -327,6 +328,10 @@ func wprepResolve(ctx context.Context, policies wprepPolicies, chain earnprep.Wi
 		if pair != nil {
 			break
 		}
+		// Nothing to wait for: the owner's signature alone moves idle money.
+		if input, ok, err := wprepResolveWithoutPolicy(ctx, chain, account, policySigner, request); ok || err != nil {
+			return input, err
+		}
 	}
 	if pair == nil {
 		inactive, err := policies.inactivePolicy(ctx, account)
@@ -355,31 +360,13 @@ func wprepResolve(ctx context.Context, policies wprepPolicies, chain earnprep.Wi
 	if len(sources) == 0 {
 		return wprepInput{}, earnError(http.StatusConflict, "missing_earn_withdraw_source", "No active Earn withdrawal source was found.")
 	}
-	var selected wprepCandidate
-	if request.legacy != nil {
-		found, ok := wprepLegacyMatch(sources, request.legacy.source)
-		if !ok {
-			return wprepInput{}, earnError(http.StatusBadRequest, "earn_withdraw_source_required", wprepSourceRequired)
-		}
-		selected = found
-	} else {
-		var matches []wprepCandidate
-		for _, source := range sources {
-			if source.sourceID == request.sourceID {
-				matches = append(matches, source)
-			}
-		}
-		if len(matches) != 1 {
-			return wprepInput{}, earnError(http.StatusConflict, "earn_withdraw_source_changed", wprepSourceChanged)
-		}
-		selected = matches[0]
+	selected, err := request.selectSource(sources)
+	if err != nil {
+		return wprepInput{}, err
 	}
-	amount := selected.AmountRaw
-	if !request.max {
-		if request.amountRaw.Cmp(new(big.Int).SetUint64(selected.AmountRaw)) > 0 {
-			return wprepInput{}, earnError(http.StatusConflict, "earn_withdraw_amount_exceeds_source", wprepExceedsSource)
-		}
-		amount = request.amountRaw.Uint64()
+	amount, err := request.amountOf(selected)
+	if err != nil {
+		return wprepInput{}, err
 	}
 	policyAccount, err := solana.PublicKeyFromBase58(pair.Route.PolicyAccount)
 	if err != nil {
@@ -393,6 +380,68 @@ func wprepResolve(ctx context.Context, policies wprepPolicies, chain earnprep.Wi
 		policy.SetupSeed = pair.Setup.PolicySeed
 	}
 	return wprepInput{Account: account, AmountRaw: amount, WithdrawAll: request.max, PolicySigner: policySigner, Policy: policy, Source: selected.wprepSource}, nil
+}
+
+// wprepResolveWithoutPolicy serves an owner whose Earn policies are closed while
+// money sits idle in the vault. ok is false when the request names no such money.
+func wprepResolveWithoutPolicy(ctx context.Context, chain earnprep.WithdrawChain, account EarnAccount, policySigner solana.PublicKey, request wprepRequest) (input wprepInput, ok bool, err error) {
+	holdings, err := earnprep.FetchIdleHoldings(ctx, chain, string(account.Cluster), account.Vault)
+	if err != nil {
+		slog.Warn("earn withdraw prepare cannot read idle holdings", "settings", account.Settings.String(), "error", err)
+		return wprepInput{}, false, nil
+	}
+	// A request that names no source means the only one there is, and without a
+	// policy Kamino money may exist that this read does not see.
+	if request.legacy != nil && request.legacy.source == nil {
+		return wprepInput{}, false, nil
+	}
+	selected, err := request.selectSource(wprepSources(holdings))
+	if err != nil {
+		return wprepInput{}, false, nil
+	}
+	amount, err := request.amountOf(selected)
+	if err != nil {
+		return wprepInput{}, false, err
+	}
+	// The wire and the confirm route want a policy that belongs to the account.
+	// An idle transfer uses none, so this only names the first one it could have.
+	const seed = 1
+	policy, _, err := squads.PolicyAddress(account.Settings, seed)
+	if err != nil {
+		return wprepInput{}, false, err
+	}
+	return wprepInput{Account: account, AmountRaw: amount, WithdrawAll: request.max, PolicySigner: policySigner,
+		Policy: wprepPolicy{Account: policy, Seed: seed}, Source: selected.wprepSource}, true, nil
+}
+
+func (r wprepRequest) selectSource(sources []wprepCandidate) (wprepCandidate, error) {
+	if r.legacy != nil {
+		found, ok := wprepLegacyMatch(sources, r.legacy.source)
+		if !ok {
+			return wprepCandidate{}, earnError(http.StatusBadRequest, "earn_withdraw_source_required", wprepSourceRequired)
+		}
+		return found, nil
+	}
+	var matches []wprepCandidate
+	for _, source := range sources {
+		if source.sourceID == r.sourceID {
+			matches = append(matches, source)
+		}
+	}
+	if len(matches) != 1 {
+		return wprepCandidate{}, earnError(http.StatusConflict, "earn_withdraw_source_changed", wprepSourceChanged)
+	}
+	return matches[0], nil
+}
+
+func (r wprepRequest) amountOf(source wprepCandidate) (uint64, error) {
+	if r.max {
+		return source.AmountRaw, nil
+	}
+	if r.amountRaw.Cmp(new(big.Int).SetUint64(source.AmountRaw)) > 0 {
+		return 0, earnError(http.StatusConflict, "earn_withdraw_amount_exceeds_source", wprepExceedsSource)
+	}
+	return r.amountRaw.Uint64(), nil
 }
 
 type wprepCandidate struct {

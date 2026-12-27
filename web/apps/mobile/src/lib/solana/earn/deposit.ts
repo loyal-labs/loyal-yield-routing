@@ -213,7 +213,7 @@ async function prepareWithCurrentPolicies(
         rotated = true;
         console.log("[earn-deposit] policies name a retired signer; rotating");
         await signPolicyChange(flow, () =>
-          executeEarnPolicyRotation(args.signer),
+          executeEarnPolicyRotation(args.signer, "keep"),
         );
       } else if (code === "earn_policy_update_required" && !updated) {
         updated = true;

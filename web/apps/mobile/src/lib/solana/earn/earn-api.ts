@@ -15,6 +15,7 @@ import type {
   EarnPolicyPrepareResponse,
   EarnPolicyRefundPrepareResponse,
   EarnPolicyRotatePrepareResponse,
+  EarnPositionResponse,
   EarnWithdrawConfirmRequest,
   EarnWithdrawPrepareResponse,
   EarnPolicyRefundScanResponse,
@@ -160,10 +161,12 @@ export async function confirmEarnPolicy(args: {
 // only runs after the user tapped "Review and sign" or started a deposit.
 export async function prepareEarnPolicyRotation(
   walletAddress: string,
+  idleUsdc?: EarnIdleUsdcChoice,
 ): Promise<EarnPolicyRotatePrepareResponse | null> {
+  const url = `${env.apiBaseUrl}/api/smart-accounts/earn/policy/rotate/prepare`;
   const res = await earnWalletRead(
     walletAddress,
-    `${env.apiBaseUrl}/api/smart-accounts/earn/policy/rotate/prepare`,
+    idleUsdc ? `${url}?idleUsdc=${idleUsdc}` : url,
     { interactive: true, method: "POST", timeoutMs: PREPARE_TIMEOUT_MS },
   );
   if (!res.ok) {
@@ -181,6 +184,9 @@ export async function prepareEarnPolicyRotation(
   }
   return (await res.json()) as EarnPolicyRotatePrepareResponse;
 }
+
+// What the security update does with USDC that sits idle in the Earn vault.
+export type EarnIdleUsdcChoice = "return" | "keep";
 
 export type EarnWithdrawMode = "partial" | "full";
 
@@ -496,6 +502,21 @@ export async function fetchEarnState(
     return throwEarnError(res, "Failed to load Earn state.");
   }
   return (await res.json()) as EarnStateResponse;
+}
+
+// The server's own view of the position, with its holdings. Unlike the live
+// chain read it needs no Earn policy.
+export async function fetchEarnPosition(
+  walletAddress: string,
+): Promise<EarnPositionResponse["position"]> {
+  const res = await earnWalletRead(
+    walletAddress,
+    `${env.apiBaseUrl}/api/smart-accounts/yield-optimization/position`,
+  );
+  if (!res.ok) {
+    return throwEarnError(res, "Failed to load Earn position.");
+  }
+  return ((await res.json()) as EarnPositionResponse).position;
 }
 
 export type EarnEarningsResponse = EarningsRange;

@@ -4,13 +4,15 @@
 import { detectRequiredPolicyUpdates } from "../required-updates";
 
 const fetchEarnStateMock = jest.fn();
+const executeEarnPolicyRotationMock = jest.fn();
 
 jest.mock("@/lib/solana/earn/earn-api", () => ({
   EarnApiError: class EarnApiError extends Error {},
   fetchEarnState: (...args: unknown[]) => fetchEarnStateMock(...args),
 }));
 jest.mock("@/lib/solana/earn/policy-rotation", () => ({
-  executeEarnPolicyRotation: jest.fn(),
+  executeEarnPolicyRotation: (...args: unknown[]) =>
+    executeEarnPolicyRotationMock(...args),
 }));
 jest.mock("@/lib/wallet/rejection", () => ({
   WalletRejectedError: class WalletRejectedError extends Error {},
@@ -44,6 +46,24 @@ describe("detectRequiredPolicyUpdates", () => {
     expect(updates.map((u) => [u.id, u.policyCount])).toEqual([
       ["earn-policy-rotation", 1],
     ]);
+  });
+
+  // Money moves on this answer, so the switch must reach the server as it was.
+  it("passes on the offer and the owner's choice", async () => {
+    const idleReturn = { amountRaw: "250000000", default: true };
+    fetchEarnStateMock.mockResolvedValue({
+      policyRotationRequired: true,
+      idleReturn,
+    });
+    const [update] = await detectRequiredPolicyUpdates(WALLET);
+    expect(update?.idleReturn).toEqual(idleReturn);
+
+    const signer = {} as Parameters<NonNullable<typeof update>["apply"]>[0];
+    await update?.apply(signer, { returnIdle: true });
+    await update?.apply(signer, { returnIdle: false });
+    expect(
+      executeEarnPolicyRotationMock.mock.calls.map(([, choice]) => choice),
+    ).toEqual(["return", "keep"]);
   });
 
   it("reports nothing once the rotation is complete", async () => {
