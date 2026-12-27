@@ -11,6 +11,7 @@ const SENSITIVE_QUERY_KEYS = new Set([
   "auth",
   "authorization",
   "code",
+  "device_code",
   "email",
   "id_token",
   "jwt",
@@ -26,6 +27,7 @@ const SENSITIVE_QUERY_KEYS = new Set([
   "signature",
   "state",
   "token",
+  "user_code",
 ]);
 
 const SENSITIVE_HEADER_PATTERN =
@@ -37,12 +39,19 @@ const SENSITIVE_HOSTS = [
   ".privy.systems",
 ];
 
+// /api/agent/ carries agent API keys (POST /api/agent/keys returns plainKey),
+// pairing codes and OAuth approval redirects; none of it may reach a replay.
 const SENSITIVE_PATH_PREFIXES = [
+  "/api/agent/",
   "/api/auth/",
   "/api/cap",
   "/api/referrals/claim",
   "/api/smart-accounts/yield-optimization/realtime/token",
 ];
+
+// The pairing code travels as the path segment after these prefixes.
+const PAIRING_CODE_PATH_PATTERN =
+  /^(\/(?:api\/agent|app\/agents)\/pair\/)(?!approve$|deny$)[^/]+/;
 
 const IGNORED_NETWORK_HOSTS = [
   "posthog.com",
@@ -52,10 +61,13 @@ const IGNORED_NETWORK_HOSTS = [
 ];
 
 const SENSITIVE_JSON_FIELD_PATTERN =
-  /("(?:password|passcode|pin|otp|secret|secret_?key|private_?key|mnemonic|seed(?:_?phrase)?|recovery_?phrase|token|access_?token|refresh_?token|id_?token|identity_?token|privy_?id_?token|jwt|authorization|cookie|api_?key|email)"\s*:\s*)"(?:\\.|[^"\\])*"/gi;
+  /("(?:password|passcode|pin|otp|secret|secret_?key|private_?key|mnemonic|seed(?:_?phrase)?|recovery_?phrase|token|access_?token|refresh_?token|id_?token|identity_?token|privy_?id_?token|jwt|authorization|cookie|api_?key|plain_?key|user_?code|device_?code|redirect_?url|email)"\s*:\s*)"(?:\\.|[^"\\])*"/gi;
 
 const JWT_PATTERN =
   /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
+
+// Agent API keys (agentmcp.APIKeyPrefix) wherever they appear in a body.
+const AGENT_API_KEY_PATTERN = /\bloyal_ak_[A-Za-z0-9_-]+/g;
 
 // FNV-1a over the wallet distinct ID gives the same deterministic 20% bucket
 // across reloads and matches the mobile PostHog replay cohort formula.
@@ -126,13 +138,22 @@ function sanitizeUrl(rawUrl: string, stripAllQuery: boolean): string {
     return stripAllQuery ? rawUrl.split("?")[0] ?? rawUrl : rawUrl;
   }
 
+  let changed = false;
+  const pathname = parsed.pathname.replace(
+    PAIRING_CODE_PATH_PATTERN,
+    "$1[REDACTED]"
+  );
+  if (pathname !== parsed.pathname) {
+    parsed.pathname = pathname;
+    changed = true;
+  }
+
   if (stripAllQuery) {
     parsed.search = "";
     parsed.hash = "";
     return parsed.toString();
   }
 
-  let changed = false;
   for (const key of [...parsed.searchParams.keys()]) {
     if (SENSITIVE_QUERY_KEYS.has(key.toLowerCase())) {
       parsed.searchParams.set(key, "[REDACTED]");
@@ -167,7 +188,8 @@ function sanitizeBody(body: string | null | undefined): string | null | undefine
 
   return body
     .replace(SENSITIVE_JSON_FIELD_PATTERN, '$1"[REDACTED]"')
-    .replace(JWT_PATTERN, "[REDACTED_JWT]");
+    .replace(JWT_PATTERN, "[REDACTED_JWT]")
+    .replace(AGENT_API_KEY_PATTERN, "[REDACTED_AGENT_KEY]");
 }
 
 export function sanitizeCapturedNetworkRequest(
