@@ -123,6 +123,7 @@ func (h earnRoutes) requireActivePolicySigner() error {
 
 type earnPolicyRotatePrepareInput struct {
 	SessionInput
+	IdleUSDC string `query:"idleUsdc" enum:"return,keep" doc:"What to do with USDC that sits idle in the Earn vault. Left out, it is returned only to a wallet without an Earn position"`
 }
 
 type earnPolicyRotatePrepareOutput struct {
@@ -158,7 +159,7 @@ func (h earnRoutes) earnPolicyRotatePrepare(ctx context.Context, in *earnPolicyR
 		return nil, depositPrepareFailed(err)
 	}
 
-	response, err := h.prepareEarnPolicyRotation(ctx, account)
+	response, err := h.prepareEarnPolicyRotation(ctx, account, in.IdleUSDC)
 	if err == nil {
 		err = h.requireRotationSol(ctx, account.Wallet, response.Transactions)
 	}

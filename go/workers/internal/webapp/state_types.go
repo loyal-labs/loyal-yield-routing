@@ -185,6 +185,7 @@ type EarnStateResponse struct {
 	AutoswapIndex          *EarnStateAutoswapIndex `json:"autoswapIndex"`
 	AutoswapAvailable      bool                    `json:"autoswapAvailable"`
 	CanonicalVaultPubkey   string                  `json:"canonicalVaultPubkey"`
+	IdleReturn             *EarnIdleReturn         `json:"idleReturn,omitempty"`
 	LoadErrors             map[string]bool         `json:"loadErrors"`
 	Onboarding             EarnStateOnboarding     `json:"onboarding"`
 	Policy                 *EarnStatePolicy        `json:"policy"`

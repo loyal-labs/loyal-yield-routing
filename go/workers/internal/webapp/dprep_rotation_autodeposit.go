@@ -102,8 +102,8 @@ func buildAutodepositUpdate(account EarnAccount, policySigner solana.PublicKey, 
 		return nil, fmt.Errorf("Autodeposit policy update takes %d bytes", length)
 	}
 	return &autodepositUpdate{policy: installed.Key, instruction: ix, packetLength: length, cost: rotationCost{
-		policySpace:    policySpace(len(ix.Data)+policySpaceOverUpdate, rules),
-		policyLamports: installed.Lamports,
+		accountSpace:    policySpace(len(ix.Data)+policySpaceOverUpdate, rules),
+		accountLamports: installed.Lamports,
 	}}, nil
 }
 

@@ -116,8 +116,8 @@ var depositPacketProbeBlockhash = solana.MustHashFromBase58("1111111111111111111
 
 const depositMaxPacketBytes = 1232
 
-func depositPacketLength(payer solana.PublicKey, ix squads.Instruction) (int, error) {
-	tx, err := earnprep.CompileV0(payer, depositPacketProbeBlockhash, []squads.Instruction{ix}, nil)
+func depositPacketLength(payer solana.PublicKey, instructions ...squads.Instruction) (int, error) {
+	tx, err := earnprep.CompileV0(payer, depositPacketProbeBlockhash, instructions, nil)
 	if err != nil {
 		return 0, err
 	}

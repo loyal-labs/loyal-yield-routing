@@ -203,9 +203,9 @@ func (s *rotationSVM) blockhash() solana.Hash {
 	return hash
 }
 
-func (s *rotationSVM) ownerSends(ix squads.Instruction) {
+func (s *rotationSVM) ownerSends(instructions ...squads.Instruction) {
 	s.t.Helper()
-	tx, err := earnprep.CompileV0(s.owner.PublicKey(), s.blockhash(), []squads.Instruction{ix}, nil)
+	tx, err := earnprep.CompileV0(s.owner.PublicKey(), s.blockhash(), instructions, nil)
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -423,10 +423,10 @@ func TestSVMRotationKeepsAutodepositWhenInterruptedAfterEveryTransaction(t *test
 			written = first.CreatedPolicyAccount
 		}
 		policy := s.account(solana.MustPublicKeyFromBase58(*written))
-		if uint64(len(policy.Data)) != first.cost.policySpace {
-			t.Fatalf("%s wrote a %d-byte policy, priced %d", first.Stage, len(policy.Data), first.cost.policySpace)
+		if uint64(len(policy.Data)) != first.cost.accountSpace {
+			t.Fatalf("%s wrote a %d-byte policy, priced %d", first.Stage, len(policy.Data), first.cost.accountSpace)
 		}
-		rent := map[uint64]uint64{first.cost.policySpace: policy.Lamports}
+		rent := map[uint64]uint64{first.cost.accountSpace: policy.Lamports}
 		want := before - dprepLamportsPerSignature - first.cost.rentDue(rent) + first.cost.refundLamports
 		if got := s.lamports(s.earn.Wallet); got != want {
 			t.Fatalf("%s left the wallet %d lamports, want %d", first.Stage, got, want)
@@ -506,4 +506,66 @@ func TestSVMUpdatedAutodepositMovesOnlyTheRightToPull(t *testing.T) {
 		{PublicKey: delegation, IsWritable: true},
 	}})
 	expect("new router after the owner revoked", s.landsAs(s.router, built), noDelegation, 249_000_000)
+}
+
+// USDC pulled into the vault comes back on the owner's signature alone: first a
+// withdrawal without any Earn policy on record, then the end of the update.
+func TestSVMOwnerTakesPulledUSDCBackWithoutAPolicy(t *testing.T) {
+	s := newRotationSVM(t)
+	held := func(holder solana.PublicKey) uint64 {
+		t.Helper()
+		ata, _ := testUSDCAccount(t, holder, 0)
+		return binary.LittleEndian.Uint64(s.account(ata).Data[64:])
+	}
+	signs := func(op DepositWirePreparedOperation) {
+		t.Helper()
+		var instructions []squads.Instruction
+		for _, wire := range op.Instructions {
+			instructions = append(instructions, decodeWireInstruction(t, wire))
+		}
+		s.ownerSends(instructions...)
+	}
+	_, delegation := s.setsUpAutodeposit()
+	rules := testAutodepositConstraint(t, s.earn, rotationTestCap)
+	puller := s.installs(1, s.routes.PolicySigner, rules)
+	s.installs(2, retiredCompromisedRouterSigner, rules)
+	before := held(s.earn.Wallet)
+	if failure := s.sweeps(s.router, puller, delegation, rotationTestCap); failure != "null" {
+		t.Fatalf("pull: %s", failure)
+	}
+
+	vaultATA, _ := testUSDCAccount(t, s.earn.Vault, 0)
+	response, err := wprepPrepare(t.Context(), noPolicies{}, wprepDeps{Chain: s.client}, s.earn, s.routes.PolicySigner,
+		[]byte(`{"amountRaw":"100000000","sourceId":"idle:`+vaultATA.String()+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	signs(response.PreparedWithdraw.Prepared)
+	if wallet, vault := held(s.earn.Wallet), held(s.earn.Vault); wallet != before-rotationTestCap+100_000_000 || vault != rotationTestCap-100_000_000 {
+		t.Fatalf("after the withdrawal the wallet holds %d and the vault %d", wallet, vault)
+	}
+
+	rotation := s.prepare(solana.PublicKey{})
+	if stages := rotationStages(rotation); !slices.Equal(stages, []string{"remove_retired"}) {
+		t.Fatalf("stages = %v", stages)
+	}
+	idle, err := s.routes.idleVault(t.Context(), s.earn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last, err := s.routes.buildIdleReturn(t.Context(), s.earn, uint64(idle.usdc(s.earn).AmountRaw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	signs(rotation.Transactions[0].Operation)
+	lamports := s.lamports(s.earn.Wallet)
+	signs(last.Operation)
+	if wallet, vault := held(s.earn.Wallet), held(s.earn.Vault); wallet != before || vault != 0 {
+		t.Fatalf("after the update the wallet holds %d, want %d, and the vault %d", wallet, before, vault)
+	}
+	ata, _ := testUSDCAccount(t, s.earn.Wallet, 0)
+	rent := map[uint64]uint64{last.cost.accountSpace: s.lamports(ata)}
+	if got := s.lamports(s.earn.Wallet); got != lamports-dprepLamportsPerSignature-last.cost.rentDue(rent) {
+		t.Fatalf("the return cost %d lamports", lamports-got)
+	}
 }

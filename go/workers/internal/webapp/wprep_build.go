@@ -165,24 +165,17 @@ func (in wprepInput) prepareIdle() (EarnWithdrawPrepareWire, error) {
 	if err != nil {
 		return EarnWithdrawPrepareWire{}, err
 	}
-	walletAta, err := spl.AssociatedTokenAddress(wallet, source.Mint, source.TokenProgram)
-	if err != nil {
-		return EarnWithdrawPrepareWire{}, err
-	}
 	if source.TokenAccount != vaultAta {
 		return EarnWithdrawPrepareWire{}, errors.New("Earn idle withdrawal source token account does not match the selected vault mint account.")
 	}
 	if in.AmountRaw > source.AmountRaw {
 		return EarnWithdrawPrepareWire{}, errors.New("Earn withdraw amount exceeds the selected idle source amount.")
 	}
-	execute, err := in.memberSync([]squads.Instruction{wprepVaultTransfer(source.TokenProgram, vaultAta, source.Mint, walletAta, vault, in.AmountRaw)})
+	instructions, err := idleTransfer(in.Account, source.Mint, source.TokenProgram, in.AmountRaw)
 	if err != nil {
 		return EarnWithdrawPrepareWire{}, err
 	}
-	prepared := wprepWireOperation(wallet, []squads.Instruction{
-		wprepIx(spl.CreateIdempotentATA(wallet, wallet, source.Mint, source.TokenProgram)),
-		execute,
-	}, nil)
+	prepared := wprepWireOperation(wallet, instructions, nil)
 	amount := strconv.FormatUint(in.AmountRaw, 10)
 	persistence := in.persistenceBase()
 	persistence.LiquidityMint = source.Mint.String()

@@ -227,6 +227,21 @@ func (h earnRoutes) earnState(ctx context.Context, in *sessionRequest) (*earnSta
 	}
 	retiredPolicyAddresses := rotation.RetiredPolicyAddresses
 	policyRotationRequired := rotation.Required
+
+	var idle idleVault
+	if (position == nil && !positionFailed) || policyRotationRequired {
+		idle = h.idleVaultOrNone(ctx, account)
+	}
+	if position == nil && !positionFailed {
+		if shown := idle.position(account); shown != nil {
+			serialized := serializeEarnStatePosition(*shown, shown.CurrentAmountRaw)
+			positionOut = &serialized
+		}
+	}
+	var idleReturn *EarnIdleReturn
+	if policyRotationRequired && !autodepositFailed {
+		idleReturn = idle.returnOffer(account, position != nil || positionFailed, autodeposit != nil && autodeposit.Status == "active")
+	}
 	nextStep := stateOnboardingNextStep(attempt, position != nil, pair != nil, pair != nil && pair.Setup != nil)
 
 	return &earnStateOutput{
@@ -237,6 +252,7 @@ func (h earnRoutes) earnState(ctx context.Context, in *sessionRequest) (*earnSta
 			AutoswapIndex:          autoswapIndex,
 			AutoswapAvailable:      autoswap != nil || (canEnroll && position != nil),
 			CanonicalVaultPubkey:   canonical.String(),
+			IdleReturn:             idleReturn,
 			LoadErrors:             loadErrors,
 			Onboarding:             serializeEarnStateOnboarding(attempt, nextStep),
 			Policy:                 policyOut,

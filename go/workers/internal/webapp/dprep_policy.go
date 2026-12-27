@@ -688,7 +688,7 @@ func (s earnPolicyRotationState) needsPair() bool {
 	return s.incomplete || slices.ContainsFunc(s.retired, func(entry retiredPolicyAccount) bool { return !entry.autodeposit })
 }
 
-func (h earnRoutes) prepareEarnPolicyRotation(ctx context.Context, account EarnAccount) (*EarnPolicyRotatePrepareResponse, error) {
+func (h earnRoutes) prepareEarnPolicyRotation(ctx context.Context, account EarnAccount, idleUSDC string) (*EarnPolicyRotatePrepareResponse, error) {
 	if err := h.requireActivePolicySigner(); err != nil {
 		return nil, err
 	}
@@ -704,7 +704,21 @@ func (h earnRoutes) prepareEarnPolicyRotation(ctx context.Context, account EarnA
 	if err != nil {
 		return nil, err
 	}
-	return buildEarnPolicyRotationResponse(account, state, autodeposit, h.PolicySigner)
+	response, err := buildEarnPolicyRotationResponse(account, state, autodeposit, h.PolicySigner)
+	if err != nil {
+		return nil, err
+	}
+	idleReturn, err := h.rotationIdleReturn(ctx, account, idleUSDC)
+	if err != nil {
+		return nil, err
+	}
+	// After everything else: money sent back while a retired key can still pull
+	// it would only be taken again.
+	if idleReturn != nil {
+		response.Transactions = append(response.Transactions, *idleReturn)
+		response.AtomicSingleTx = false
+	}
+	return response, nil
 }
 
 func (h earnRoutes) resolveEarnPolicyRotationState(ctx context.Context, account EarnAccount) (earnPolicyRotationState, error) {
@@ -929,7 +943,7 @@ func buildEarnPolicyRotationResponse(account EarnAccount, state earnPolicyRotati
 			CreatedPolicySeed:     &seedStr,
 			Stage:                 stage,
 			cost: rotationCost{
-				policySpace:    policySpace(len(ix.Data)-packed*policyRemoveActionBytes+policySpaceOverCreate, routeConstraints),
+				accountSpace:   policySpace(len(ix.Data)-packed*policyRemoveActionBytes+policySpaceOverCreate, routeConstraints),
 				refundLamports: refundOf(removedSlice),
 			},
 		})
@@ -979,7 +993,7 @@ func buildEarnPolicyRotationResponse(account EarnAccount, state earnPolicyRotati
 			CreatedPolicySeed:     &seedStr,
 			Stage:                 "setup_finalize",
 			cost: rotationCost{
-				policySpace:    policySpace(len(ix.Data)-packed*policyRemoveActionBytes+policySpaceOverCreate, setupConstraints),
+				accountSpace:   policySpace(len(ix.Data)-packed*policyRemoveActionBytes+policySpaceOverCreate, setupConstraints),
 				refundLamports: refundOf(removedSlice),
 			},
 		})
@@ -1014,9 +1028,10 @@ func buildEarnPolicyRotationResponse(account EarnAccount, state earnPolicyRotati
 		})
 	}
 
-	// Last on purpose: once this lands the engine may pull USDC again, and the
-	// pulled USDC needs the new pair to reach Earn. Until it lands the policy
-	// still names a retired key, so an interrupted rotation comes back to it.
+	// Last policy change on purpose: once this lands the engine may pull USDC
+	// again, and the pulled USDC needs the new pair to reach Earn. Until it
+	// lands the policy still names a retired key, so an interrupted rotation
+	// comes back to it.
 	if autodeposit != nil {
 		policy := autodeposit.policy.String()
 		txs = append(txs, EarnPolicyRotateTransaction{
