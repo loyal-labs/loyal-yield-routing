@@ -23,6 +23,9 @@ MAIN_ROLE = 'loyal-main-pgbackrest'
 MCP_ROLE = 'loyal-agent-mcp-ssm'
 
 
+ACCESS_LOCATION = 'Location: https://rapid-morning-a388.cloudflareaccess.com/cdn-cgi/access/login/admin.askloyal.com?kid=x'
+
+
 def baseline_state():
     return {
         'instances': [
@@ -143,6 +146,8 @@ def baseline_state():
         },
         'curl': {
             'https://observability.askloyal.com': {'status': 302, 'headers': []},
+            'https://admin.askloyal.com': {'status': 302, 'headers': [ACCESS_LOCATION]},
+            'https://admin-next.askloyal.com': {'status': 302, 'headers': [ACCESS_LOCATION]},
             'https://mcp.askloyal.com/readyz': {'status': 200, 'headers': []},
             'https://app.askloyal.com/api/smart-accounts/overview/base': {'status': 401, 'headers': []},
             'https://admin.askloyal.com/auth/login': {
@@ -552,6 +557,18 @@ class VerifyLoyalHostTest(unittest.TestCase):
         st = baseline_state()
         st['curl']['https://observability.askloyal.com'] = {'status': 200, 'headers': []}
         self.assert_fails_check(st, 'edge_access')
+
+    def test_fail_admin_host_without_access(self):
+        for url in ('https://admin.askloyal.com', 'https://admin-next.askloyal.com'):
+            st = baseline_state()
+            st['curl'][url] = {'status': 302, 'headers': [f'Location: {url}/login?next=%2F']}
+            self.assert_fails_check(st, 'edge_access')
+
+    def test_old_admin_pass_stopped_by_access_passes(self):
+        st = baseline_state()
+        st['curl']['https://admin.askloyal.com/auth/login'] = {'status': 302, 'headers': [ACCESS_LOCATION]}
+        rc, _, _, combined, _ = self.run_verifier(st, host='loyal-main', old_admin='LEAK_CHECK_ADMIN_PASS')
+        self.assertEqual(rc, 0, combined)
 
     def test_fail_mcp_readyz_non_200(self):
         st = baseline_state()

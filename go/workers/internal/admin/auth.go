@@ -161,10 +161,10 @@ func loginRedirect(nextPath string, invalid bool) string {
 	return "/login?" + query.Encode()
 }
 
-func (a Auth) Login(w http.ResponseWriter, r *http.Request) {
+func (a Auth) Login(w http.ResponseWriter, r *http.Request) bool {
 	if err := r.ParseMultipartForm(1 << 20); err != nil && err != http.ErrNotMultipart {
 		http.Redirect(w, r, loginRedirect(landingPath, true), http.StatusSeeOther)
-		return
+		return false
 	}
 	nextPath := landingPath
 	if values, ok := r.PostForm["next"]; ok && len(values) > 0 {
@@ -174,10 +174,11 @@ func (a Auth) Login(w http.ResponseWriter, r *http.Request) {
 	password, hasPassword := r.PostForm["password"]
 	if !hasLogin || !hasPassword || !a.ValidCredentials(login[0], password[0]) {
 		http.Redirect(w, r, loginRedirect(nextPath, true), http.StatusSeeOther)
-		return
+		return false
 	}
 	a.setCookie(w, login[0])
 	http.Redirect(w, r, nextPath, http.StatusSeeOther)
+	return true
 }
 
 func Logout(w http.ResponseWriter, r *http.Request) {

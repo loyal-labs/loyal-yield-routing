@@ -36,6 +36,8 @@ MCP_READYZ_URL = "https://mcp.askloyal.com/readyz"
 OLD_JWT_PROBE_URL = "https://app.askloyal.com/api/smart-accounts/overview/base"
 OLD_ADMIN_LOGIN_URL = "https://admin.askloyal.com/auth/login"
 OLD_ADMIN_ORIGIN = "https://admin.askloyal.com"
+ADMIN_URLS = ("https://admin.askloyal.com", "https://admin-next.askloyal.com")
+ACCESS_LOGIN_HOST = "rapid-morning-a388.cloudflareaccess.com"
 DB_HEALTH_MAX_AGE_SECONDS = 86400
 DB_HEALTH_FUTURE_SKEW_SECONDS = 300
 
@@ -638,16 +640,29 @@ def curl_status(url, stdin_cfg=None):
     return code
 
 
+def is_access_redirect(code, headers):
+    locs = [val for name, val in headers if name == "location"]
+    if code not in (302, 303, 307, 308) or not locs:
+        return False
+    parsed = urllib.parse.urlparse(locs[-1])
+    return parsed.scheme == "https" and parsed.hostname == ACCESS_LOGIN_HOST
+
+
 def check_edge_access():
     obs_code = curl_status(OBSERVABILITY_URL)
     if obs_code not in (302, 403):
         return False, f"{OBSERVABILITY_URL} returned HTTP {obs_code}, expected 302 or 403"
+    # The panel's own login also answers 302, so only a redirect to Access counts.
+    for url in ADMIN_URLS:
+        code, headers = curl_response(url, include_headers=True)
+        if code != 403 and not is_access_redirect(code, headers):
+            return False, f"{url} returned HTTP {code} without a Cloudflare Access redirect"
     if HOST == "loyal-agent-mcp":
         mcp_code = curl_status(MCP_READYZ_URL)
         if mcp_code != 200:
             return False, f"{MCP_READYZ_URL} returned HTTP {mcp_code}, expected 200"
-        return True, f"observability gated ({obs_code}); mcp /readyz {mcp_code}"
-    return True, f"observability gated ({obs_code})"
+        return True, f"observability gated ({obs_code}); admin gated; mcp /readyz {mcp_code}"
+    return True, f"observability gated ({obs_code}); admin gated"
 
 
 def curl_escape(val):
@@ -692,6 +707,8 @@ def check_negative_old_creds():
                 return False, "old admin login emitted Set-Cookie: loyal_admin_session="
         if code in (401, 403):
             probed.append(f"old_admin={code}")
+        elif is_access_redirect(code, headers):
+            probed.append(f"old_admin={code}(Cloudflare Access)")
         elif code in (302, 303, 307, 308):
             locs = [val for name, val in headers if name == "location"]
             if not locs:

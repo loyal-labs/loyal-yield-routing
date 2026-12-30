@@ -113,7 +113,7 @@ func New(cfg Config) http.Handler {
 	})
 	r.Group(func(r chi.Router) {
 		r.Use(requestLog, CSRF, cfg.Auth.Gate)
-		r.Post("/auth/login", cfg.Auth.Login)
+		r.Post("/auth/login", limitLogin(cfg.Auth.Login, cfg.Auth.now))
 		r.Get("/logout", Logout)
 		r.Post("/logout", Logout)
 		for from, to := range redirects {
