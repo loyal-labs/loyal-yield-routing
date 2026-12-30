@@ -36,7 +36,7 @@ Flags:
 - `--log-group <name>` (default `LOYAL_AUDIT_LOG_GROUP` / `loyal-audit`)
 - `--kms-vpce-id <vpce-id>` (optional; defaults to `LOYAL_KMS_VPCE_ID`, otherwise accepts any `vpce-*`)
 - `--old-jwt-file <path>` (optional; sent via `curl -K -` stdin as `Cookie: loyal_wallet_session=<jwt>`, never logged)
-- `--old-admin-pass-file <path>` (optional; sent via `curl -K -` stdin to `POST /auth/login` with `Origin: https://admin.askloyal.com`, never logged)
+- `--old-admin-pass-file <path>` (optional; sent over `team.sh ssh` stdin to `POST /auth/login` on the `loyal-main` loopback, because Cloudflare Access answers the public address first; never logged; needs `LOYAL_SSH_PUBKEY` when `~/.ssh/id_ed25519.pub` is missing)
 - `--admin-user <user>` (optional; defaults to `admin`)
 
 Offline test hooks: `VERIFY_AWS_BIN`, `VERIFY_TEAM_SH`, `VERIFY_CURL_BIN` (`python3 -m unittest scripts/verify_loyal_host_test.py`).

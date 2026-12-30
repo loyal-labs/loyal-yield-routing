@@ -23,6 +23,9 @@ MAIN_ROLE = 'loyal-main-pgbackrest'
 MCP_ROLE = 'loyal-agent-mcp-ssm'
 
 
+ACCESS_LOCATION = 'Location: https://rapid-morning-a388.cloudflareaccess.com/cdn-cgi/access/login/admin.askloyal.com?kid=x'
+
+
 def baseline_state():
     return {
         'instances': [
@@ -143,13 +146,12 @@ def baseline_state():
         },
         'curl': {
             'https://observability.askloyal.com': {'status': 302, 'headers': []},
+            'https://admin.askloyal.com': {'status': 302, 'headers': [ACCESS_LOCATION]},
+            'https://admin-next.askloyal.com': {'status': 302, 'headers': [ACCESS_LOCATION]},
             'https://mcp.askloyal.com/readyz': {'status': 200, 'headers': []},
             'https://app.askloyal.com/api/smart-accounts/overview/base': {'status': 401, 'headers': []},
-            'https://admin.askloyal.com/auth/login': {
-                'status': 303,
-                'headers': ['Location: https://admin.askloyal.com/login?error=invalid'],
-            },
         },
+        'admin_loopback': {'status': 303, 'headers': ['Location: /login?error=invalid']},
         'log_groups': ['loyal-audit'],
         'cloudwatch_logs': {
             'kms_sign': [
@@ -268,6 +270,16 @@ if log_path:
         }) + '\\n')
 
 state = json.load(open(os.environ['MOCK_STATE_FILE']))
+if 'ssh' in sys.argv:
+    with open(os.environ['MOCK_TEAM_LOG'] + '.stdin', 'w') as fh:
+        fh.write(sys.stdin.read())
+    entry = state['admin_loopback']
+    print(f"HTTP/1.1 {entry['status']} Mock")
+    for h in entry['headers']:
+        print(h)
+    print()
+    sys.stdout.write(str(entry['status']))
+    sys.exit(0)
 print(json.dumps(state['host']))
 """
 
@@ -364,7 +376,9 @@ class VerifyLoyalHostTest(unittest.TestCase):
             proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
             receipt = json.loads(proc.stdout)
             checks = {c['name']: c for c in receipt.get('checks', [])}
+            team_stdin = Path(f'{team_log}.stdin')
             logs = {
+                'team_stdin': team_stdin.read_text() if team_stdin.exists() else '',
                 'aws': [json.loads(l) for l in aws_log.read_text().splitlines() if l.strip()] if aws_log.exists() else [],
                 'team': [json.loads(l) for l in team_log.read_text().splitlines() if l.strip()] if team_log.exists() else [],
                 'curl': [json.loads(l) for l in curl_log.read_text().splitlines() if l.strip()] if curl_log.exists() else [],
@@ -395,9 +409,10 @@ class VerifyLoyalHostTest(unittest.TestCase):
         self.assertNotIn(admin_secret, combined)
 
         # Verify profile + region forwarded to team.sh and all aws calls
-        self.assertEqual(len(logs['team']), 1)
-        self.assertEqual(logs['team'][0]['LOYAL_AWS_PROFILE'], 'custom-prof')
-        self.assertEqual(logs['team'][0]['AWS_REGION'], 'us-west-2')
+        self.assertEqual(len(logs['team']), 2)
+        self.assertTrue(all(
+            call['LOYAL_AWS_PROFILE'] == 'custom-prof' and call['AWS_REGION'] == 'us-west-2' for call in logs['team']
+        ))
         self.assertTrue(all(call['region'] == 'us-west-2' and call['profile'] == 'custom-prof' for call in logs['aws']))
 
         # Verify exact Cookie + POST /auth/login probes
@@ -406,10 +421,14 @@ class VerifyLoyalHostTest(unittest.TestCase):
         self.assertIn(f'Cookie: loyal_wallet_session={jwt_secret}', jwt_call['stdin'])
         self.assertNotIn('Authorization:', jwt_call['stdin'])
 
-        admin_call = curl_by_url['https://admin.askloyal.com/auth/login']
-        self.assertIn('Origin: https://admin.askloyal.com', admin_call['stdin'])
-        self.assertIn('login=opsadmin', admin_call['stdin'])
-        self.assertIn(f'password={admin_secret}', admin_call['stdin'])
+        admin_call = next(call for call in logs['team'] if 'ssh' in call['argv'])
+        self.assertEqual(admin_call['argv'][:3], ['--box', 'loyal-main', 'ssh'])
+        self.assertIn('http://127.0.0.1:10081/auth/login', admin_call['argv'][-1])
+        self.assertNotIn(admin_secret, ' '.join(admin_call['argv']))
+        self.assertIn('Host: admin.askloyal.com', logs['team_stdin'])
+        self.assertIn('Origin: https://admin.askloyal.com', logs['team_stdin'])
+        self.assertIn('login=opsadmin', logs['team_stdin'])
+        self.assertIn(f'password={admin_secret}', logs['team_stdin'])
 
     def test_remote_cmd_compiles_and_runs_cleanly_in_bin_sh(self):
         rc, _, _, combined, logs = self.run_verifier(baseline_state(), host='loyal-main')
@@ -553,6 +572,18 @@ class VerifyLoyalHostTest(unittest.TestCase):
         st['curl']['https://observability.askloyal.com'] = {'status': 200, 'headers': []}
         self.assert_fails_check(st, 'edge_access')
 
+    def test_fail_admin_host_without_access(self):
+        for url in ('https://admin.askloyal.com', 'https://admin-next.askloyal.com'):
+            st = baseline_state()
+            st['curl'][url] = {'status': 302, 'headers': [f'Location: {url}/login?next=%2F']}
+            self.assert_fails_check(st, 'edge_access')
+
+    def test_fail_old_admin_pass_never_checked(self):
+        for status, headers in ((302, [ACCESS_LOCATION]), (403, []), (429, ['Retry-After: 300'])):
+            st = baseline_state()
+            st['admin_loopback'] = {'status': status, 'headers': headers}
+            self.assert_fails_check(st, 'negative_old_creds', old_admin='LEAK_CHECK_ADMIN_PASS')
+
     def test_fail_mcp_readyz_non_200(self):
         st = baseline_state()
         st['curl']['https://mcp.askloyal.com/readyz'] = {'status': 503, 'headers': []}
@@ -568,24 +599,24 @@ class VerifyLoyalHostTest(unittest.TestCase):
     def test_fail_old_admin_pass_returning_200_or_session_cookie(self):
         admin_secret = 'LEAK_CHECK_ADMIN_PASS'
         st = baseline_state()
-        st['curl']['https://admin.askloyal.com/auth/login'] = {'status': 200, 'headers': []}
+        st['admin_loopback'] = {'status': 200, 'headers': []}
         _, _, _, combined = self.assert_fails_check(st, 'negative_old_creds', old_admin=admin_secret)
         self.assertNotIn(admin_secret, combined)
 
         st_cookie = baseline_state()
-        st_cookie['curl']['https://admin.askloyal.com/auth/login'] = {
+        st_cookie['admin_loopback'] = {
             'status': 303,
             'headers': [
-                'Location: https://admin.askloyal.com/login?error=invalid',
+                'Location: /login?error=invalid',
                 'Set-Cookie: loyal_admin_session=forged-or-live-cookie; Path=/; HttpOnly',
             ],
         }
         self.assert_fails_check(st_cookie, 'negative_old_creds', old_admin=admin_secret)
 
         st_earn = baseline_state()
-        st_earn['curl']['https://admin.askloyal.com/auth/login'] = {
+        st_earn['admin_loopback'] = {
             'status': 303,
-            'headers': ['Location: https://admin.askloyal.com/earn'],
+            'headers': ['Location: /earn'],
         }
         self.assert_fails_check(st_earn, 'negative_old_creds', old_admin=admin_secret)
 
