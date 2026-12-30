@@ -34,8 +34,9 @@ LATEST_BACKUP_ARN = f"arn:aws:s3:::{BACKUP_BUCKET}/{LATEST_BACKUP_KEY}"
 OBSERVABILITY_URL = "https://observability.askloyal.com"
 MCP_READYZ_URL = "https://mcp.askloyal.com/readyz"
 OLD_JWT_PROBE_URL = "https://app.askloyal.com/api/smart-accounts/overview/base"
-OLD_ADMIN_LOGIN_URL = "https://admin.askloyal.com/auth/login"
-OLD_ADMIN_ORIGIN = "https://admin.askloyal.com"
+ADMIN_BOX = "loyal-main"
+ADMIN_LOOPBACK_LOGIN_URL = "http://127.0.0.1:10081/auth/login"
+OLD_ADMIN_HOST = "admin.askloyal.com"
 ADMIN_URLS = ("https://admin.askloyal.com", "https://admin-next.askloyal.com")
 ACCESS_LOGIN_HOST = "rapid-morning-a388.cloudflareaccess.com"
 DB_HEALTH_MAX_AGE_SECONDS = 86400
@@ -622,6 +623,10 @@ def curl_response(url, stdin_cfg=None, include_headers=False):
         args.extend(["-K", "-"])
     args.append(url)
     out = run_cmd(args, stdin_text=stdin_cfg, timeout=20)
+    return parse_curl_output(out, url, include_headers)
+
+
+def parse_curl_output(out, url, include_headers):
     lines = out.splitlines()
     code_str = lines[-1].strip() if lines else ""
     if not re.fullmatch(r"[0-9]{3}", code_str):
@@ -681,6 +686,19 @@ def read_secret_file(path_str, label):
     return val
 
 
+def admin_login_on_box(cfg):
+    """Posts to the panel over loopback, because Cloudflare Access answers the public address first.
+    The password travels on ssh stdin, so it stays out of argv and the Session Manager history."""
+    remote_cmd = f"curl -sS -o /dev/null -D - -w '\\n%{{http_code}}' --max-time 10 -K - {ADMIN_LOOPBACK_LOGIN_URL}"
+    out = run_cmd(
+        [TEAM_SH, "--box", ADMIN_BOX, "ssh", remote_cmd],
+        stdin_text=cfg,
+        env_extra={"LOYAL_AWS_PROFILE": PROFILE, "AWS_REGION": REGION},
+        timeout=90,
+    )
+    return parse_curl_output(out, ADMIN_LOOPBACK_LOGIN_URL, include_headers=True)
+
+
 def check_negative_old_creds():
     probed = []
     if OLD_JWT_FILE:
@@ -698,28 +716,28 @@ def check_negative_old_creds():
         form_body = urllib.parse.urlencode({"login": ADMIN_USER, "password": raw})
         cfg = (
             'request = "POST"\n'
-            f'header = "Origin: {OLD_ADMIN_ORIGIN}"\n'
+            f'header = "Host: {OLD_ADMIN_HOST}"\n'
+            f'header = "Origin: https://{OLD_ADMIN_HOST}"\n'
             f'data = "{curl_escape(form_body)}"\n'
         )
-        code, headers = curl_response(OLD_ADMIN_LOGIN_URL, stdin_cfg=cfg, include_headers=True)
+        code, headers = admin_login_on_box(cfg)
         for h_name, h_val in headers:
             if h_name == "set-cookie" and "loyal_admin_session=" in h_val.lower():
                 return False, "old admin login emitted Set-Cookie: loyal_admin_session="
-        if code in (401, 403):
-            probed.append(f"old_admin={code}")
-        elif is_access_redirect(code, headers):
-            probed.append(f"old_admin={code}(Cloudflare Access)")
-        elif code in (302, 303, 307, 308):
-            locs = [val for name, val in headers if name == "location"]
-            if not locs:
-                return False, f"old admin login returned HTTP {code} without Location header"
-            parsed = urllib.parse.urlparse(locs[-1])
-            qs = urllib.parse.parse_qs(parsed.query)
-            if parsed.path != "/login" or "invalid" not in qs.get("error", []):
-                return False, f"old admin login redirected to unexpected Location '{locs[-1]}'"
-            probed.append(f"old_admin={code}(/login?error=invalid)")
-        else:
-            return False, f"old admin login probe returned HTTP {code}, expected redirect to /login?error=invalid or 401/403"
+        locs = [val for name, val in headers if name == "location"]
+        parsed = urllib.parse.urlparse(locs[-1]) if locs else None
+        # Any other answer, such as 403 or 429, means the password itself was never checked.
+        if (
+            code not in (302, 303)
+            or parsed is None
+            or parsed.path != "/login"
+            or "invalid" not in urllib.parse.parse_qs(parsed.query).get("error", [])
+        ):
+            return False, (
+                f"old admin login probe returned HTTP {code} (Location {locs[-1] if locs else 'none'}), "
+                "expected a redirect to /login?error=invalid"
+            )
+        probed.append(f"old_admin={code}(/login?error=invalid)")
 
     if not probed:
         return True, "no probe files supplied (skipped)"
