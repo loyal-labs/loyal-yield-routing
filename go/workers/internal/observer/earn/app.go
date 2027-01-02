@@ -224,15 +224,22 @@ func (a *Application) processNextJob(ctx context.Context, owner string) (jobOutc
 	return jobOutcome{deferred: true, jobID: job.ID, attempt: job.AttemptCount, kind: kind, err: errors.New(message)}, nil
 }
 
+// caughtUp looks for one overdue job, oldest first, so that it stops at the
+// first hit instead of reading the whole backlog after every job.
 func (a *Application) caughtUp(ctx context.Context) (bool, error) {
-	var oldest *time.Time
-	if err := a.store.pool.QueryRow(ctx, `
-        SELECT MIN(next_attempt_at)
-        FROM loyal_yield.earn_reconciliation_jobs
-        WHERE `+claimableJob, a.consumer).Scan(&oldest); err != nil {
-		return false, err
-	}
-	return oldest == nil || time.Since(*oldest) < earnBacklogHorizon, nil
+	var behind bool
+	err := a.store.pool.QueryRow(ctx, `
+        SELECT EXISTS (
+            SELECT 1 FROM (
+                SELECT id
+                FROM loyal_yield.earn_reconciliation_jobs
+                WHERE `+claimableJob+`
+                  AND next_attempt_at <= NOW() - make_interval(secs => $2::double precision)
+                ORDER BY durable_slot, id
+                LIMIT 1
+            ) overdue
+        )`, a.consumer, earnBacklogHorizon.Seconds()).Scan(&behind)
+	return !behind, err
 }
 
 func (a *Application) reportCycle(ctx context.Context) {
